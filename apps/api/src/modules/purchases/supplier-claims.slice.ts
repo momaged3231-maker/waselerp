@@ -5,7 +5,8 @@ import {
 import { Request, Response } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { logActivity } from '../../common/audit';
-import { reverseJournal } from '../../common/posting';
+import { postJournal, reverseJournal, requireMapping } from '../../common/posting';
+import { applyMovement } from '../../common/stock';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { postSupplierClaimJournal } from './supplier-claims.helper';
 
@@ -103,6 +104,116 @@ export class SupplierClaimsService {
     });
   }
 
+  /** P4-02..P4-05 — settle claim (replacement / cn / cash) + AP→advance. */
+  async settle(id: number, dto: any, user: AuthUser, branchId: number, ip: string) {
+    const modeMap: Record<string, number> = { replacement: 1, cn: 2, cash: 3 };
+    const mode = modeMap[String(dto?.mode ?? '')];
+    if (!mode) throw new BadRequestException('وضع التسوية غير صحيح (replacement | cn | cash)');
+    const ref = dto?.ref ? String(dto.ref).trim() : null;
+    const cashAccountId = dto?.cashAccountId ? Number(dto.cashAccountId) : null;
+    if (mode === 3 && !cashAccountId) throw new BadRequestException('حساب النقدية/البنك إلزامي في تسوية نقدًا');
+
+    return this.db.transaction(async (client) => {
+      const row = await client.query<any>('SELECT * FROM supplier_claims WHERE claim_id=$1::bigint FOR UPDATE', [id]);
+      const claim = row.rows[0];
+      if (!claim) throw new BadRequestException('المطالبة غير موجودة');
+      if (Number(claim.branch_id) !== Number(branchId)) throw new BadRequestException('المطالبة تخص فرعًا آخر');
+      if (Number(claim.status) !== 1) throw new BadRequestException('لا يمكن تسوية مطالبة مغلقة أو مُسوّاة');
+      const amount = round2(Number(claim.claim_amount));
+      const source = mode === 1 ? 'supplier_claim_replacement' : 'supplier_claim_settlement';
+      let journalId: number | null = null;
+      let settlementRef = ref;
+
+      if (mode === 1) {
+        // replacement — goods back in, claim cleared: Dr INVENTORY / Cr Claim Receivable + stock IN
+        const inv = await requireMapping(client, 'INVENTORY', 'المخزون');
+        const claimAcc = await requireMapping(client, 'SUPPLIER_CLAIM_RECEIVABLE', 'ذمم مطالبات الموردين');
+        journalId = await postJournal(client, {
+          branchId, journalType: 2, description: `استبدال مطالبة ${claim.claim_no}`, sourceType: 'supplier_claim_replacement',
+          sourceId: id, userId: user.userId,
+          lines: [
+            { accountId: inv.accountId, debit: amount, credit: 0 },
+            { accountId: claimAcc.accountId, debit: 0, credit: amount },
+          ],
+        });
+        // stock movement IN at the claim's source receipt item (if receipt linked)
+        const defaultWh = await client.query<{ warehouse_id: number }>(
+          'SELECT warehouse_id FROM warehouses WHERE branch_id=$1::int AND is_active=true ORDER BY is_default DESC LIMIT 1', [branchId]);
+        if (claim.receipt_id && defaultWh.rows.length) {
+          const line = await client.query<any>(
+            `SELECT l.item_id, l.base_unit_id, l.unit_cost FROM purchase_receipt_lines l
+              WHERE l.receipt_id=$1::bigint ORDER BY l.line_id LIMIT 1`, [claim.receipt_id]);
+          if (line.rows.length) {
+            const li = line.rows[0];
+            await applyMovement(client, { branchId, warehouseId: Number(defaultWh.rows[0].warehouse_id),
+              itemId: Number(li.item_id), unitId: Number(li.base_unit_id), baseUnitId: Number(li.base_unit_id),
+              moveType: 'purchaseReturn', quantity: 1, unitCost: Number(li.unit_cost),
+              referenceType: 6, referenceId: id, referenceNo: claim.claim_no,
+              notes: `استبدال مطالبة ${claim.claim_no}`, userId: user.userId });
+          }
+        }
+        settlementRef = ref ?? `replacement:${id}`;
+      } else if (mode === 2) {
+        // cn — settle claim against AP: Dr AP / Cr Claim Receivable
+        const ap = await requireMapping(client, 'AP', 'ذمم الموردين');
+        const claimAcc = await requireMapping(client, 'SUPPLIER_CLAIM_RECEIVABLE', 'ذمم مطالبات الموردين');
+        journalId = await postJournal(client, {
+          branchId, journalDate: new Date().toISOString().slice(0, 10), journalType: 2,
+          description: `سداد مطالبة ${claim.claim_no} من الذمم`, sourceType: 'supplier_claim',
+          sourceId: id, userId: user.userId,
+          lines: [
+            { accountId: ap.accountId, debit: amount, credit: 0, partyId: Number(claim.party_id) },
+            { accountId: claimAcc.accountId, debit: 0, credit: amount },
+          ],
+        });
+        // P4-04 — AP→advance if supplier AP is now negative
+        const apBalance = await client.query<{ net: string }>(
+          `SELECT COALESCE(SUM(CASE WHEN a.account_type=2 THEN l.credit-l.debit ELSE 0 END),0) AS net
+             FROM gl_entries l JOIN gl_accounts a ON a.account_id=l.account_id
+             JOIN gl_journals j ON j.journal_id=l.journal_id
+            WHERE a.code='2101' AND j.status=2 AND l.party_id=$1::int`, [Number(claim.party_id)]);
+        const net = Number(apBalance.rows[0]?.net ?? 0);
+        if (net < -0.005) {
+          const advances = await requireMapping(client, 'SUPPLIER_ADVANCES', 'دفعات مقدمة للموردين');
+          await postJournal(client, {
+            branchId, journalDate: new Date().toISOString().slice(0, 10), journalType: 2,
+            description: `تحويل رصيد دائن إلى سلفة مورد — ${claim.claim_no}`,
+            sourceType: 'supplier_advance_from_ap', sourceId: id, userId: user.userId,
+            lines: [
+              { accountId: ap.accountId, debit: round2(-net), credit: 0, partyId: Number(claim.party_id) },
+              { accountId: advances.accountId, debit: 0, credit: round2(-net), partyId: Number(claim.party_id) },
+            ],
+          });
+        }
+        settlementRef = ref ?? `cn:${id}`;
+      } else {
+        // cash — Dr Cash / Cr Claim Receivable
+        const cash = await client.query<{ gl_account_id: number }>(
+          'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id=$1::int', [cashAccountId]);
+        if (!cash.rows.length) throw new BadRequestException('حساب النقدية غير موجود');
+        const claimAcc = await requireMapping(client, 'SUPPLIER_CLAIM_RECEIVABLE', 'ذمم مطالبات الموردين');
+        journalId = await postJournal(client, {
+          branchId, journalDate: new Date().toISOString().slice(0, 10), journalType: 2,
+          description: `سداد مطالبة ${claim.claim_no} نقدًا`, sourceType: 'supplier_claim',
+          sourceId: id, userId: user.userId,
+          lines: [
+            { accountId: Number(cash.rows[0].gl_account_id), debit: amount, credit: 0 },
+            { accountId: claimAcc.accountId, debit: 0, credit: amount },
+          ],
+        });
+        settlementRef = ref ?? `cash:${cashAccountId}`;
+      }
+      await client.query(
+        `UPDATE supplier_claims SET status=5, settlement_mode=$2::int, settled_at=now(),
+            settlement_journal_id=$3::bigint, settlement_ref=$4
+          WHERE claim_id=$1::bigint`, [id, mode, journalId, settlementRef]);
+      await logActivity(client, { userId: user.userId, branchId, action: 'supplier.claim.settle',
+        entity: 'supplier_claim', entityId: String(id),
+        details: `mode=${dto.mode} ref=${settlementRef}`, ip });
+      return { claimId: id, status: 5, mode: dto.mode, journalId, settlementRef };
+    });
+  }
+
   /** P3-04 — cancel claim + mirror journal. */
   async cancel(id: number, dto: any, user: AuthUser, branchId: number, ip: string) {
     const reason = String(dto?.cancelReason ?? '').trim();
@@ -143,6 +254,13 @@ export class SupplierClaimsController {
     const result = await this.svc.create(dto, u, b, ip);
     if (result?.duplicate) res.status(200);
     return result;
+  }
+
+  @RequirePermissions('purchases.approve_payment') @Post(':id/settle')
+  settle(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() u: AuthUser,
+    @CurrentBranch() b: number, @Req() req: Request) {
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    return this.svc.settle(id, dto, u, b, ip);
   }
 
   @RequirePermissions('purchases.approve_payment') @Post(':id/cancel')
