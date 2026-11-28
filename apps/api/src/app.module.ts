@@ -39,6 +39,7 @@ import { PurchaseReceiptModule } from './modules/purchases/purchase-receipt.slic
 import { PurchaseMatchModule } from './modules/purchases/purchase-match.slice';
 import { SupplierStatementModule } from './modules/purchases/supplier-statement.slice';
 import { SupplierCreditNotesModule } from './modules/purchases/supplier-credit-notes.slice';
+import { SupplierClaimsModule } from './modules/purchases/supplier-claims.slice';
 
 @Module({
   imports: [
@@ -88,6 +89,7 @@ import { SupplierCreditNotesModule } from './modules/purchases/supplier-credit-n
     PurchaseMatchModule,
     SupplierStatementModule,
     SupplierCreditNotesModule,
+    SupplierClaimsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
