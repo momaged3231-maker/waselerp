@@ -187,6 +187,110 @@ export class PricingService {
     );
   }
   // ------------------------------------------------------------------ //
+  //  SALES-022 — effective-dated price list versions
+  // ------------------------------------------------------------------ //
+
+  /** Create a draft version with its (later immutable) price snapshot. */
+  async createVersion(dto: any, user: AuthUser) {
+    const priceListId = Number(dto?.priceListId ?? 0);
+    const effectiveFrom = String(dto?.effectiveFrom ?? '').slice(0, 10);
+    if (!priceListId || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom)) {
+      throw new BadRequestException('قائمة الأسعار وتاريخ البداية إلزاميان');
+    }
+    const items = Array.isArray(dto.items) ? dto.items : [];
+    if (!items.length) throw new BadRequestException('يجب أن تحتوي النسخة على صنف واحد على الأقل');
+    return this.db.transaction(async (client) => {
+      const pl = await client.query('SELECT price_list_id FROM price_lists WHERE price_list_id=$1::int', [priceListId]);
+      if (!pl.rows.length) throw new BadRequestException('قائمة الأسعار غير موجودة');
+      const v = await client.query<{ version_id: number }>(
+        `INSERT INTO price_list_versions (price_list_id, effective_from, status, created_by, notes)
+         VALUES ($1::int,$2::date,1,$3::int,$4) RETURNING version_id`,
+        [priceListId, effectiveFrom, user.userId, String(dto?.notes ?? '').trim() || null],
+      );
+      const versionId = Number(v.rows[0].version_id);
+      for (const it of items) {
+        const itemId = Number(it.itemId);
+        const unitId = Number(it.unitId);
+        const price = Number(it.price);
+        if (!itemId || !unitId || !(price >= 0)) {
+          throw new BadRequestException('الصنف والوحدة والسعر (≥ 0) إلزامية لكل سطر');
+        }
+        await client.query(
+          `INSERT INTO price_list_version_items (version_id, item_id, unit_id, price)
+           VALUES ($1::bigint,$2::int,$3::int,$4::numeric)`,
+          [versionId, itemId, unitId, price],
+        );
+      }
+      return { versionId, status: 1, itemCount: items.length };
+    });
+  }
+
+  /** Approve a draft: it becomes active and the previous active version is closed. */
+  async approveVersion(id: number, user: AuthUser) {
+    return this.db.transaction(async (client) => {
+      const q = await client.query<any>(
+        'SELECT * FROM price_list_versions WHERE version_id=$1::bigint FOR UPDATE', [id]);
+      const v = q.rows[0];
+      if (!v) throw new BadRequestException('نسخة قائمة الأسعار غير موجودة');
+      if (Number(v.status) !== 1) throw new BadRequestException('يمكن اعتماد النسخ المسودة فقط');
+      const prev = await client.query<{ version_id: number }>(
+        `SELECT version_id FROM price_list_versions
+          WHERE price_list_id=$1::int AND status=2 AND version_id<>$2::bigint AND effective_from <= $3::date
+          ORDER BY effective_from DESC LIMIT 1`,
+        [v.price_list_id, id, v.effective_from],
+      );
+      const previousId = prev.rows.length ? Number(prev.rows[0].version_id) : null;
+      await client.query(
+        `UPDATE price_list_versions SET status=3, effective_to=($2::date - 1)
+          WHERE price_list_id=$1::int AND status=2 AND version_id<>$3::bigint AND effective_from <= $4::date`,
+        [v.price_list_id, v.effective_from, id, v.effective_from],
+      );
+      await client.query(
+        `UPDATE price_list_versions
+            SET status=2, approved_by=$2::int, approved_at=now(), supersedes_version_id=$3::bigint
+          WHERE version_id=$1::bigint`,
+        [id, user.userId, previousId],
+      );
+      return { versionId: id, status: 2, supersedesVersionId: previousId };
+    });
+  }
+
+  async versions(priceListId: number) {
+    return this.db.query<any>(
+      `SELECT v.version_id AS "versionId", v.price_list_id AS "priceListId",
+              v.effective_from AS "effectiveFrom", v.effective_to AS "effectiveTo",
+              v.status, v.supersedes_version_id AS "supersedesVersionId",
+              u.name AS "createdByName", (SELECT count(*)::int FROM price_list_version_items i WHERE i.version_id=v.version_id) AS "itemCount"
+         FROM price_list_versions v LEFT JOIN users u ON u.user_id=v.created_by
+        WHERE ($1::int = 0 OR v.price_list_id = $1::int)
+        ORDER BY v.effective_from DESC`,
+      [priceListId || 0],
+    );
+  }
+
+  async version(id: number) {
+    const header = await this.db.one<any>(
+      `SELECT version_id AS "versionId", price_list_id AS "priceListId",
+              effective_from AS "effectiveFrom", effective_to AS "effectiveTo", status,
+              supersedes_version_id AS "supersedesVersionId", notes,
+              approved_at AS "approvedAt", created_at AS "createdAt"
+         FROM price_list_versions WHERE version_id=$1::bigint`,
+      [id],
+    );
+    if (!header) throw new BadRequestException('نسخة قائمة الأسعار غير موجودة');
+    const items = await this.db.query<any>(
+      `SELECT i.version_item_id AS "versionItemId", i.item_id AS "itemId", it.code AS "itemCode",
+              it.name AS "itemName", i.unit_id AS "unitId", u.name AS "unitName", i.price
+         FROM price_list_version_items i
+         JOIN items it ON it.item_id=i.item_id
+         JOIN units u ON u.unit_id=i.unit_id
+        WHERE i.version_id=$1::bigint ORDER BY it.code`,
+      [id],
+    );
+    return { header, items };
+  }
+
+  // ------------------------------------------------------------------ //
   //  Coupons
   // ------------------------------------------------------------------ //
   async listCoupons(branchId: number) {
@@ -349,6 +453,31 @@ export class PricingController {
       partyId: partyId ? Number(partyId) : undefined,
       branchId,
     });
+  }
+
+  // ---- SALES-022 versions -------------------------------------------- //
+  @RequirePermissions('items.manage')
+  @Post('versions')
+  createVersion(@Body() dto: any, @CurrentUser() user: AuthUser) {
+    return this.service.createVersion(dto, user);
+  }
+
+  @RequirePermissions('items.manage')
+  @Post('versions/:id/approve')
+  approveVersion(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser) {
+    return this.service.approveVersion(id, user);
+  }
+
+  @RequirePermissions('items.view')
+  @Get('versions')
+  versions(@Query('price_list_id') priceListId: string) {
+    return this.service.versions(Number(priceListId ?? 0));
+  }
+
+  @RequirePermissions('items.view')
+  @Get('versions/:id')
+  version(@Param('id', ParseIntPipe) id: number) {
+    return this.service.version(id);
   }
 
   // ---- coupons ------------------------------------------------------- //

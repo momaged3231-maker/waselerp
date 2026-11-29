@@ -12,6 +12,7 @@ import { resolveTaxCategory } from '../../common/tax';
 import { postInvoiceJournal, reverseJournal, resolveMapping } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { resolvePrices, asRunner } from '../../common/pricing';
+import { getEffectivePrice } from '../../common/price-list-versions';
 import {
   AuthUser, CurrentBranch, CurrentUser, RequireAnyPermission, RequirePermissions,
 } from '../../common/security';
@@ -91,6 +92,8 @@ export interface InvoiceInput {
   /** PURCH-035 — supplier e-invoice evidence (purchase invoices only). */
   supplierEInvoiceUuid?: string;
   supplierTaxRegistration?: string;
+  /** SALES-022 — price list whose active version supplies prices for this invoice. */
+  priceListId?: number;
 }
 
 const TYPE_MOVE: Record<number, MoveType> = {
@@ -722,6 +725,24 @@ export class SalesService {
         } else if (line.unitPrice === undefined || line.unitPrice === null) {
           unitPrice = Number(resolvedPrice);
         }
+        // SALES-022 — an explicit price list wins over the legacy fallback
+        // (party list → item card) when it has an active version on this date.
+        // Manual prices, gifts, modifiers, returns and credit notes keep their
+        // own price rules; invoices without priceListId behave exactly as before.
+        let priceListVersionId: number | null = null;
+        let priceListVersionItemId: number | null = null;
+        if (dto.priceListId && !isGift && !isModifier && !isReturn && !isCreditNote && !isGiftReturn
+            && (line.unitPrice === undefined || line.unitPrice === null)) {
+          const effective = await getEffectivePrice(client, {
+            itemId: Number(line.itemId), unitId: Number(line.unitId),
+            priceListId: Number(dto.priceListId), atDate: businessDate,
+          });
+          if (effective) {
+            unitPrice = effective.price;
+            priceListVersionId = effective.version_id;
+            priceListVersionItemId = effective.version_item_id;
+          }
+        }
         // B5.2c — a return line is a snapshot of the ORIGINAL line: price and VAT
         // are never taken from the current price list or from user input.
         if (isReturn) {
@@ -866,6 +887,9 @@ export class SalesService {
         computed.push({
           lineNumber: index + 1,
           taxCategoryId: resolvedTax.tax_category_id || null,
+          priceListId: priceListVersionId ? Number(dto.priceListId) : null,
+          priceListVersionId,
+          priceListVersionItemId,
           itemId: Number(item.item_id),
           unitId: Number(line.unitId),
           baseUnitId: Number(item.base_unit_id),
@@ -1223,15 +1247,18 @@ export class SalesService {
           `INSERT INTO invoice_lines
              (invoice_id, line_number, item_id, unit_id, quantity, unit_price, discount_pct, discount_amount,
               tax_pct, tax_amount, line_total, unit_cost, serial_no, expiry_date, notes,
-              parent_line_id, is_modifier, returned_from_line_id, damaged_qty, cn_parent_line_id, tax_category_id)
+              parent_line_id, is_modifier, returned_from_line_id, damaged_qty, cn_parent_line_id, tax_category_id,
+              price_list_id, price_list_version_id)
            VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,
                    $9::numeric,$10::numeric,$11::numeric,$12::numeric,$13::text,$14::date,$15::text,
-                   $16::bigint,$17::boolean,$18::bigint,$19::numeric,$20::bigint,$21::smallint)
+                   $16::bigint,$17::boolean,$18::bigint,$19::numeric,$20::bigint,$21::smallint,
+                   $22::bigint,$23::bigint)
            RETURNING invoice_line_id`,
           [
             invoiceId, line.lineNumber, line.itemId, line.unitId, line.quantity, line.unitPrice, line.discountPct,
             line.discountAmount, line.taxPct, line.taxAmount, line.lineTotal, line.unitCost, line.serialNo,
             line.expiryDate, line.notes, parentLineId, !!line.isModifier, line.returnedFromLineId ?? null, line.damagedQty ?? 0, line.cnParentLineId ?? null, line.taxCategoryId ?? null,
+            line.priceListId ?? null, line.priceListVersionId ?? null,
           ],
         );
         insertedLineIds.push(Number(insertedLine.rows[0].invoice_line_id));

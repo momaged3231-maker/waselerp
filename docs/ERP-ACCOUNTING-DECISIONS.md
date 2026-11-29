@@ -49,7 +49,7 @@ Decisions are grouped by topic, not by session. Each decision carries its DEC-ID
 |---|---|---|---|---|
 | DEC-PURCH-018 | Supplier advances: new asset account (1107/1108), party dimension mandatory, no branch dimension. Posting: payment Dr Supplier Advances/Cr cash; invoice application Dr AP/Cr Supplier Advances. Separate on statement, not netted. Cancellation: Dr Cash/Cr Supplier Advances + reason. VAT not deducted on advances. | §1.7, R-2 | accounting | approved |
 | DEC-PURCH-019 | VAT on advances: NO VAT deducted; handled at invoice posting. Subject to tax consultant confirmation. | §1.7 | accounting | approved |
-| DEC-SALES-024 | Customer advances: mirror of supplier advances. **Liability account** (not asset). Party dimension mandatory, no branch dimension. | Session A | implementation | **implemented (C3, 2026-11-29 — account 2111)** |
+| DEC-SALES-024 | Customer advances: mirror of supplier advances. **Liability account** (not asset). Party dimension mandatory, no branch dimension. | Session A | implementation | **implemented (C3, 2026-11-29 — account 2111)** · TD-72 مفتوح: حساب الدفع (1101/بنك) لا يُحفظ على الرأس — Batch 2 |
 
 **Mirror note (C-05):** Customer advances = liability (customer paid, you owe goods or refund). Supplier advances = asset (you paid, supplier owes goods). Mirror accounting, opposite classification. Party dimension mandatory, no branch dimension (same as supplier advances).
 
