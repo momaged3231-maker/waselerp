@@ -13,6 +13,11 @@ async function bootstrap() {
     bodyParser: false,
   });
 
+  // TD-55 — trust exactly one proxy hop by default (Cloudflare / nginx in front
+  // of the API). Set TRUST_PROXY=2 (etc.) for multi-layer deployments so req.ip
+  // resolves to the real client instead of the last proxy.
+  app.getHttpAdapter().getInstance().set('trust proxy', Number.parseInt(process.env.TRUST_PROXY ?? '1', 10));
+
   app.use(express.json({ limit: 50 * 1024 * 1024 }));
   app.use(express.urlencoded({ extended: true, limit: 50 * 1024 * 1024 }));
 

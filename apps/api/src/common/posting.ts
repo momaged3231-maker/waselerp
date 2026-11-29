@@ -50,6 +50,7 @@ export interface JournalInput {
    * never arrive through the automatic document flows.
    */
   backpostReason?: string | null;
+  ip?: string; // TD-62 — caller's ip, used by the period.backpost audit row
 }
 
 export interface MappedAccount {
@@ -127,8 +128,7 @@ export async function assertPeriodOpen(
   if (period.isClosed) {
     if (opts?.backpostReason?.trim()) {
       await client.query(
-        `INSERT INTO activity_log (user_id, branch_id, action, entity, entity_id, details)
-         VALUES ($1::int,$2::int,'period.backpost','period',$3::bigint,$4)`,
+        `INSERT INTO activity_log (user_id, branch_id, action, entity, entity_id, details, ip_address) VALUES ($1::int,$2::int,'period.backpost','period',$3::bigint,$4,NULLIF(current_setting('wasel.ip',true),''))`,
         [opts.backpostUserId ?? null, branchId, period.periodId,
           `ترحيل بتصريح إلى فترة مقفولة «${period.name}» — ${opts.backpostReason.trim()}`],
       );
@@ -139,8 +139,7 @@ export async function assertPeriodOpen(
   if (period.manualLock) {
     if (opts?.backpostReason?.trim()) {
       await client.query(
-        `INSERT INTO activity_log (user_id, branch_id, action, entity, entity_id, details)
-         VALUES ($1::int,$2::int,'period.backpost','period',$3::bigint,$4)`,
+        `INSERT INTO activity_log (user_id, branch_id, action, entity, entity_id, details, ip_address) VALUES ($1::int,$2::int,'period.backpost','period',$3::bigint,$4,NULLIF(current_setting('wasel.ip',true),''))`,
         [opts.backpostUserId ?? null, branchId, period.periodId,
           `ترحيل بتصريح إلى فترة مقفولة إداريًا «${period.name}» — ${opts.backpostReason.trim()}`],
       );
@@ -287,6 +286,8 @@ export async function postJournal(client: PoolClient, input: JournalInput): Prom
     totalCredit = normalised.reduce((sum, line) => sum + line.credit, 0);
   }
 
+  // TD-62: carry the caller ip into this transaction's audit context.
+  if (input.ip) await client.query("SELECT set_config('wasel.ip',$1,true)", [input.ip]);
   const journalDate = input.journalDate ?? new Date().toISOString().slice(0, 10);
   const periodId = await assertPeriodOpen(client, input.branchId, journalDate, {
     backpostReason: input.backpostReason ?? null,

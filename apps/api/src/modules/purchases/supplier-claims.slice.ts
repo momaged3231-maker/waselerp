@@ -5,6 +5,7 @@ import {
 import { Request, Response } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { logActivity } from '../../common/audit';
+import { assertClientRequestId } from '../../common/settings';
 import { postJournal, reverseJournal, requireMapping } from '../../common/posting';
 import { applyMovement } from '../../common/stock';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
@@ -43,6 +44,7 @@ export class SupplierClaimsService {
 
   /** P3-02..P3-04 — create claim + journal + audit + idempotency. */
   async create(dto: any, user: AuthUser, branchId: number, ip: string) {
+    await assertClientRequestId(this.db, dto);
     const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
     if (key) {
       const found = await this.db.one<any>(

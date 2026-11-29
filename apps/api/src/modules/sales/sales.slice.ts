@@ -6,7 +6,7 @@ import { Response, Request } from 'express';
 import { PoolClient } from 'pg';
 import { DatabaseService } from '../../common/database/database.service';
 import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../common/stock';
-import { getBooleanSetting } from '../../common/settings';
+import { getBooleanSetting, assertClientRequestId } from '../../common/settings';
 import { asIsoDate, todayIso } from '../../common/dates';
 import { resolveTaxCategory } from '../../common/tax';
 import { postInvoiceJournal, reverseJournal, resolveMapping } from '../../common/posting';
@@ -248,6 +248,7 @@ export class SalesService {
   }
 
   async create(dto: InvoiceInput, user: AuthUser, branchId: number, ip: string, editOf?: number) {
+    await assertClientRequestId(this.db, dto);
     if (!dto.lines?.length) throw new BadRequestException('لا توجد أصناف في الفاتورة');
 
     let invoiceType = Number(dto.invoiceType ?? 1);

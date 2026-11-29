@@ -6,6 +6,7 @@ import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { postJournal, requireMapping } from '../../common/posting';
 import { logActivity } from '../../common/audit';
+import { assertClientRequestId } from '../../common/settings';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 
 const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -17,6 +18,7 @@ export class CustomerAdvancesService {
 
   /** C3-02 — receive customer advance: Dr Cash/Bank / Cr Customer Advances (liability). */
   async receive(dto: any, user: AuthUser, branchId: number, ip: string) {
+    await assertClientRequestId(this.db, dto);
     const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
     if (key) {
       const found = await this.db.one<any>(

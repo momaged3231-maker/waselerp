@@ -145,6 +145,7 @@ const SETTINGS: [string, string][] = [
   ['RestaurantHideHall', 'false'],
   ['RestaurantHideDelivery', 'false'],
   ['RestaurantsEnabled', 'true'],
+  ['enforce_client_request_id', 'false'], // TD-46 — default keeps legacy callers working
 ];
 
 function hashPassword(password: string) {

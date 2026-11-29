@@ -8,6 +8,7 @@ import { assertDeletionAllowed } from '../../common/delete-guard';
 import { PoolClient } from 'pg';
 import { postJournal, requireMapping, resolveMapping, voidJournal, reverseJournal, JournalLineInput } from '../../common/posting';
 import { logActivity } from '../../common/audit';
+import { assertClientRequestId } from '../../common/settings';
 import { asIsoDate } from '../../common/dates';
 import { occurrencesBetween } from '../../common/occurrences';
 import { depreciationForMonth, monthsInRange, monthBounds } from '../../common/depreciation';
@@ -352,6 +353,7 @@ export class AccountingService {
           ? undefined
           : Number(dto.exchangeRate),
         backpostReason: backpostReason || null,
+        ip,
       });
       await logActivity(client, {
         userId: user.userId,
@@ -449,6 +451,7 @@ export class AccountingService {
    * (the invoices keep their own remaining amount up to date).
    */
   async createVoucher(dto: any, user: AuthUser, branchId: number, ip: string) {
+    await assertClientRequestId(this.db, dto);
     const amount = Number(dto.amount);
     if (!(amount > 0)) throw new BadRequestException('المبلغ يجب أن يكون أكبر من صفر');
     const voucherType = Number(dto.voucherType ?? 1);

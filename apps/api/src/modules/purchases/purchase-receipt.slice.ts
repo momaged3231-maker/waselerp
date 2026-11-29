@@ -9,6 +9,7 @@ import { applyMovement, toBaseUnits } from '../../common/stock';
 import { assertPeriodOpen, postJournal, resolveMapping, reverseJournal } from '../../common/posting';
 import { asIsoDate } from '../../common/dates';
 import { logActivity } from '../../common/audit';
+import { assertClientRequestId } from '../../common/settings';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 
 const round2 = (v: number) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
@@ -116,6 +117,7 @@ export class PurchaseReceiptService {
    * Creates and posts a GRN from a purchase order. All writes in ONE transaction.
    */
   async create(dto: any, user: AuthUser, branchId: number, ip: string) {
+    await assertClientRequestId(this.db, dto);
     const orderId = Number(dto.orderId ?? 0);
     if (!orderId) throw new BadRequestException('أمر الشراء مطلوب');
     const warehouseId = Number(dto.warehouseId ?? 0);
