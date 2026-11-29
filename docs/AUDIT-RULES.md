@@ -17,3 +17,19 @@ Any new caller passing `branchId: null` outside (`backup`, `catalog/items`) must
 ## Notes
 - This file documents the *exception registry* only; it does not change runtime behaviour.
 - The audit logger itself (`apps/api/src/common/audit.ts`) is intentionally untouched.
+
+## Transaction-local audit context (TD-74)
+When a value (e.g. caller IP) must reach an audit INSERT through several helper
+calls, prefer a transaction-scoped session variable over widening internal
+function signatures:
+
+```ts
+await client.query("SELECT set_config('wasel.ip',$1,true)", [input.ip]); // true = transaction-local
+// …in any nested helper, same transaction:
+NULLIF(current_setting('wasel.ip', true), '')
+```
+
+Rules: key must be `wasel.<name>`; always use `is_local = true`; read with
+`NULLIF(..., '')` so an unset key stays `NULL`. Used in `common/posting.ts` for
+`period.backpost` (TD-62). TD-74 stays open until this pattern is reused in a
+second module.

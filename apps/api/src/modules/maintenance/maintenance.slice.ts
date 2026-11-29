@@ -450,6 +450,9 @@ export class MaintenanceService {
     let warrantyEnd = dto?.warrantyEndDate ? String(dto.warrantyEndDate).slice(0, 10) : null;
     const warrantyCharged = dto?.warrantyCharged === true || String(dto?.warrantyCharged) === 'true';
     const warrantyReason = String(dto?.warrantyChargeReason ?? dto?.warrantyOverrideReason ?? '').trim() || null;
+    // TD-58 — an expired warranty charge is a distinct, explicitly flagged act.
+    const expiredOverride = isWarranty && warrantyCharged && !!warrantyEnd
+      && warrantyEnd < new Date().toISOString().slice(0, 10);
     if (isWarranty && (!warrantyStart || !warrantyEnd)) {
       const def = await this.db.one<{ days: number | null; start: string | null; end: string | null }>(
         `SELECT COALESCE(m.warranty_duration_days, p.warranty_duration_days)::int AS days,
@@ -483,14 +486,16 @@ export class MaintenanceService {
       const result = await client.query(
         `INSERT INTO maintenance_tickets
            (branch_id, branch_cash_account_id, ticket_no, customer_name, phone, phone2, product_id, model_id,
-            serial_no, item_color, accessories, product_condition, customer_notes, max_charge,
+            serial_no, item_color, accessories, product_condition, customer_notes,
             expected_delivery, estimated_cost, total_paid, advance_amount, created_by,
             is_warranty, warranty_ref, warranty_start_date, warranty_end_date,
-             warranty_charged, warranty_charge_reason)
+            warranty_charged, warranty_charge_reason,
+            expired_warranty_override, expired_warranty_override_reason)
          VALUES ($1::int, $2::int, $3::text, $4::text, $5::text, $6::text, $7::int, $8::int,
-                 $9::text, $10::text, $11::jsonb, $12::text, $13::text, $14::numeric,
-                 $15::date, $16::numeric, $17::numeric, $17::numeric, $18::int,
-                 $19::boolean, $20::text, $21::date, $22::date, $23::boolean, $24::text)
+                 $9::text, $10::text, $11::jsonb, $12::text, $13::text,
+                 $14::date, $15::numeric, $16::numeric, $16::numeric, $17::int,
+                 $18::boolean, $19::text, $20::date, $21::date, $22::boolean, $23::text,
+                 $24::boolean, $25::text)
          RETURNING ticket_id`,
         [
           branchId, cashAccountId, ticketNo, input.customerName, input.phone, input.phone2,
@@ -499,18 +504,19 @@ export class MaintenanceService {
           JSON.stringify(dto?.accessories ?? {}),
           String(dto?.productCondition ?? '').trim(),
           String(dto?.customerNotes ?? '').trim() || null,
-          Number(dto?.maxCharge ?? 0),
           dto?.expectedDelivery ? String(dto.expectedDelivery) : null,
           Number(dto?.estimatedCost ?? 0),
           paid,
           user.userId,
           isWarranty, warrantyRef, warrantyStart, warrantyEnd, warrantyCharged, warrantyReason,
+          expiredOverride, expiredOverride ? warrantyReason : null,
         ],
       );
       const ticketId = Number(result.rows[0].ticket_id);
       if (isWarranty && warrantyCharged) {
-        await this.auditWarranty(client, 'maintenance.warranty_charge_override', branchId, ticketId,
-          `تحصيل تذكرة ضمان — ${warrantyReason}`, user, ip);
+        await this.auditWarranty(client,
+          expiredOverride ? 'maintenance.warranty_expired_override' : 'maintenance.warranty_charge_override',
+          branchId, ticketId, `تحصيل تذكرة ضمان — ${warrantyReason}`, user, ip);
       }
 
       if (paid > 0) {
@@ -551,6 +557,8 @@ export class MaintenanceService {
         charged: dto?.warrantyCharged === undefined ? !!ticket.warranty_charged : (dto.warrantyCharged === true || String(dto.warrantyCharged) === 'true'),
         reason: String(dto?.warrantyChargeReason ?? dto?.warrantyOverrideReason ?? ticket.warranty_charge_reason ?? '').trim() || null,
       };
+      const expiredOverride = mw.isWarranty && mw.charged && !!mw.endDate
+        && mw.endDate < new Date().toISOString().slice(0, 10);
       this.assertWarrantyPolicy({ ...mw, actualCost: Number(dto?.actualCost ?? ticket.actual_cost ?? 0), paidAmount: paid, user });
       this.assertTicketBranch(ticket, branchId);
       if (Number(ticket.delivery_status) === 1 && !user.permissions.includes('users.manage')) {
@@ -577,27 +585,31 @@ export class MaintenanceService {
             branch_cash_account_id = $2::int, customer_name = $3::text, phone = $4::text, phone2 = $5::text,
             product_id = $6::int, model_id = $7::int, serial_no = $8::text, item_color = $9::text,
             accessories = $10::jsonb, product_condition = $11::text, customer_notes = $12::text,
-            max_charge = $13::numeric, expected_delivery = $14::date, estimated_cost = $15::numeric,
-            advance_amount = $16::numeric, advance_journal_id = $17::bigint,
-            advance_posted = $19::boolean,
-            total_paid = total_paid + $18::numeric,
-            is_warranty = COALESCE($20::boolean, is_warranty), warranty_ref = $21::text,
-            warranty_start_date = $22::date, warranty_end_date = $23::date,
-            warranty_charged = $24::boolean, warranty_charge_reason = $25::text
+            expected_delivery = $13::date, estimated_cost = $14::numeric,
+            advance_amount = $15::numeric, advance_journal_id = $16::bigint,
+            advance_posted = $18::boolean,
+            total_paid = total_paid + $17::numeric,
+            is_warranty = COALESCE($19::boolean, is_warranty), warranty_ref = $20::text,
+            warranty_start_date = $21::date, warranty_end_date = $22::date,
+            warranty_charged = $23::boolean, warranty_charge_reason = $24::text,
+            expired_warranty_override = $25::boolean,
+            expired_warranty_override_reason = $26::text
           WHERE ticket_id = $1::bigint`,
         [
           id, cashAccountId, input.customerName, input.phone, input.phone2, input.productId, input.modelId,
           String(dto?.serialNo ?? '').trim() || null, String(dto?.itemColor ?? '').trim() || null,
           JSON.stringify(dto?.accessories ?? {}), String(dto?.productCondition ?? '').trim(),
-          String(dto?.customerNotes ?? '').trim() || null, Number(dto?.maxCharge ?? 0),
+          String(dto?.customerNotes ?? '').trim() || null,
           dto?.expectedDelivery ? String(dto.expectedDelivery) : null,
           Number(dto?.estimatedCost ?? 0), paid, advanceJournalId, diff, paid > 0,
           mw.isWarranty, mw.ref, mw.startDate, mw.endDate, mw.charged, mw.reason,
+          expiredOverride, expiredOverride ? mw.reason : null,
         ],
       );
       if (mw.isWarranty && mw.charged) {
-        await this.auditWarranty(client, 'maintenance.warranty_charge_override', branchId, id,
-          `تحصيل تذكرة ضمان — ${mw.reason}`, user, ip);
+        await this.auditWarranty(client,
+          expiredOverride ? 'maintenance.warranty_expired_override' : 'maintenance.warranty_charge_override',
+          branchId, id, `تحصيل تذكرة ضمان — ${mw.reason}`, user, ip);
       }
 
       return { updated: true };

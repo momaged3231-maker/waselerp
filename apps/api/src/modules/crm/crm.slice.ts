@@ -119,7 +119,7 @@ export class CrmService {
   async updateLead(id: number, dto: any, branchId: number, user: AuthUser, ip: string) {
     return this.db.transaction(async (client) => {
       const found = await client.query<any>(
-        'SELECT lead_id, stage, lost_reason FROM crm_leads WHERE lead_id=$1::int AND branch_id=$2::int', [id, branchId]);
+        'SELECT lead_id, stage, lost_reason, converted_at, closed_at FROM crm_leads WHERE lead_id=$1::int AND branch_id=$2::int', [id, branchId]);
       const existing = found.rows[0];
       if (!existing) throw new BadRequestException('العميل المحتمل غير موجود');
       const oldStage = Number(existing.stage);
@@ -137,18 +137,26 @@ export class CrmService {
         throw new BadRequestException('سبب الخسارة إلزامي عند الإغلاق كخاسر');
       }
       const writeReason = targetStage === 6 && hasReasonKey;
+      // TD-59 — closed_at is set on first close, kept across 6→5, cleared on reopen.
+      let closedAction = 'keep';
+      if (oldStage === 6 && targetStage >= 1 && targetStage <= 4) closedAction = 'clear';
+      else if (targetStage === 6 && oldStage !== 6) closedAction = 'set';
+      else if (targetStage === 5 && oldStage !== 5 && oldStage !== 6 && !existing.converted_at) closedAction = 'set';
       const updated = (await client.query<any>(
         `UPDATE crm_leads SET
            name = COALESCE($3::text,name), company = $4::text, phone = $5::text, email = $6::text,
            source_id = $7::int, stage = COALESCE($8::int,stage), expected_value = COALESCE($9::numeric,expected_value),
            assigned_to = $10::int, notes = $11::text, updated_at = now(),
-           lost_reason = CASE WHEN $13::boolean THEN $12::text ELSE lost_reason END
+           lost_reason = CASE WHEN $13::boolean THEN $12::text ELSE lost_reason END,
+           closed_at = CASE WHEN $14::text='clear' THEN NULL
+                            WHEN $14::text='set' THEN now() ELSE closed_at END
          WHERE lead_id = $1::int AND branch_id = $2::int
-         RETURNING lead_id AS "leadId", name, stage`,
+         RETURNING lead_id AS "leadId", name, stage, closed_at AS "closedAt"`,
         [id, branchId, dto.name?.trim() || null, dto.company ?? null, dto.phone ?? null, dto.email ?? null,
          dto.sourceId ? Number(dto.sourceId) : null, dto.stage != null ? Number(dto.stage) : null,
          dto.expectedValue != null ? Number(dto.expectedValue) : null,
-         dto.assignedTo ? Number(dto.assignedTo) : null, dto.notes ?? null, effectiveReason, writeReason])).rows[0];
+         dto.assignedTo ? Number(dto.assignedTo) : null, dto.notes ?? null, effectiveReason, writeReason,
+         closedAction])).rows[0];
       // GAP-02 — audit every meaningful stage/reason transition.
       if (targetStage === 6 && oldStage !== 6) {
         await logActivity(client, { userId: user.userId, branchId, action: 'crm.lead.lost',
@@ -158,6 +166,10 @@ export class CrmService {
           entity: 'crm_lead', entityId: String(id), details: `${oldReason} ← ${newReason}`, ip });
       } else if (oldStage !== targetStage && oldStage === 6) {
         await logActivity(client, { userId: user.userId, branchId, action: 'crm.lead.stage.change',
+          entity: 'crm_lead', entityId: String(id), details: `${oldStage} ← ${targetStage}`, ip });
+      }
+      if (closedAction === 'clear') {
+        await logActivity(client, { userId: user.userId, branchId, action: 'crm.lead.reopened',
           entity: 'crm_lead', entityId: String(id), details: `${oldStage} ← ${targetStage}`, ip });
       }
       return updated;
@@ -265,11 +277,13 @@ export class CrmService {
   }
 
   // --- Summary ---
-  async summary(branchId: number, from?: string, to?: string) {
+  async summary(branchId: number, from?: string, to?: string, by?: string) {
+    // TD-59 — cohort by creation date (default) or by the date the lead closed.
+    const cohortColumn = by === 'closed' ? 'closed_at' : 'created_at';
     const w: string[] = ['branch_id=$1::int'];
     const args: any[] = [branchId];
-    if (from) { args.push(from); w.push(`created_at >= $${args.length}::date`); }
-    if (to) { args.push(to); w.push(`created_at < ($${args.length}::date + 1)`); }
+    if (from) { args.push(from); w.push(`${cohortColumn} >= $${args.length}::date`); }
+    if (to) { args.push(to); w.push(`${cohortColumn} < ($${args.length}::date + 1)`); }
     const byStage = await this.db.query<any>(
       `SELECT stage, count(*)::int AS count, COALESCE(sum(expected_value),0)::numeric AS value
          FROM crm_leads WHERE ${w.join(' AND ')} GROUP BY stage ORDER BY stage`, args);
@@ -291,7 +305,7 @@ export class CrmService {
 export class CrmController {
   constructor(private readonly svc: CrmService) {}
 
-  @RequirePermissions('crm.view') @Get('summary') summary(@CurrentBranch() b: number, @Query('from') from?: string, @Query('to') to?: string) { return this.svc.summary(b, from, to); }
+  @RequirePermissions('crm.view') @Get('summary') summary(@CurrentBranch() b: number, @Query('from') from?: string, @Query('to') to?: string, @Query('by') by?: string) { return this.svc.summary(b, from, to, by); }
 
   @RequirePermissions('crm.view') @Get('sources') sources() { return this.svc.listSources(); }
   @RequirePermissions('crm.manage') @Post('sources') createSource(@Body() body: any) { return this.svc.createSource(body); }
