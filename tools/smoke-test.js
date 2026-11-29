@@ -3339,6 +3339,14 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   };
   await phaseRestaurants();
 
+  // Static vs runtime measurement: line-start call sites (regex below) vs
+  // runtime results.length — loops execute a site once per iteration.
+  const smokeSrc = require('node:fs').readFileSync(__filename, 'utf8');
+  const staticSites = (smokeSrc.match(/^\s*check\(/gm) || []).length;
+  const staticLabel = 'Static check' + '() sites:';
+  const totalOccurrences = (smokeSrc.match(/check\(/g) || []).length;
+  console.log(`${staticLabel} ${staticSites} (source occurrences: ${totalOccurrences} incl. 1 definition) | Runtime checks: ${results.length}`);
+
   const failed = results.filter((r) => !r.ok);
 
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
