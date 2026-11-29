@@ -20,16 +20,19 @@ export class CustomerAdvancesService {
     const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
     if (key) {
       const found = await this.db.one<any>(
-        'SELECT advance_id AS "advanceId", advance_no AS "advanceNo", journal_id AS "journalId" FROM customer_advances WHERE client_request_id=$1',
+        `SELECT advance_id AS "advanceId", advance_no AS "advanceNo", journal_id AS "journalId",
+                cash_account_id AS "cashAccountId" FROM customer_advances WHERE client_request_id=$1`,
         [key],
       );
       if (found) return { ...found, duplicate: true };
     }
     const amount = round2(dto?.amount ?? 0);
     const partyId = Number(dto?.partyId ?? 0);
-    const cashAccountId = Number(dto?.cashAccountId ?? 0);
+    const cashAccountId = Number(dto?.cashAccountId ?? dto?.cash_account_id ?? 0);
     if (!(amount > 0)) throw new BadRequestException('مبلغ الدفعة المقدمة يجب أن يكون أكبر من صفر');
-    if (!partyId || !cashAccountId) throw new BadRequestException('العميل وحساب الخزينة إلزاميان');
+    if (!partyId) throw new BadRequestException('العميل إلزامي');
+    // TD-72 — the funding account is mandatory and is stored on the advance.
+    if (!cashAccountId) throw new BadRequestException('حساب الخزينة أو البنك إلزامي');
     return this.db.transaction(async (client) => {
       const p = await client.query('SELECT party_id FROM parties WHERE party_id=$1::int', [partyId]);
       if (!p.rows.length) throw new BadRequestException('العميل غير موجود');
@@ -41,9 +44,11 @@ export class CustomerAdvancesService {
       const seq = await this.db.nextNumber(client, `custadv:${branchId}`);
       const advanceNo = `CA-${branchId}-${String(seq).padStart(6, '0')}`;
       const inserted = await client.query<{ advance_id: number }>(
-        `INSERT INTO customer_advances (branch_id, party_id, advance_no, advance_date, amount, status, notes, created_by, client_request_id)
-         VALUES ($1::int,$2::int,$3,$4::date,$5,1,$6,$7,$8) RETURNING advance_id`,
-        [branchId, partyId, advanceNo, date, amount, String(dto?.notes ?? '').trim() || null, user.userId, key],
+        `INSERT INTO customer_advances (branch_id, party_id, advance_no, advance_date, amount, status, notes,
+                                        created_by, client_request_id, cash_account_id)
+         VALUES ($1::int,$2::int,$3,$4::date,$5,1,$6,$7,$8,$9::int) RETURNING advance_id`,
+        [branchId, partyId, advanceNo, date, amount, String(dto?.notes ?? '').trim() || null,
+          user.userId, key, cashAccountId],
       );
       const id = Number(inserted.rows[0].advance_id);
       const advances = await requireMapping(client, 'CUSTOMER_ADVANCES', 'دفعات العملاء المقدمة');
@@ -61,7 +66,7 @@ export class CustomerAdvancesService {
         userId: user.userId, branchId, action: 'sales.customer_advance.received',
         entity: 'customer_advance', entityId: String(id), details: `${advanceNo} — ${amount}`, ip,
       });
-      return { advanceId: id, advanceNo, journalId, amount };
+      return { advanceId: id, advanceNo, journalId, amount, cashAccountId };
     });
   }
 

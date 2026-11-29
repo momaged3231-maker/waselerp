@@ -10,7 +10,7 @@ import { postJournal, requireMapping } from '../../common/posting';
 /**
  * P1-02 — record a supplier claim: the defective goods leave inventory and
  * become a receivable owed by the supplier.
- *   Dr 2108 Claim Receivable (party + branch) / Cr 1104 Inventory (branch)
+ *   Dr 1112 Claim Receivable (party + branch) / Cr 1104 Inventory (branch)
  */
 export async function postSupplierClaimJournal(
   client: PoolClient,

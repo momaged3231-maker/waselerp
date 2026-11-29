@@ -189,7 +189,7 @@ const CHART: {
   { code: '2107', name: 'GRNI — بضاعة مستلمة غير مفوترة', nameEn: 'Goods Received Not Invoiced', type: 2, mapping: 'GRNI', mappingLabel: 'بضاعة مستلمة غير مفوترة', parent: '21', is_control: true },
   { code: '2111', name: 'دفعات مقدمة من العملاء', nameEn: 'Customer Advances', type: 2, mapping: 'CUSTOMER_ADVANCES', mappingLabel: 'دفعات مقدمة من العملاء', parent: '21' },
   { code: '2112', name: 'ضريبة الخصم والإضافة مستحقة', nameEn: 'WHT Payable', type: 2, mapping: 'WHT_PAYABLE', mappingLabel: 'ضريبة الخصم والإضافة مستحقة', parent: '21' },
-  { code: '2108', name: 'ذمم مطالبات الموردين', nameEn: 'Supplier Claim Receivable', type: 1, mapping: 'SUPPLIER_CLAIM_RECEIVABLE', mappingLabel: 'مطالبات الموردين (أصل)', parent: '21' },
+  { code: '1112', name: 'ذمم مطالبات الموردين', nameEn: 'Supplier Claim Receivable', type: 1, mapping: 'SUPPLIER_CLAIM_RECEIVABLE', mappingLabel: 'مطالبات الموردين (أصل)', parent: '11' },
 
   { code: '3', name: 'حقوق الملكية', nameEn: 'Equity', type: 3, group: true },
   { code: '3101', name: 'رأس المال', nameEn: 'Capital', type: 3, parent: '3' },
