@@ -27,11 +27,26 @@ export interface PartyDto {
   customerGroupId?: number | null;
   classificationId?: number | null;
   salesRepId?: number | null;
+  /** SALES-020 — per-customer settlement discount terms (null = disabled by default). */
+  settlementDiscountTerms?: { basis: string; percent: number; days: number; grace_days?: number } | null;
 }
 
 @Injectable()
 export class PartiesService {
   constructor(private readonly db: DatabaseService) {}
+
+  /** SALES-020 — validate settlement discount terms shape before JSONB write. */
+  private validateSettlementTerms(terms: PartyDto['settlementDiscountTerms']) {
+    if (terms == null) return null;
+    if (typeof terms !== 'object' || Array.isArray(terms)) {
+      throw new BadRequestException('settlement_discount_terms يجب أن يكون كائنًا JSON');
+    }
+    const { basis, percent, days } = terms as any;
+    if (basis !== 'invoice_total' || !(Number(percent) > 0) || !(Number(days) >= 0)) {
+      throw new BadRequestException('settlement_discount_terms: basis=invoice_total وpercent>0 وdays>=0 مطلوبة');
+    }
+    return JSON.stringify({ basis, percent: Number(percent), days: Number(days), grace_days: Number(terms.grace_days ?? 0) });
+  }
 
   async list(params: { search?: string; type?: number; page: number; pageSize: number }) {
     const offset = (params.page - 1) * params.pageSize;
@@ -119,7 +134,8 @@ export class PartiesService {
     await this.db.query(
       `UPDATE parties SET code=$2, name=$3, name_en=$4, party_type=$5, address=$6, phone=$7, mobile=$8,
               tax_number=$9, credit_limit=$10, credit_unlimited=$11, discount_pct=$12, is_active=$13, notes=$14,
-              price_list_id=$15, customer_group_id=$16, classification_id=$17, sales_rep_id=$18, version = version + 1
+              price_list_id=$15, customer_group_id=$16, classification_id=$17, sales_rep_id=$18, version = version + 1,
+              settlement_discount_terms=$19
         WHERE party_id=$1`,
       [
         id, dto.code ?? null, dto.name, dto.nameEn ?? null, dto.partyType, dto.address ?? null,
@@ -129,6 +145,7 @@ export class PartiesService {
         dto.customerGroupId === undefined ? null : (dto.customerGroupId ? Number(dto.customerGroupId) : null),
         dto.classificationId === undefined ? null : (dto.classificationId ? Number(dto.classificationId) : null),
         dto.salesRepId === undefined ? null : (dto.salesRepId ? Number(dto.salesRepId) : null),
+        this.validateSettlementTerms(dto.settlementDiscountTerms),
       ],
     );
     return { partyId: id };

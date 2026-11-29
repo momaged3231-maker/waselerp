@@ -85,6 +85,9 @@ export interface InvoiceInput {
   lines: CartLineInput[];
   notes?: string;
   clientRequestId?: string;
+  /** PURCH-035 — supplier e-invoice evidence (purchase invoices only). */
+  supplierEInvoiceUuid?: string;
+  supplierTaxRegistration?: string;
 }
 
 const TYPE_MOVE: Record<number, MoveType> = {
@@ -1075,9 +1078,10 @@ export class SalesService {
            (invoice_no, invoice_type, branch_id, warehouse_id, party_id, invoice_date, period_id, status, payment_type,
             sub_total, discount_amount, discount_pct, tax_amount, total_amount, paid_amount, cost_total, profit_amount,
             cash_account_id, cashier_id, created_by, notes, is_posted, posted_at, client_request_id, parent_invoice_id,
-            coupon_code, order_type, delivery_address, delivery_fee, service_charge, driver_name, driver_phone, table_ref, rep_id)
+            coupon_code, order_type, delivery_address, delivery_fee, service_charge, driver_name, driver_phone, table_ref, rep_id,
+             supplier_e_invoice_uuid, supplier_tax_registration)
          VALUES ($1,$2,$3,$4,$5, COALESCE($6, now()), $7, 2, $8, $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20, true, now(), $21, $22, $23,
-                 $24::smallint, $25::text, $26::numeric, $27::numeric, $28::text, $29::text, $30::text, $31::int)
+                 $24::smallint, $25::text, $26::numeric, $27::numeric, $28::text, $29::text, $30::text, $31::int, $32::text, $33::text)
          RETURNING invoice_id`,
         [
           invoiceNo, invoiceType, effectiveBranch, dto.warehouseId, partyId ?? null,
@@ -1088,6 +1092,8 @@ export class SalesService {
           couponRow?.code ?? null,
           Number(dto.orderType ?? 1), dto.deliveryAddress ?? null, deliveryFee, serviceCharge,
           dto.driverName ?? null, dto.driverPhone ?? null, dto.tableRef ?? null, repId ?? null,
+           invoiceType === 2 ? (String(dto.supplierEInvoiceUuid ?? '').trim() || null) : null,
+           invoiceType === 2 ? (String(dto.supplierTaxRegistration ?? '').trim() || null) : null,
         ],
       );
       const invoiceId = Number(invoice.rows[0].invoice_id);

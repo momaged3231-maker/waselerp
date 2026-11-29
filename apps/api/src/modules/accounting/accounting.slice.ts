@@ -592,10 +592,42 @@ export class AccountingService {
           );
         }
 
+        const existingAlloc = await client.query<{ discount_amount: number | null }>(
+          `SELECT discount_amount FROM invoice_allocations WHERE voucher_id = $1::bigint AND invoice_id = $2::bigint`,
+          [voucherId, allocation.invoiceId]);
+        if (existingAlloc.rows.length) throw new BadRequestException('هذه الفاتورة مخصَّصة بالفعل في هذا السند');
+        let settlementDiscount = 0;
+        if (Number(target.invoice_type) === 1) {
+          const termsRow = await client.query<{ settlement_discount_terms: any }>(
+            'SELECT settlement_discount_terms FROM parties WHERE party_id=$1::int', [Number(target.party_id)]);
+          const terms = termsRow.rows[0]?.settlement_discount_terms;
+          if (terms && terms.basis === 'invoice_total' && Number(terms.percent) > 0) {
+            const invoiceDay = asIsoDate(target.invoice_date);
+            const due = new Date((invoiceDay ?? new Date().toISOString().slice(0, 10)) + 'T00:00:00Z');
+            const limit = new Date(due.getTime() + Number(terms.days) * 86400000);
+            if (new Date() <= limit) {
+              settlementDiscount = round2(Number(target.total_amount) * Number(terms.percent) / 100);
+              const disc = await requireMapping(client, 'SETTLEMENT_DISCOUNT_SALES', 'خصم سداد المبيعات');
+              const ar = await requireMapping(client, 'AR', 'ذمم العملاء');
+              await postJournal(client, {
+                branchId, journalDate: new Date().toISOString().slice(0, 10), journalType: 2,
+                description: `خصم سداد فاتورة ${target.invoice_no}`, sourceType: 'settlement_discount',
+                sourceId: allocation.invoiceId, userId: user.userId,
+                lines: [
+                  { accountId: disc.accountId, debit: settlementDiscount, credit: 0 },
+                  { accountId: ar.accountId, debit: 0, credit: settlementDiscount, partyId: Number(target.party_id) },
+                ],
+              });
+              await logActivity(client, { userId: user.userId, branchId, action: 'sales.settlement_discount.applied',
+                entity: 'invoice', entityId: String(target.invoice_id),
+                details: `${target.invoice_no} — ${settlementDiscount} (${terms.percent}%)`, ip });
+            }
+          }
+        }
         await client.query(
-          `INSERT INTO invoice_allocations (voucher_id, invoice_id, amount)
-           VALUES ($1::bigint, $2::bigint, $3::numeric)`,
-          [voucherId, allocation.invoiceId, allocation.amount],
+          `INSERT INTO invoice_allocations (voucher_id, invoice_id, amount, discount_amount)
+           VALUES ($1::bigint, $2::bigint, $3::numeric, $4::numeric)`,
+          [voucherId, allocation.invoiceId, allocation.amount, settlementDiscount],
         );
         await client.query(
           `INSERT INTO invoice_payments
@@ -604,7 +636,7 @@ export class AccountingService {
           [allocation.invoiceId, Number(dto.paymentMethod ?? 1), allocation.amount,
             cashAccountId, voucherNo, dto.description ?? null, user.userId],
         );
-        const newPaid = Number(target.paid_amount) + allocation.amount;
+        const newPaid = Number(target.paid_amount) + allocation.amount + settlementDiscount;
         const newRemaining = Number(target.total_amount) - newPaid;
         await client.query(
           `UPDATE invoices
@@ -617,6 +649,7 @@ export class AccountingService {
           invoiceId: Number(target.invoice_id),
           invoiceNo: target.invoice_no,
           amount: allocation.amount,
+          discount: settlementDiscount,
           remaining: Math.round(newRemaining * 100) / 100,
         });
       }

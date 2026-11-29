@@ -217,6 +217,7 @@ const CHART: {
   { code: '5112', name: 'تالف وهادر', nameEn: 'Damage & Wastage', type: 5, parent: '5', mapping: 'DAMAGE_EXPENSE', mappingLabel: 'تالف وهادر' },
   { code: '5113', name: 'إضافات مخزون', nameEn: 'Inventory Additions', type: 5, parent: '5', mapping: 'INVENTORY_ADDITION', mappingLabel: 'إضافات مخزون' },
   { code: '5114', name: 'فروق أسعار الشراء', nameEn: 'Purchase Price Variance', type: 5, mapping: 'PPV', mappingLabel: 'فروق أسعار الشراء', parent: '5' },
+  { code: '5205', name: 'خصم سداد المبيعات', nameEn: 'Sales Settlement Discount', type: 5, mapping: 'SETTLEMENT_DISCOUNT_SALES', mappingLabel: 'خصم سداد المبيعات (مصروف تمويل)', parent: '5' },
 ];
 
 const CURRENCIES: [string, string, string, boolean, number][] = [

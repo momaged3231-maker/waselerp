@@ -2970,7 +2970,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     // Rule 1 — رسوم POS الشهرية 777 — مبلغ فريد كي لا يلتبس مع قيود E1 في المطابقة التلقائية
     const ruleA = await call('POST', '/accounting/bank-expense-rules', {
       name: `رسوم POS الشهرية ${stamp}`, bankAccountId: feeBankId, expenseAccountId: feeAccountId,
-      amount: 777, frequency: 1, dayOfMonth: Number(todayIso.slice(8, 10)),
+      amount: 777, frequency: 1, dayOfMonth: Math.min(28, Number(todayIso.slice(8, 10))),
       startDate: `${thisMonth}-01`, counterpartyName: 'شبكة فيزا',
     });
     check('E3: monthly rule created', !!ruleA.ruleId, JSON.stringify(ruleA));
@@ -3015,8 +3015,8 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     // قاعدة سنوية — تولّد واقعة واحدة فقط في أول سنة من بدايتها (اليوم = نفس يوم البدء)
     const yearRule = await call('POST', '/accounting/bank-expense-rules', {
       name: `تجديد سنوي ${stamp}`, bankAccountId: feeBankId, expenseAccountId: feeAccountId,
-      amount: 9999, frequency: 4, dayOfMonth: Number(todayIso.slice(8, 10)),
-      startDate: todayIso,
+      amount: 9999, frequency: 4, dayOfMonth: Math.min(28, Number(todayIso.slice(8, 10))),
+      startDate: `${todayIso.slice(0, 8)}01`,
     });
     const runY = await call('POST', '/accounting/bank-expense-rules/run', {});
     const yPosted = (runY.posted ?? []).filter((p) => p.ruleId === yearRule.ruleId);
@@ -3065,7 +3065,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     // Match-then-reverse: the statement line must REOPEN after the generating journal is reversed
     const ruleB = await call('POST', '/accounting/bank-expense-rules', {
       name: `رسوم عكس ${stamp}`, bankAccountId: feeBankId, expenseAccountId: feeAccountId,
-      amount: 888, frequency: 1, dayOfMonth: Number(todayIso.slice(8, 10)), startDate: `${thisMonth}-01`,
+      amount: 888, frequency: 1, dayOfMonth: Math.min(28, Number(todayIso.slice(8, 10))), startDate: `${thisMonth}-01`,
     });
     check('E3: reversal-scenario rule created', !!ruleB.ruleId, JSON.stringify(ruleB));
     await call('POST', '/accounting/bank-expense-rules/run', {});
