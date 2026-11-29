@@ -205,6 +205,7 @@ export async function postJournal(client: PoolClient, input: JournalInput): Prom
     'supplier_claim_replacement',
     'supplier_advance_from_ap',
     'settlement_discount',
+    'customer_advance_received', 'customer_advance_applied',
   ]);
   const accountIds = [...new Set(lines.map((l) => Number(l.accountId)))];
   const { rows: acctRows } = await client.query<{ account_id: number; is_control: boolean; code: string; name: string; require_cost_center: boolean }>(

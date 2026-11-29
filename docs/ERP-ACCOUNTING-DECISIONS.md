@@ -28,7 +28,7 @@ Decisions are grouped by topic, not by session. Each decision carries its DEC-ID
 | DEC-SALES-023 | Invoice before delivery: VAT at earliest event (issue or delivery) per Egyptian law (VAT Law 67/2016). Tax consultant confirmation before first invoice of pattern. | Session A | accounting | approved |
 | DEC-SALES-026 | Tax categories: 3 layers (item → customer → invoice line). Fallback: line → item → customer → standard (15%). WHT is separate mechanism. | Session A | accounting | approved |
 | DEC-SALES-027 | Special tax treatment (government/exempt/export/diplomatic): open item for owner. Tax categories built regardless. | Session A | owner | pending-owner |
-| DEC-SALES-028 | WHT: build table now, logic disabled by default. | Session A | accounting | approved |
+| DEC-SALES-028 | WHT: build table now, logic disabled by default. | Session A | accounting | approved · **schema implemented in C3 (2026-11-29), logic still disabled** |
 
 **Justification (C-04):** VAT timing differs between purchases (at invoice) and sales (at earliest event). This is intentional — purchases: VAT at invoice posting (OI-2 accountant position). Sales: VAT at earliest of issue/delivery (Egyptian VAT Law 67/2016). Different timing rules, different justification. Not a contradiction.
 
@@ -49,7 +49,7 @@ Decisions are grouped by topic, not by session. Each decision carries its DEC-ID
 |---|---|---|---|---|
 | DEC-PURCH-018 | Supplier advances: new asset account (1107/1108), party dimension mandatory, no branch dimension. Posting: payment Dr Supplier Advances/Cr cash; invoice application Dr AP/Cr Supplier Advances. Separate on statement, not netted. Cancellation: Dr Cash/Cr Supplier Advances + reason. VAT not deducted on advances. | §1.7, R-2 | accounting | approved |
 | DEC-PURCH-019 | VAT on advances: NO VAT deducted; handled at invoice posting. Subject to tax consultant confirmation. | §1.7 | accounting | approved |
-| DEC-SALES-024 | Customer advances: mirror of supplier advances. **Liability account** (not asset). Party dimension mandatory, no branch dimension. | Session A | implementation | pending-implementation |
+| DEC-SALES-024 | Customer advances: mirror of supplier advances. **Liability account** (not asset). Party dimension mandatory, no branch dimension. | Session A | implementation | **implemented (C3, 2026-11-29 — account 2111)** |
 
 **Mirror note (C-05):** Customer advances = liability (customer paid, you owe goods or refund). Supplier advances = asset (you paid, supplier owes goods). Mirror accounting, opposite classification. Party dimension mandatory, no branch dimension (same as supplier advances).
 
@@ -114,7 +114,7 @@ Decisions are grouped by topic, not by session. Each decision carries its DEC-ID
 | DEC-SALES-025 | Customer groups: build for (ج) (price list + trade discount). Fixed on card, override on invoice with permission+reason (temporary, doesn't change card). Fallback chain. No stacking. | Session A | accounting | approved |
 | DEC-SALES-026 | Tax categories: 3 layers (item → customer → invoice line). Fallback: line → item → customer → standard. WHT is separate mechanism. WHT at payment (not invoice). Two accounts: WHT Payable (purchase) + WHT Receivable (sales). WHT transactions table (certificate tracking). | Session A | accounting | approved |
 | DEC-SALES-027 | Special tax treatment (government/exempt/export/diplomatic): open item for owner. Tax categories built regardless. | Session A | owner | pending-owner |
-| DEC-SALES-028 | WHT: build table now, logic disabled by default. | Session A | accounting | approved |
+| DEC-SALES-028 | WHT: build table now, logic disabled by default. | Session A | accounting | approved · **schema implemented in C3 (2026-11-29), logic still disabled** |
 
 ### 1.10 Purchases (المشتريات)
 
@@ -490,7 +490,7 @@ No issue. E2 signed off.
 | GRNI (Goods Received Not Invoiced) | Liability (current) | 2105 | Designed, not created (OI-1) |
 | Supplier Advances (دفعات مقدمة للموردين) | Asset (current) | 1107/1108 | Designed, not created |
 | PPV (فروق أسعار الشراء) | Expense | new | Designed, not created (OI-12) |
-| Customer Advances (دفعات مقدمة من العملاء) | Liability (current) | new | Designed, not created |
+| Customer Advances (دفعات مقدمة من العملاء) | Liability (current) | 2111 | **Created (C3, 2026-11-29)** |
 | Unbilled Receivable (ذمم غير مفوترة) | Asset (current) | new | Designed, not created |
 | Deferred Revenue (إيراد مؤجل) | Liability (current) | new | Designed, not created |
 | WHT Payable (withholding — purchases) | Liability (current) | new | Designed, not created |

@@ -80,6 +80,8 @@
 - **TD-67 — متوسط — ✅ مُغلق في Phase 1 (P1-01):** `2108 ذمم مطالبات الموردين` (أصل، party+branch) + `gl_mappings.SUPPLIER_CLAIM_RECEIVABLE` + seed متطابق.
 - **TD-68 — منخفض — ✅ مُغلق:** العدد الصحيح **54** (001..054) — §10 كتب 48 قبل Addendum (لا drift).
 - **TD-69 — منخفض (مبدأ): «AUTOMATED_SOURCES configuration append-only, posting.ts logic immutable.»** كل TD جديد يُدخل `source_type` يتضمن تحديث allowlist صريح. مُطبَّق في TD-53/54 P1-05 revised (2 insertions، 0 deletions، default-deny سليم). `POSTING-CONFIG-RULE.md`.
+- **TD-70 — منخفض — ✅ مُغلق:** `document_sequences` موجودة فعليًا (OI-15 branch-scoped). التشخيص الخاطئ في Phase 2 كان سهوًا، صُحّح ذاتيًا.
+- **TD-71 — متوسط (تصنيف، لا تغطية): «`2108` Claim Receivable أصل في 21xx liability.»** يؤثر على تصنيف الميزانية. يُصلَح في Batch 2 (نقل إلى 11xx + تحديث mapping). لا يعطّل C3.
 - **TD-59 — منخفض (تحليل، لا تغطية): «CRM: no `closed_at` timestamp — win rate by close-date not possible; cohort-based (`created_at`) only.»** `crm_leads` لا يسجّل وقت الإغلاق؛ `GET /crm/summary?from=&to=` يفلتر على `created_at` (كوهورت). **الإصلاح المستقبلي:** عمود `closed_at` + backfill عند الحاجة لتقارير معدل كسب حسب تاريخ الإغلاق. لا يعطّل GAP-02.
 - **TD-60 — منخفض (هندسة اختبار، لا تغطية): «Other verify-* tools may have similar historical dependencies — audit when next touched.»** بعد إغلاق TD-44 صار `verify-gl10.js` ذاتي التأسيس؛ أدوات `verify-gap07.js`/`verify-gap08.js` (وغيرها) قد تعتمد على بيانات/معرفات تاريخية. تُراجَع عند التعديل التالي لها. لا يُغلق الآن.
 - **الإنتاج وSupabase** خارج النطاق بقرار المالك، وليسا «فجوة».

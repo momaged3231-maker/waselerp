@@ -172,6 +172,7 @@ const CHART: {
   { code: '1106', name: 'مصروفات مدفوعة مقدماً', nameEn: 'Prepaid Expenses', type: 1, parent: '11' },
   { code: '1107', name: 'أوراق قبض', nameEn: 'Notes Receivable', type: 1, mapping: 'NOTES_RECEIVABLE', mappingLabel: 'أوراق قبض', parent: '11' },
   { code: '1109', name: 'دفعات مقدمة للموردين', nameEn: 'Supplier Advances', type: 1, mapping: 'SUPPLIER_ADVANCES', mappingLabel: 'دفعات مقدمة للموردين', parent: '11' },
+  { code: '1111', name: 'ضريبة خصم وإضافة مستردة', nameEn: 'WHT Receivable', type: 1, mapping: 'WHT_RECEIVABLE', mappingLabel: 'ضريبة خصم وإضافة مستردة', parent: '11' },
   { code: '1110', name: 'مخزون في الطريق', nameEn: 'Inventory in Transit', type: 1, mapping: 'INVENTORY_IN_TRANSIT', mappingLabel: 'مخزون في الطريق', parent: '11' },
   { code: '12', name: 'الأصول الثابتة', nameEn: 'Fixed Assets', type: 1, group: true, parent: '1' },
   { code: '1201', name: 'أثاث وتجهيزات', nameEn: 'Furniture & Fixtures', type: 1, parent: '12', mapping: 'FIXED_ASSET', mappingLabel: 'الأصول الثابتة' },
@@ -186,6 +187,8 @@ const CHART: {
   { code: '2105', name: 'أوراق دفع', nameEn: 'Notes Payable', type: 2, mapping: 'NOTES_PAYABLE', mappingLabel: 'أوراق دفع', parent: '21' },
   { code: '2106', name: 'حركات بنكية غير مصنفة', nameEn: 'Bank Suspense (Unclassified)', type: 2, parent: '21', mapping: 'BANK_SUSPENSE', mappingLabel: 'حركات بنكية غير مصنفة — تؤجَّل حتى التصنيف' },
   { code: '2107', name: 'GRNI — بضاعة مستلمة غير مفوترة', nameEn: 'Goods Received Not Invoiced', type: 2, mapping: 'GRNI', mappingLabel: 'بضاعة مستلمة غير مفوترة', parent: '21', is_control: true },
+  { code: '2111', name: 'دفعات مقدمة من العملاء', nameEn: 'Customer Advances', type: 2, mapping: 'CUSTOMER_ADVANCES', mappingLabel: 'دفعات مقدمة من العملاء', parent: '21' },
+  { code: '2112', name: 'ضريبة الخصم والإضافة مستحقة', nameEn: 'WHT Payable', type: 2, mapping: 'WHT_PAYABLE', mappingLabel: 'ضريبة الخصم والإضافة مستحقة', parent: '21' },
   { code: '2108', name: 'ذمم مطالبات الموردين', nameEn: 'Supplier Claim Receivable', type: 1, mapping: 'SUPPLIER_CLAIM_RECEIVABLE', mappingLabel: 'مطالبات الموردين (أصل)', parent: '21' },
 
   { code: '3', name: 'حقوق الملكية', nameEn: 'Equity', type: 3, group: true },
