@@ -235,6 +235,18 @@ const COST_CENTERS: [string, string][] = [
   ['WH', 'المخازن'],
 ];
 
+async function seedTaxCategories(client: Client) {
+  for (const [code, name, rate, isDefault] of [
+    ['standard', 'ضريبة القيمة المضافة القياسية', 15.00, true],
+    ['zero', 'ضريبة صفرية', 0.00, false],
+    ['exempt', 'معفى من الضريبة', 0.00, false],
+  ] as [string, string, number, boolean][]) {
+    await client.query(
+      `INSERT INTO tax_categories (code, name, rate, is_default)
+       VALUES ($1,$2,$3,$4) ON CONFLICT (code) DO NOTHING`, [code, name, rate, isDefault]);
+  }
+}
+
 /** Inserts the chart of accounts, the concept mappings, currencies and cost centres. */
 async function seedChartOfAccounts(client: Client) {
   const ids = new Map<string, number>();
@@ -425,6 +437,7 @@ async function seedChartOfAccounts(client: Client) {
   }
 
   await seedChartOfAccounts(client);
+  await seedTaxCategories(client);
 
   const counts = await client.query(
     `SELECT (SELECT count(*)::int FROM permissions) AS permissions,

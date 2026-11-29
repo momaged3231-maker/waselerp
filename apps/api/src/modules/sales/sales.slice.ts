@@ -8,6 +8,7 @@ import { DatabaseService } from '../../common/database/database.service';
 import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../common/stock';
 import { getBooleanSetting } from '../../common/settings';
 import { asIsoDate, todayIso } from '../../common/dates';
+import { resolveTaxCategory } from '../../common/tax';
 import { postInvoiceJournal, reverseJournal, resolveMapping } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { resolvePrices, asRunner } from '../../common/pricing';
@@ -35,6 +36,8 @@ export interface CartLineInput {
   parentLineId?: number;
   /** B5.3 — damaged portion of a sales return (rest goes back to sellable stock). */
   damagedQty?: number;
+  /** SALES-026 — per-line tax category (falls back to item → party → default). */
+  taxCategoryId?: number | null;
   /** B5.4 — pre-tax settlement amount of a credit note on the referenced line. */
   settleAmount?: number;
   /** The modifier this line belongs to (for the maximum quantity check). */
@@ -763,7 +766,20 @@ export class SalesService {
           );
         }
         const discountPct = isGift || isCreditNote ? 0 : Number(line.discountPct ?? 0);
-        let taxPct = isGift ? 0 : Number(line.taxPct ?? item.vat_pct ?? 0);
+        // SALES-026 — per-line tax category resolution (line → item → party → default).
+        // Legacy invoices (no category) still resolve to the default standard rate.
+        const requestedCategory = (line as any).taxCategoryId ?? null;
+        if (requestedCategory != null) {
+          const found = await client.query('SELECT 1 FROM tax_categories WHERE tax_category_id=$1::int AND is_active=true', [requestedCategory]);
+          if (!found.rows.length) throw new BadRequestException(`تصنيف ضريبي غير صالح للسطر ${index + 1}`);
+        }
+        const resolvedTax = await resolveTaxCategory(client, {
+          lineCategoryId: (line as any).taxCategoryId ?? null,
+          itemCategoryId: (item as any).tax_category_id ?? null,
+          partyCategoryId: partyId ? (await client.query<{ tax_category_id: number | null }>(
+            'SELECT tax_category_id FROM parties WHERE party_id=$1::int', [partyId])).rows[0]?.tax_category_id ?? null : null,
+        });
+        let taxPct = isGift ? 0 : (line.taxPct ?? resolvedTax.rate);
         if (isReturn && returnParentLine) taxPct = round2(Number(returnParentLine.taxPct ?? 0));
         if (isGiftReturn) taxPct = 0;
         if (isCreditNote && cnParentLine) taxPct = round2(Number(cnParentLine.taxPct ?? 0));
@@ -849,6 +865,7 @@ export class SalesService {
 
         computed.push({
           lineNumber: index + 1,
+          taxCategoryId: resolvedTax.tax_category_id || null,
           itemId: Number(item.item_id),
           unitId: Number(line.unitId),
           baseUnitId: Number(item.base_unit_id),
@@ -1206,15 +1223,15 @@ export class SalesService {
           `INSERT INTO invoice_lines
              (invoice_id, line_number, item_id, unit_id, quantity, unit_price, discount_pct, discount_amount,
               tax_pct, tax_amount, line_total, unit_cost, serial_no, expiry_date, notes,
-              parent_line_id, is_modifier, returned_from_line_id, damaged_qty, cn_parent_line_id)
+              parent_line_id, is_modifier, returned_from_line_id, damaged_qty, cn_parent_line_id, tax_category_id)
            VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,
                    $9::numeric,$10::numeric,$11::numeric,$12::numeric,$13::text,$14::date,$15::text,
-                   $16::bigint,$17::boolean,$18::bigint,$19::numeric,$20::bigint)
+                   $16::bigint,$17::boolean,$18::bigint,$19::numeric,$20::bigint,$21::smallint)
            RETURNING invoice_line_id`,
           [
             invoiceId, line.lineNumber, line.itemId, line.unitId, line.quantity, line.unitPrice, line.discountPct,
             line.discountAmount, line.taxPct, line.taxAmount, line.lineTotal, line.unitCost, line.serialNo,
-            line.expiryDate, line.notes, parentLineId, !!line.isModifier, line.returnedFromLineId ?? null, line.damagedQty ?? 0, line.cnParentLineId ?? null,
+            line.expiryDate, line.notes, parentLineId, !!line.isModifier, line.returnedFromLineId ?? null, line.damagedQty ?? 0, line.cnParentLineId ?? null, line.taxCategoryId ?? null,
           ],
         );
         insertedLineIds.push(Number(insertedLine.rows[0].invoice_line_id));
