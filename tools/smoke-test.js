@@ -2673,8 +2673,11 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
       return d;
     };
     const now = new Date();
-    const thisMonth = monthIso(now);
     const today = daysAgoIso(0);
+    // UTC-consistent with the API's todayIso(): on the first local day of a
+    // month the local month can already be next month while UTC is still the
+    // previous one, which made acquisition dates look "future" to the API.
+    const thisMonth = today.slice(0, 7);
     const firstThisMonth = `${thisMonth}-01`;
     const fifteenThisMonth = `${thisMonth}-15`;
     const lastMonth = monthIso(addMonths(thisMonth, -1));
@@ -2713,7 +2716,8 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
       depreciationMethod: 1, paymentType: 1, cashAccountId: accounts[0].cashAccountId,
     });
     check('E5: mid-month asset registered', !!midAsset.assetId, JSON.stringify(midAsset));
-    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const [depYear, depMonth] = thisMonth.split('-').map(Number);
+    const daysInMonth = new Date(depYear, depMonth, 0).getDate();
     const expectedMidDep = Math.round((12000 / 12) * ((daysInMonth - 15 + 1) / daysInMonth) * 100) / 100;
 
     // ---- 4) تشغيل الإهلاك للشهر الحالي (full month for assets in service on the 1st)
@@ -2943,7 +2947,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   const phaseE3 = async () => {
     const monthIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     const todayIso = daysAgoIso(0);
-    const thisMonth = monthIso(new Date());
+    const thisMonth = todayIso.slice(0, 7); // UTC-consistent with the API's asOf
 
     // Bank account (type 2) linked to GL 1102 for the fee rules.
     const tbBank = await call('GET', '/accounting/accounts');

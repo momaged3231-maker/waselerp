@@ -33,3 +33,18 @@ Rules: key must be `wasel.<name>`; always use `is_local = true`; read with
 `NULLIF(..., '')` so an unset key stays `NULL`. Used in `common/posting.ts` for
 `period.backpost` (TD-62). TD-74 stays open until this pattern is reused in a
 second module.
+
+## branch_transfer Activity Semantics
+
+Action: `stock.branch_transfer.{approve|receive|cancel}`
+
+| Operation | branchId in activity_log | Reason |
+|---|---|---|
+| `approve` | `from_branch_id` | Approver is acting on source branch to release stock |
+| `receive` | `to_branch_id` | Receiver is acting on target branch to accept stock |
+| `cancel` | `from_branch_id` | Canceller is acting on source branch to abort transfer |
+
+Rationale: activity_log records the branch **where the action was taken**, not
+the branch where the document originates. Transfer crosses two branches; the
+branchId follows the actor's branch context. Verified against
+`modules/inventory/branch-transfer.slice.ts` (lines ~498, ~609, ~703).
