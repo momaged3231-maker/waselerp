@@ -480,8 +480,10 @@ export class DocumentsService {
   /** Turns a sales or purchase order into an invoice. */
   async convertOrder(id: number, dto: any, user: AuthUser, branchId: number, ip: string) {
     const order = await this.order(id);
-    if (Number(order.header.convertedInvoiceId)) {
-      throw new BadRequestException('الأمر محوَّل لفاتورة بالفعل');
+    // TD-01 — an order may be converted more than once as long as quantity
+    // remains. converted_invoice_id is a history pointer, not a one-way lock.
+    if (Number(order.header.status) === 4) {
+      throw new BadRequestException('الأمر محوَّل بالكامل');
     }
     if (![2, 3].includes(Number(order.header.status))) {
       throw new BadRequestException('يمكن تحويل الأمر المؤكد أو المُسلَّم جزئيًا فقط');
@@ -490,15 +492,27 @@ export class DocumentsService {
     const warehouseId = dto.warehouseId ?? Number(order.header.warehouseId ?? 0);
     if (!warehouseId) throw new BadRequestException('حدد المخزن');
 
-    // Only the not yet delivered quantities become an invoice.
+    // Only the not yet delivered quantities become an invoice. An optional
+    // dto.quantity converts part of them and leaves the rest for another run.
+    const requestedQty = dto.quantity === undefined || dto.quantity === null
+      ? null : Number(dto.quantity);
+    if (requestedQty !== null && !(requestedQty > 0)) {
+      throw new BadRequestException('كمية التحويل يجب أن تكون أكبر من صفر');
+    }
+    let unallocated = requestedQty ?? 0;
     const lines = order.lines
-      .map((line: any) => ({
-        ...line,
-        pending: Number(line.quantity) - Number(line.deliveredQty),
-      }))
-      .filter((line: any) => line.pending > 0.000001);
+      .map((line: any) => {
+        const pending = Number(line.quantity) - Number(line.deliveredQty);
+        const convertQty = requestedQty === null ? pending : Math.min(pending, unallocated > 0 ? unallocated : 0);
+        if (requestedQty !== null) unallocated = Math.max(0, unallocated - convertQty);
+        return { ...line, pending, convertQty };
+      })
+      .filter((line: any) => line.convertQty > 0.000001);
 
-    if (!lines.length) throw new BadRequestException('تم تسليم كل أصناف الأمر');
+    if (requestedQty !== null && unallocated > 0.000001) {
+      throw new BadRequestException('الكمية المطلوبة أكبر من المتبقي في الأمر');
+    }
+    if (!lines.length) throw new BadRequestException('الأمر محوَّل بالكامل');
 
     const invoice = await this.sales.create({
       invoiceType: isPurchase ? 2 : 1,
@@ -512,7 +526,7 @@ export class DocumentsService {
       lines: lines.map((line: any) => ({
         itemId: line.itemId,
         unitId: line.unitId,
-        quantity: line.pending,
+        quantity: line.convertQty,
         unitPrice: Number(line.unitPrice),
         discountPct: Number(line.discountPct),
         taxPct: Number(line.taxPct),
@@ -524,7 +538,7 @@ export class DocumentsService {
         await client.query(
           `UPDATE order_lines SET delivered_qty = delivered_qty + $2
             WHERE order_line_id = $1::bigint`,
-          [line.lineId, line.pending],
+          [line.lineId, line.convertQty],
         );
       }
       const remaining = await client.query<any>(
@@ -541,7 +555,7 @@ export class DocumentsService {
       // Release the reservation that was taken when the order was confirmed.
       if (!isPurchase && order.header.warehouseId) {
         for (const line of lines) {
-          const baseQty = await toBaseUnits(client, Number(line.itemId), Number(line.unitId), line.pending);
+          const baseQty = await toBaseUnits(client, Number(line.itemId), Number(line.unitId), line.convertQty);
           await client.query(
             `UPDATE item_warehouse_qty SET reserved_qty = GREATEST(reserved_qty - $4, 0)
               WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int`,
