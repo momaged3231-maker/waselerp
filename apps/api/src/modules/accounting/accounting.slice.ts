@@ -1072,6 +1072,28 @@ export class AccountingService {
     });
   }
 
+  /** TD-25 — file a closed period with the tax authority (status 3). */
+  async filePeriod(id: number, dto: any, user: AuthUser, branchId: number, ip: string) {
+    const ref = String(dto?.ref ?? dto?.filingReference ?? '').trim() || null;
+    return this.db.transaction(async (client) => {
+      const { rows } = await client.query(
+        `SELECT period_id, name, is_closed, status FROM periods
+          WHERE period_id = $1::int AND branch_id = $2::int FOR UPDATE`, [id, branchId]);
+      if (!rows.length) throw new BadRequestException('الفترة غير موجودة في هذا الفرع');
+      const p = rows[0];
+      if (!p.is_closed) throw new BadRequestException('يجب إقفال الفترة محاسبيًا قبل إيداعها');
+      if (Number(p.status) === 3) throw new BadRequestException('الفترة مُودعة بالفعل');
+      await client.query(
+        'UPDATE periods SET status = 3, filed_at = now(), filing_reference = $2 WHERE period_id = $1::int',
+        [id, ref],
+      );
+      await logActivity(client, { userId: user.userId, branchId, action: 'period.filed',
+        entity: 'period', entityId: String(id),
+        details: `إيداع الفترة «${p.name}»${ref ? ` — ${ref}` : ''}`, ip });
+      return { periodId: id, status: 3, filingReference: ref };
+    });
+  }
+
   // ------------------------------------------------------------------ //
   //  E6 — Automated period closing
   // ------------------------------------------------------------------ //
@@ -1461,7 +1483,7 @@ export class AccountingService {
       // whole transaction (including the closing journal) rolls back.
       const updated = await client.query(
         `UPDATE periods
-            SET is_closed = true, closed_at = now(), closed_by = $2::int,
+            SET is_closed = true, status = 2, closed_at = now(), closed_by = $2::int,
                 closing_entry_id = $3::bigint, net_income = $4::numeric
           WHERE period_id = $1::int AND is_closed = false
           RETURNING period_id`,
@@ -1503,8 +1525,8 @@ export class AccountingService {
       // A reversal dated outside the period leaves the period's window without the
       // mirror, and a re-close would drop the period result out of RETAINED_EARNINGS.
       await client.query(
-        `UPDATE periods SET is_closed = false, closed_at = NULL, closed_by = NULL,
-                closing_entry_id = NULL, net_income = NULL
+        `UPDATE periods SET is_closed = false, status = 1, filed_at = NULL, filing_reference = NULL,
+                closed_at = NULL, closed_by = NULL, closing_entry_id = NULL, net_income = NULL
           WHERE period_id = $1::int`,
         [period.period_id],
       );
@@ -2767,6 +2789,13 @@ export class AccountingController {
   closeMonth(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) {
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     return this.service.closeMonth(id, dto ?? {}, user, branchId, ip);
+  }
+
+  @RequirePermissions('accounting.close')
+  @Post('periods/:id/file')
+  filePeriod(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) {
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    return this.service.filePeriod(id, dto ?? {}, user, branchId, ip);
   }
 
   @RequirePermissions('accounting.close')

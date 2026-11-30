@@ -375,14 +375,25 @@ export class SalesService {
           const itemIds = [...new Set(dto.lines.map((line) => Number(line.itemId)).filter((n) => Number.isFinite(n) && n > 0))];
           if (itemIds.length) {
             const itemRows = await client.query<any>(
-              `SELECT item_id, name, cost_price FROM items WHERE item_id = ANY($1::int[])`,
+              `SELECT item_id, name FROM items WHERE item_id = ANY($1::int[])`,
               [itemIds],
             );
             const nameById = new Map(itemRows.rows.map((row: any) => [Number(row.item_id), String(row.name)]));
-            const costById = new Map(itemRows.rows.map((row: any) => [Number(row.item_id), Number(row.cost_price ?? 0)]));
+            // TD-13 — the floor is the warehouse/unit weighted average, not the
+            // item-card cost price. No stock row (or zero average) = no floor.
+            const costRows = await client.query<any>(
+              `SELECT item_id, unit_id, avg_cost FROM item_warehouse_qty
+                WHERE item_id = ANY($1::int[]) AND warehouse_id = $2::int`,
+              [itemIds, dto.warehouseId],
+            );
+            const costByKey = new Map(costRows.rows.map((row: any) =>
+              [`${row.item_id}:${row.unit_id}`, Number(row.avg_cost ?? 0)]));
             const below = [...new Set(
               dto.lines
-                .filter((line) => !line.isGift && Number(line.unitPrice) < Number(costById.get(Number(line.itemId)) ?? 0) - 0.0001)
+                .filter((line) => {
+                  const floor = costByKey.get(`${Number(line.itemId)}:${Number(line.unitId)}`) ?? 0;
+                  return !line.isGift && floor > 0 && Number(line.unitPrice) < floor - 0.0001;
+                })
                 .map((line) => nameById.get(Number(line.itemId)) ?? `#${line.itemId}`),
             )];
             if (below.length) {

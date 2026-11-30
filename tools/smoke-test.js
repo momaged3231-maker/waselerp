@@ -1882,6 +1882,13 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   });
   check('item created with auto code when ItemCodeAuto is on', typeof autoItem.code === 'string' && autoItem.code.startsWith('ITM-'), JSON.stringify(autoItem));
 
+  // TD-13 — the below-cost floor is the warehouse weighted average, so this
+  // item needs a stock row with an average cost before the guard can fire.
+  await call('POST', '/inventory/operations', {
+    operationType: 3, fromWarehouseId: warehouseId, notes: 'B4.2 cost floor',
+    lines: [{ itemId: autoItem.itemId, unitId: 1, expectedQty: 0, actualQty: 10, unitCost: 100 }],
+  });
+
   const belowCost = await raw('POST', '/sales/invoices', {
     invoiceType: 1, branchId, warehouseId, paymentType: 1, paidAmount: 1,
     cashAccountId, repId,
