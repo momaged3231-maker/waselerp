@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { EventsModule } from '../events/events.slice';
 import { SalesController, PurchasesController, SalesService } from './sales.slice';
-import { DocumentsService, QuotationsController, OrdersController, ShipmentsController } from './documents.slice';
+import { DocumentsService, QuotationsController, OrdersController, ShipmentsController, AdminJobsController } from './documents.slice';
 import { PosService, PosController } from './pos.slice';
 
 /**
@@ -11,7 +11,7 @@ import { PosService, PosController } from './pos.slice';
  */
 @Module({
   imports: [EventsModule],
-  controllers: [SalesController, PurchasesController, QuotationsController, OrdersController, ShipmentsController, PosController],
+  controllers: [SalesController, PurchasesController, QuotationsController, OrdersController, ShipmentsController, PosController, AdminJobsController],
   providers: [SalesService, DocumentsService, PosService],
   exports: [SalesService],
 })

@@ -449,6 +449,14 @@ export class DocumentsService {
               [Number(line.item_id), Number(order.warehouse_id), await this.baseUnitOf(client, Number(line.item_id)), baseQty],
             );
           }
+          // TD-02 — a confirmed order's reservation expires after N days.
+          const setting = await client.query<{ setting_value: string | null }>(
+            "SELECT setting_value FROM app_settings WHERE setting_key='reservation_expiry_days'");
+          const days = Number.parseInt(setting.rows[0]?.setting_value ?? '90', 10) || 90;
+          await client.query(
+            `UPDATE orders SET reservation_expires_at = now() + ($2::int || ' days')::interval
+              WHERE order_id = $1::bigint AND reservation_expires_at IS NULL`, [id, days],
+          );
         } else if (previous === 2 && status === 5) {
           for (const line of lines.rows) {
             const baseQty = await toBaseUnits(client, Number(line.item_id), Number(line.unit_id), Number(line.quantity));
@@ -458,6 +466,10 @@ export class DocumentsService {
               [Number(line.item_id), Number(order.warehouse_id), await this.baseUnitOf(client, Number(line.item_id)), baseQty],
             );
           }
+          await client.query(
+            'UPDATE orders SET reservation_released_at = COALESCE(reservation_released_at, now()) WHERE order_id=$1::bigint',
+            [id],
+          );
         }
       }
 
@@ -548,7 +560,9 @@ export class DocumentsService {
       );
       const pending = Number(remaining.rows[0].pending ?? 0);
       await client.query(
-        'UPDATE orders SET status = $2, converted_invoice_id = $3::bigint WHERE order_id = $1::bigint',
+        `UPDATE orders SET status = $2, converted_invoice_id = $3::bigint,
+                reservation_released_at = COALESCE(reservation_released_at, now())
+          WHERE order_id = $1::bigint`,
         [id, pending > 0.000001 ? 3 : 4, invoice.invoiceId],
       );
 
@@ -568,6 +582,67 @@ export class DocumentsService {
 
     return { ...invoice, orderId: id };
   }
+
+  /** TD-02 — release a still-reserved confirmed order. Safe to retry: the
+   * row lock + `reservation_released_at IS NULL` guard prevent double debit. */
+  async releaseReservation(
+    id: number, branchId: number, user: AuthUser, ip: string,
+    action: 'order.reservation_expired' | 'order.reservation_manual_release',
+    strict = false,
+  ): Promise<{ orderId: number; released: boolean }> {
+    return this.db.transaction(async (client) => {
+      const found = await client.query<any>(
+        'SELECT * FROM orders WHERE order_id=$1::bigint FOR UPDATE', [id]);
+      if (!found.rows.length) throw new BadRequestException('الأمر غير موجود');
+      const order = found.rows[0];
+      if (order.reservation_released_at) {
+        if (strict) throw new BadRequestException('تم إفراج حجز هذا الأمر مسبقًا');
+        return { orderId: id, released: false };
+      }
+      if (Number(order.status) !== 2) {
+        if (strict) throw new BadRequestException('يمكن إفراج حجز الأوامر المؤكدة فقط');
+        return { orderId: id, released: false };
+      }
+      if (Number(order.order_type) === 1 && order.warehouse_id) {
+        const lines = await client.query<any>(
+          'SELECT * FROM order_lines WHERE order_id=$1::bigint ORDER BY line_number', [id]);
+        for (const line of lines.rows) {
+          const remaining = Math.max(0, Number(line.quantity) - Number(line.delivered_qty));
+          if (remaining <= 0.000001) continue;
+          const baseQty = await toBaseUnits(client, Number(line.item_id), Number(line.unit_id), remaining);
+          await client.query(
+            `UPDATE item_warehouse_qty SET reserved_qty = GREATEST(reserved_qty - $4, 0)
+              WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int`,
+            [Number(line.item_id), Number(order.warehouse_id), await this.baseUnitOf(client, Number(line.item_id)), baseQty],
+          );
+        }
+      }
+      const released = await client.query(
+        'UPDATE orders SET reservation_released_at=now() WHERE order_id=$1::bigint AND reservation_released_at IS NULL RETURNING order_id',
+        [id],
+      );
+      if (!released.rows.length) return { orderId: id, released: false };
+      await logActivity(client, { userId: user.userId, branchId: Number(order.branch_id), action,
+        entity: 'order', entityId: String(id), details: `إفراج حجز الأمر ${order.order_no}`, ip });
+      return { orderId: id, released: true };
+    });
+  }
+
+  /** Batch job — release every expired, still-reserved confirmed order. */
+  async releaseExpiredReservations(user: AuthUser, ip: string) {
+    const rows = await this.db.query<any>(
+      `SELECT order_id, branch_id FROM orders
+        WHERE status = 2 AND reservation_released_at IS NULL
+          AND reservation_expires_at IS NOT NULL AND reservation_expires_at < now()
+        ORDER BY order_id`);
+    let released = 0;
+    for (const row of rows) {
+      const result = await this.releaseReservation(Number(row.order_id), Number(row.branch_id), user, ip, 'order.reservation_expired');
+      if (result.released) released++;
+    }
+    return { released, scanned: rows.length };
+  }
+
   // ------------------------------------------------------------------ //
   //  Shipments / delivery
   // ------------------------------------------------------------------ //
@@ -805,5 +880,26 @@ export class OrdersController {
     @CurrentBranch() branchId: number, @Req() req: Request) {
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     return this.service.convertOrder(id, dto ?? {}, user, branchId, ip);
+  }
+
+  @RequirePermissions('sales.manage')
+  @Post(':id/release-reservation')
+  releaseReservation(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser,
+    @CurrentBranch() branchId: number, @Req() req: Request) {
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    return this.service.releaseReservation(id, branchId, user, ip, 'order.reservation_manual_release', true);
+  }
+}
+
+/** TD-02 — batch endpoint meant to be called by an external scheduler. */
+@Controller('admin/jobs')
+export class AdminJobsController {
+  constructor(private readonly service: DocumentsService) {}
+
+  @RequirePermissions('sales.manage')
+  @Post('release-expired-reservations')
+  releaseExpired(@CurrentUser() user: AuthUser, @Req() req: Request) {
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    return this.service.releaseExpiredReservations(user, ip);
   }
 }
