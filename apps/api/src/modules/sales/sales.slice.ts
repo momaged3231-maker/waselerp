@@ -13,6 +13,7 @@ import { postInvoiceJournal, reverseJournal, resolveMapping } from '../../common
 import { logActivity } from '../../common/audit';
 import { resolvePrices, asRunner } from '../../common/pricing';
 import { getEffectivePrice } from '../../common/price-list-versions';
+import { resolvePriceListId } from '../../common/price-list-resolver';
 import {
   AuthUser, CurrentBranch, CurrentUser, RequireAnyPermission, RequirePermissions,
 } from '../../common/security';
@@ -668,6 +669,22 @@ export class SalesService {
         })
         : new Map<number, { price: number; minPrice: number; priceListName: string }>();
 
+      // SALES-025 — explicit → customer → group → branch → company → none.
+      const resolvedPriceListId = await resolvePriceListId(client, {
+        customerId: partyId ?? undefined,
+        branchId: effectiveBranch,
+        explicitPriceListId: dto.priceListId ? Number(dto.priceListId) : undefined,
+      });
+      let tradeDiscountPct = 0;
+      if (resolvedPriceListId && partyId) {
+        const grp = await client.query<{ default_trade_discount_pct: number | null }>(
+          `SELECT g.default_trade_discount_pct
+             FROM parties p JOIN customer_groups g ON g.customer_group_id = p.customer_group_id
+            WHERE p.party_id=$1::int`, [partyId]);
+        tradeDiscountPct = Number(grp.rows[0]?.default_trade_discount_pct ?? 0);
+      }
+      let tradeDiscountApplied = false;
+
       // A modifier may only be used up to its maximum quantity; a zero
       // maximum means the extra is not offered at all.
       if (invoiceType === 1) {
@@ -743,16 +760,19 @@ export class SalesService {
         // own price rules; invoices without priceListId behave exactly as before.
         let priceListVersionId: number | null = null;
         let priceListVersionItemId: number | null = null;
-        if (dto.priceListId && !isGift && !isModifier && !isReturn && !isCreditNote && !isGiftReturn
+        let effectiveUsed = false;
+        if (resolvedPriceListId && !isGift && !isModifier && !isReturn && !isCreditNote && !isGiftReturn
             && (line.unitPrice === undefined || line.unitPrice === null)) {
           const effective = await getEffectivePrice(client, {
             itemId: Number(line.itemId), unitId: Number(line.unitId),
-            priceListId: Number(dto.priceListId), atDate: businessDate,
+            priceListId: resolvedPriceListId, atDate: businessDate,
           });
           if (effective) {
             unitPrice = effective.price;
             priceListVersionId = effective.version_id;
             priceListVersionItemId = effective.version_item_id;
+            effectiveUsed = true;
+            if (tradeDiscountPct > 0) tradeDiscountApplied = true;
           }
         }
         // B5.2c — a return line is a snapshot of the ORIGINAL line: price and VAT
@@ -798,7 +818,10 @@ export class SalesService {
             `سعر الصنف «${item.name}» أقل من الحد الأدنى المسموح به في قائمة الأسعار`,
           );
         }
-        const discountPct = isGift || isCreditNote ? 0 : Number(line.discountPct ?? 0);
+        // SALES-025 — group trade discount is applied first; the remainder is
+        // left for manual caps. It never stacks on top of an unpriced line.
+        const discountPct = isGift || isCreditNote ? 0
+          : Math.round((Number(line.discountPct ?? 0) + (effectiveUsed ? tradeDiscountPct : 0)) * 10000) / 10000;
         // SALES-026 — per-line tax category resolution (line → item → party → default).
         // Legacy invoices (no category) still resolve to the default standard rate.
         const requestedCategory = (line as any).taxCategoryId ?? null;
@@ -899,7 +922,7 @@ export class SalesService {
         computed.push({
           lineNumber: index + 1,
           taxCategoryId: resolvedTax.tax_category_id || null,
-          priceListId: priceListVersionId ? Number(dto.priceListId) : null,
+          priceListId: priceListVersionId ? resolvedPriceListId : null,
           priceListVersionId,
           priceListVersionItemId,
           itemId: Number(item.item_id),
@@ -1248,6 +1271,12 @@ export class SalesService {
             }
           }
         }
+      }
+
+      if (tradeDiscountApplied) {
+        await logActivity(client, { userId: user.userId, branchId: effectiveBranch,
+          action: 'sales.trade_discount.applied', entity: 'invoice', entityId: String(invoiceId),
+          details: `خصم تجاري ${tradeDiscountPct}% من قائمة الأسعار ${resolvedPriceListId}`, ip });
       }
 
       const insertedLineIds: number[] = [];
