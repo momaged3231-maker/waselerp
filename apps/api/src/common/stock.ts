@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { PoolClient } from 'pg';
 import { getBooleanSetting } from './settings';
+import { logActivity } from './audit';
 
 export type MoveType =
   | 'purchase' | 'sales' | 'salesReturn' | 'purchaseReturn'
@@ -42,6 +43,8 @@ export interface MovementInput {
   baseUnitId?: number;
   /** B5.2 — sales returns restore the ORIGINAL cost without revaluing the warehouse average. */
   preserveAvgCost?: boolean;
+  /** TD-17 — caller's IP for the expiry-block audit row. */
+  ip?: string;
 }
 
 /** Returns the item's base unit, or throws when the item does not exist. */
@@ -123,6 +126,36 @@ export async function applyMovement(client: PoolClient, input: MovementInput): P
   const baseUnitId = input.baseUnitId ?? (await getBaseUnitId(client, input.itemId));
   const signed = input.quantity === 0 ? 0 : Math.abs(input.quantity) * SIGN[input.moveType];
   if (signed === 0) return;
+
+  // TD-17 — hard block on selling a fully-expired tracked item. Heuristic only:
+  // at least one IN movement with a future expiry must exist while stock is on hand.
+  if (signed < 0 && input.moveType === 'sales') {
+    const itemInfo = await client.query<{ name: string; track_expiry: boolean }>(
+      'SELECT name, track_expiry FROM items WHERE item_id = $1::int', [input.itemId],
+    );
+    if (itemInfo.rows[0]?.track_expiry) {
+      const { rows: validRows } = await client.query<{ c: string }>(
+        `SELECT COUNT(*)::int AS c FROM stock_movements
+          WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int
+            AND move_type IN (1,3,5,7,9,10)
+            AND expiry_date IS NOT NULL AND expiry_date >= CURRENT_DATE`,
+        [input.itemId, input.warehouseId, baseUnitId],
+      );
+      const { rows: balRows } = await client.query<{ q: string }>(
+        `SELECT COALESCE(on_hand_qty, 0) AS q FROM item_warehouse_qty
+          WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int`,
+        [input.itemId, input.warehouseId, baseUnitId],
+      );
+      const available = Number(balRows[0]?.q ?? 0);
+      if (Number(validRows[0]?.c ?? 0) === 0 && available > 0.000001) {
+        const name = itemInfo.rows[0].name;
+        await logActivity(client, { userId: input.userId ?? null, branchId: input.branchId,
+          action: 'inventory.expiry_blocked', entity: 'item', entityId: String(input.itemId),
+          details: `الصنف «${name}» منتهي الصلاحية بالكامل — لا يمكن البيع (المتوفر ${available})`, ip: input.ip ?? null });
+        throw new BadRequestException(`الصنف «${name}» منتهي الصلاحية بالكامل — لا يمكن البيع. راجع المخزون`);
+      }
+    }
+  }
 
   if (signed < 0) {
     const allowNegative = await getBooleanSetting(client, 'AllowNegativeStock', false);

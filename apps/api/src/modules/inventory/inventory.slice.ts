@@ -1,6 +1,6 @@
 import {
   Body, Controller, Get, Injectable, Module, Param, ParseIntPipe, Post, Query, BadRequestException,
-  Req,
+  Req, UsePipes, ValidationPipe,
 } from '@nestjs/common';
 import { DatabaseService } from '../../common/database/database.service';
 import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../common/stock';
@@ -84,24 +84,36 @@ export class InventoryService {
   }
 
   /** Stock lines expiring within the next N days (expiry/serial meta lives on stock_movements). */
+  /** TD-17 — expiry buckets for tracked items. Heuristic: any IN movement
+   *  with a future expiry counts as a valid batch (no batch tracking yet). */
   async expiryAlerts(branchId: number, days: number) {
-    return this.db.query(
-      `SELECT i.item_id AS "itemId", i.code, i.name, u.name AS "unitName",
-              w.name AS "warehouseName", m.serial_no AS "serialNo",
-              m.expiry_date AS "expiryDate", m.quantity AS "onHand",
-              (m.expiry_date - CURRENT_DATE) AS "daysLeft"
+    const horizon = days && days > 0 ? days : 90;
+    const rows = await this.db.query<any>(
+      `SELECT m.stock_movement_id AS "movementId", m.item_id AS "itemId", i.name AS "itemName",
+              m.warehouse_id AS "warehouseId", m.quantity AS "batchQty",
+              m.expiry_date AS "expiryDate",
+              (m.expiry_date - CURRENT_DATE)::int AS "daysToExpiry"
          FROM stock_movements m
          JOIN items i ON i.item_id = m.item_id
-         LEFT JOIN units u ON u.unit_id = m.unit_id
-         LEFT JOIN warehouses w ON w.warehouse_id = m.warehouse_id
-        WHERE m.expiry_date IS NOT NULL
-          AND m.expiry_date <= CURRENT_DATE + ($2::int)
-          AND m.quantity > 0
-          AND m.move_type IN (1, 4, 5, 7, 9, 10)
+        WHERE i.track_expiry = true
+          AND m.move_type IN (1, 3, 5, 7, 9, 10)
+          AND m.expiry_date IS NOT NULL
+          AND m.expiry_date >= CURRENT_DATE
+          AND m.expiry_date <= CURRENT_DATE + ($2::int || ' days')::interval
           AND ($1::int = 0 OR m.branch_id = $1)
-        ORDER BY m.expiry_date, i.name`,
-      [branchId, days || 30],
+        ORDER BY m.expiry_date ASC, i.name`,
+      [branchId, horizon],
     );
+    const within = (n) => ({ count: rows.filter((r) => Number(r.daysToExpiry) <= n).length,
+      items: rows.filter((r) => Number(r.daysToExpiry) <= n) });
+    return {
+      generated_at: new Date().toISOString(),
+      buckets: {
+        within_90_days: within(90),
+        within_30_days: within(30),
+        within_7_days: within(7),
+      },
+    };
   }
 
   /** Search the serial-number ledger for a part (purchases, transfers, sales, returns). */
@@ -205,6 +217,7 @@ export class InventoryService {
               moveType: diff > 0 ? 'countGain' : 'countLoss', quantity: Math.abs(diff),
               unitCost: Number(line.unitCost ?? 0), referenceType: 2, referenceId: operationId,
               referenceNo: operationNo, userId: user.userId,
+              expiryDate: line.expiryDate ?? null, ip,
             });
           }
         } else if (dto.operationType === 3) {
@@ -216,6 +229,7 @@ export class InventoryService {
               moveType: diff > 0 ? 'adjustment' : 'adjustmentOut', quantity: Math.abs(diff),
               unitCost: Number(line.unitCost ?? 0), referenceType: 2, referenceId: operationId,
               referenceNo: operationNo, userId: user.userId,
+              expiryDate: line.expiryDate ?? null, ip,
             });
           }
         }
@@ -298,7 +312,8 @@ export class InventoryController {
 
   @RequirePermissions('stock.manage')
   @Post('operations')
-  createOperation(@Body() dto: StockOperationInput, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) {
+  @UsePipes(new ValidationPipe({ transform: true }))
+  createOperation(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) {
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     return this.service.createOperation(dto, user, branchId, ip);
   }
@@ -318,7 +333,7 @@ export class InventoryController {
   @RequirePermissions('stock.view')
   @Get('expiry-alerts')
   expiryAlerts(@CurrentBranch() branchId: number, @Query('days') days: string) {
-    return this.service.expiryAlerts(branchId, days ? Number(days) : 30);
+    return this.service.expiryAlerts(branchId, days ? Number(days) : 90);
   }
 }
 

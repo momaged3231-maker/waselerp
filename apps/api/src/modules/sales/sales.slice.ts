@@ -328,6 +328,39 @@ export class SalesService {
       throw new ForbiddenException('هذا الفرع غير مسموح لك');
     }
 
+    // TD-17 — hard block on fully-expired tracked items. Run OUTSIDE the invoice
+    // transaction so the audit row survives the rollback (separate committed
+    // insert; no nested transaction while the outer client is still active).
+    if (!isPurchase && !isReturn && !isCreditNote && !isGiftReturn) {
+      for (const line of dto.lines) {
+        if (line.isGift) continue;
+        const item = await this.db.one<any>('SELECT name, track_expiry, base_unit_id FROM items WHERE item_id=$1::int', [line.itemId]);
+        if (!item?.track_expiry) continue;
+        const bal = await this.db.one<any>(
+          'SELECT COALESCE(on_hand_qty,0) AS q FROM item_warehouse_qty WHERE item_id=$1::int AND warehouse_id=$2::int AND unit_id=$3::int',
+          [line.itemId, dto.warehouseId, item.base_unit_id],
+        );
+        const qty = Number(bal?.q ?? 0);
+        if (qty <= 0.000001) continue;
+        const valid = await this.db.one<{ c: number }>(
+          `SELECT COUNT(*)::int AS c FROM stock_movements
+            WHERE item_id=$1::int AND warehouse_id=$2::int AND unit_id=$3::int
+              AND move_type IN (1,3,5,7,9,10)
+              AND expiry_date IS NOT NULL AND expiry_date >= CURRENT_DATE`,
+          [line.itemId, dto.warehouseId, item.base_unit_id],
+        );
+        if (Number(valid?.c ?? 0) === 0) {
+          await this.db.query(
+            `INSERT INTO activity_log (user_id, branch_id, action, entity, entity_id, details, ip_address)
+             VALUES ($1::int,$2::int,'inventory.expiry_blocked','item',$3::text,$4::text,$5::text)`,
+            [user.userId, effectiveBranch, String(line.itemId),
+              `الصنف «${item.name}» منتهي الصلاحية بالكامل — لا يمكن البيع. راجع المخزون (المتوفر ${qty})`, ip ?? null],
+          );
+          throw new BadRequestException(`الصنف «${item.name}» منتهي الصلاحية بالكامل — لا يمكن البيع. راجع المخزون`);
+        }
+      }
+    }
+
     try {
       return await this.db.transaction(async (client) => {
       // Sales rep may be mandatory (settings: RequireRepOnSale) — sales types only.
@@ -1306,7 +1339,7 @@ export class SalesService {
 
         // B2 — purchase invoices do NOT move stock. Stock is added only by the
         // GRN slice (B1). The invoice settles GRNI + posts PPV via the journal.
-        if (line.trackQuantity && invoiceType !== 2 && !isCreditNote) {
+           if (line.trackQuantity && invoiceType !== 2 && !isCreditNote) {
           await applyMovement(client, {
             branchId: effectiveBranch,
             warehouseId: dto.warehouseId,
@@ -1314,6 +1347,7 @@ export class SalesService {
             unitId: line.unitId,
             baseUnitId: line.baseUnitId,
             moveType: TYPE_MOVE[invoiceType] ?? 'sales',
+            ip,
             quantity: isReturn ? line.goodBaseQty : line.baseQty,
             unitCost: line.baseUnitCost,
             referenceType: 1,
@@ -1326,8 +1360,8 @@ export class SalesService {
             userId: user.userId,
           });
         }
-      }
 
+      }
       // customer / supplier ledger
       if (partyId && remaining !== 0) {
         const partyDebit = invoiceType === 1 || invoiceType === 4;

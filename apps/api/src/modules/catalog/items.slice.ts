@@ -28,6 +28,8 @@ export interface ItemDto {
   isService?: boolean;
   hasSerial?: boolean;
   isGrouped?: boolean;
+  trackExpiry?: boolean;
+  expiryWarningDays?: number;
   isActive?: boolean;
   notes?: string;
 }
@@ -174,13 +176,14 @@ export class ItemsService {
       }
       const row = await client.query(
         `INSERT INTO items (code, barcode, name, name_en, category_id, base_unit_id, cost_price, sell_price,
-                            vat_pct, discount_pct, reorder_point, is_service, has_serial, is_grouped, is_active, notes)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+                            vat_pct, discount_pct, reorder_point, is_service, has_serial, is_grouped,
+                            track_expiry, expiry_warning_days, is_active, notes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
          RETURNING item_id`,
         [
           code, dto.barcode ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,
           dto.baseUnitId, dto.costPrice, dto.sellPrice, dto.vatPct ?? 0, dto.discountPct ?? 0,
-          dto.reorderPoint ?? 0, dto.isService ?? false, dto.hasSerial ?? false, dto.isGrouped ?? false, dto.isActive ?? true, dto.notes ?? null,
+          dto.reorderPoint ?? 0, dto.isService ?? false, dto.hasSerial ?? false, dto.isGrouped ?? false, dto.trackExpiry ?? false, dto.expiryWarningDays ?? 90, dto.isActive ?? true, dto.notes ?? null,
         ],
       );
       return { itemId: Number(row.rows[0].item_id), code };
@@ -202,13 +205,17 @@ export class ItemsService {
     await this.db.query(
       `UPDATE items SET code=$2, barcode=$3, name=$4, name_en=$5, category_id=$6, base_unit_id=$7,
               cost_price=$8, sell_price=$9, vat_pct=$10, discount_pct=$11, reorder_point=$12,
-              is_service=$13, has_serial=$14, is_grouped=COALESCE($15, is_grouped), is_active=$16, notes=$17, version = version + 1
+              is_service=$13, has_serial=$14, is_grouped=COALESCE($15, is_grouped),
+  track_expiry=COALESCE($16, track_expiry), expiry_warning_days=COALESCE($17, expiry_warning_days),
+  is_active=$18, notes=$19, version = version + 1
         WHERE item_id=$1`,
         [
           id, dto.code, dto.barcode ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,
           dto.baseUnitId, dto.costPrice, dto.sellPrice, dto.vatPct ?? 0, dto.discountPct ?? 0,
           dto.reorderPoint ?? 0, dto.isService ?? false, dto.hasSerial ?? false,
           dto.isGrouped === undefined || dto.isGrouped === null ? null : Boolean(dto.isGrouped),
+          dto.trackExpiry === undefined || dto.trackExpiry === null ? null : Boolean(dto.trackExpiry),
+          dto.expiryWarningDays === undefined || dto.expiryWarningDays === null ? null : Number(dto.expiryWarningDays),
           dto.isActive ?? true, dto.notes ?? null,
         ],
     );
