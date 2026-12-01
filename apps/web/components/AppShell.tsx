@@ -89,6 +89,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: '/accounting/assets', label: 'الأصول الثابتة', icon: IconBuilding, permission: 'assets.view' },
       { href: '/accounting/bank-expenses', label: 'الرسوم البنكية الآلية', icon: IconReceipt, permission: 'accounting.view' },
       { href: '/accounting/periods', label: 'الفترات والإقفال', icon: IconCalendar, permission: 'accounting.close' },
+      { href: '/accounting/budgets', label: 'الموازنات', icon: IconChartBar, permission: 'accounting.view' },
       { href: '/reports/builder', label: 'منشئ التقارير', icon: IconChartBar, permission: 'reports.view' },
       { href: '/reports', label: 'التقارير', icon: IconChartBar, permission: 'reports.view' },
     ],
@@ -101,6 +102,14 @@ const NAV_GROUPS: NavGroup[] = [
       { href: '/crm', label: 'إدارة العملاء CRM', icon: IconUsers, permission: 'crm.view' },
       { href: '/tools', label: 'الأدوات', icon: IconWrench, permission: 'items.view' },
       { href: '/settings', label: 'الإعدادات', icon: IconSettings, permission: 'users.manage' },
+    ],
+  },
+  {
+    key: 'admin',
+    label: 'الإدارة',
+    items: [
+      { href: '/admin/backup', label: 'النسخ الاحتياطي', icon: IconSettings, permission: 'users.manage' },
+      { href: '/admin/attachment-policies', label: 'سياسات المرفقات', icon: IconFileText, permission: 'admin.manage_attachments' },
     ],
   },
 ];
