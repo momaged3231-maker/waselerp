@@ -483,6 +483,9 @@ No issue. E2 signed off.
 | # | Item | Source | Priority | Links to |
 |---|---|---|---|---|
 | TD-01 | `convertOrder` blocks second conversion after partial | Session A + code | High | — |
+| TD-78 | **عالٍ — خارجي: «VAT timing for invoices issued before delivery.»** قانون 67/2016 م41 مقابل الممارسة المصرية. الوضع المعتمد مؤقتًا: VAT عند الفاتورة (الفاتورة = التسليم في POS/توصيل يومي؛ SALES-023 مؤجل بقرار المالك 2026-12-02). **يُغلق** برأي مكتوب من مستشار ضريبي مصري يثبت الوضع الحالي أو يوجب تغييره — لا كود قبل الرأي. | SALES-023 design session | High | SAP/ETA · IFRS 15 · ERP-GAP-REGISTER §4 |
+> **SALES-023 (IFRS 15 / Unbilled/Deferred Revenue) — مؤجل بقرار المالك 2026-12-02.** النظام يعترف بالإيراد والضريبة عند إصدار الفاتورة، وهذا مطابق لـIFRS 15 عندما تكون الفاتورة = التسليم (وهو النمط الفعلي في POS + توصيل يومي). إذا تغير النمط التشغيلي (B2B/تموين >15%)، يُعاد فتح القرار + TD-78 (رأي ضريبي). لا كود، لا معايير، لا جلسات إضافية.
+
 ## §7. Chart of Accounts — New Accounts Needed
 
 | Account | Type | Code (proposed) | Status |
