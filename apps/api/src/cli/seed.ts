@@ -146,6 +146,8 @@ const SETTINGS: [string, string][] = [
   ['RestaurantHideDelivery', 'false'],
   ['RestaurantsEnabled', 'true'],
   ['enforce_client_request_id', 'false'], // TD-46 — default keeps legacy callers working
+  ['nrv_test_window_days', '90'],        // TD-16 — NRV write-down window
+  ['nrv_write_down_pct', '50'],          // TD-16 — NRV write-down pct of cost
 ];
 
 function hashPassword(password: string) {

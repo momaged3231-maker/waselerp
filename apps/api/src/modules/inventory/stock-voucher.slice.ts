@@ -325,7 +325,6 @@ export class StockVoucherService {
         const qtyBase = round6(Number(line.quantity));
         const unitCost = Number(line.unit_cost ?? 0);
         const value = round2(qtyBase * unitCost);
-        netValue = round2(netValue + value);
 
         // Movement type and sign depend on the voucher type.
         let moveType: 'purchase' | 'sales' | 'adjustmentOut' | 'opening';
@@ -356,24 +355,47 @@ export class StockVoucherService {
             { accountId: await this.resolveMappingId(client, 'INVENTORY'), debit: value, description: 'وارد مخزون' },
             { accountId: await this.resolveMappingId(client, 'INVENTORY_ADDITION'), credit: value, description: 'إضافات مخزون' },
           );
+          netValue = round2(netValue + value);
         } else if (voucherType === 2) {
           // Outgoing: Dr COGS / Cr INVENTORY
           journalLines.push(
             { accountId: await this.resolveMappingId(client, 'COGS'), debit: value, description: 'صادر مخزون' },
             { accountId: await this.resolveMappingId(client, 'INVENTORY'), credit: value, description: 'تخفيض مخزون' },
           );
+          netValue = round2(netValue + value);
         } else if (voucherType === 3) {
-          // Damage: Dr DAMAGE_EXPENSE / Cr INVENTORY
-          journalLines.push(
-            { accountId: await this.resolveMappingId(client, 'DAMAGE_EXPENSE'), debit: value, description: 'تالف وهادر' },
-            { accountId: await this.resolveMappingId(client, 'INVENTORY'), credit: value, description: 'تخفيض مخزون تالف' },
+          // Damage: Dr DAMAGE_EXPENSE / Cr INVENTORY — net of any NRV write-down.
+          const nrvRow = await client.query<any>(
+            `SELECT on_hand_qty, nrv_write_down FROM item_warehouse_qty
+              WHERE item_id=$1::int AND warehouse_id=$2::int AND unit_id=$3::int`,
+            [Number(line.item_id), Number(voucher.warehouse_id), Number(line.unit_id)],
           );
+          const onHand = Number(nrvRow.rows[0]?.on_hand_qty ?? 0);
+          const nrvTotal = Number(nrvRow.rows[0]?.nrv_write_down ?? 0);
+          let effectiveValue = value;
+          if (onHand > 0 && nrvTotal > 0) {
+            const release = (nrvTotal / onHand) * qtyBase;
+            effectiveValue = Math.max(0, value - release);
+            await client.query(
+              `UPDATE item_warehouse_qty SET nrv_write_down = GREATEST(nrv_write_down - $4, 0)
+                WHERE item_id=$1::int AND warehouse_id=$2::int AND unit_id=$3::int`,
+              [Number(line.item_id), Number(voucher.warehouse_id), Number(line.unit_id), release],
+            );
+          }
+          if (effectiveValue > 0.0001) {
+            journalLines.push(
+              { accountId: await this.resolveMappingId(client, 'DAMAGE_EXPENSE'), debit: effectiveValue, description: 'تالف وهادر' },
+              { accountId: await this.resolveMappingId(client, 'INVENTORY'), credit: effectiveValue, description: 'تخفيض مخزون تالف' },
+            );
+          }
+          netValue = round2(netValue + effectiveValue);
         } else {
           // Opening: Dr INVENTORY / Cr RETAINED_EARNINGS
           journalLines.push(
             { accountId: await this.resolveMappingId(client, 'INVENTORY'), debit: value, description: 'رصيد افتتاحي' },
             { accountId: await this.resolveMappingId(client, 'RETAINED_EARNINGS'), credit: value, description: 'رصيد افتتاحي' },
           );
+          netValue = round2(netValue + value);
         }
       }
 

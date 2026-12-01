@@ -916,6 +916,19 @@ export class SalesService {
           // Sale: cost of goods sold comes from the warehouse average, not the item card.
           baseUnitCost = await getWarehouseCost(client, Number(item.item_id), Number(dto.warehouseId));
           if (!(baseUnitCost > 0)) baseUnitCost = Number(item.cost_price ?? 0);
+          // TD-16 — NRV write-down reduces the effective cost (per IAS 2 §28).
+          const nrvRow = await client.query<any>(
+            `SELECT on_hand_qty, nrv_write_down FROM item_warehouse_qty
+              WHERE item_id=$1::int AND warehouse_id=$2::int AND unit_id=$3::int`,
+            [Number(item.item_id), Number(dto.warehouseId), Number(item.base_unit_id)],
+          );
+          const onHand = Number(nrvRow.rows[0]?.on_hand_qty ?? 0);
+          const nrvTotal = Number(nrvRow.rows[0]?.nrv_write_down ?? 0);
+          if (onHand > 0 && nrvTotal > 0) {
+            const nrvPerUnit = nrvTotal / onHand;
+            baseUnitCost = Math.max(0, baseUnitCost - nrvPerUnit);
+            (line as any)._nrvPerUnit = nrvPerUnit;
+          }
         } else {
           const entry = returnParentLine;
           if (quantity > entry.remaining + 0.000001) {
@@ -970,6 +983,7 @@ export class SalesService {
           lineTotal,
           unitCost: unitCostSelling,
           baseUnitCost,
+          nrvPerUnit: (line as any)._nrvPerUnit ?? 0,
           baseQty,
           serialNo: line.serialNo ?? null,
           expiryDate: line.expiryDate ?? null,
@@ -1359,6 +1373,16 @@ export class SalesService {
             expiryDate: line.expiryDate,
             userId: user.userId,
           });
+          // TD-16 — release the write-down proportionally to the sold qty.
+          const nrvPerUnit = Number(line.nrvPerUnit ?? 0);
+          if (nrvPerUnit > 0 && (isReturn ? line.goodBaseQty : line.baseQty) > 0) {
+            const soldQty = isReturn ? line.goodBaseQty : line.baseQty;
+            await client.query(
+              `UPDATE item_warehouse_qty SET nrv_write_down = GREATEST(nrv_write_down - $4, 0)
+                WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int`,
+              [line.itemId, dto.warehouseId, line.baseUnitId, nrvPerUnit * soldQty],
+            );
+          }
         }
 
       }

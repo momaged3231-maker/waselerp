@@ -87,6 +87,7 @@
 - **TD-74 — منخفض (نمط معتمد): «`set_config('wasel.<key>', …, true)` + `current_setting` بديلًا عن تمرير params عبر عدة دوال».** مُطبَّق في `posting.ts` لـ TD-62 (ip) دون تعديل توقيع `assertPeriodOpen`. يُوثَّق في `docs/AUDIT-RULES.md`، ويُغلق عندما يُستخدم النمط مرة ثانية في موضع آخر.
 - **TD-75 — منخفض-متوسط (FEFO full): «تتبع batches (جدول `stock_batches`) needed for true first-expiry-first-out.»** الـheuristic الحالي (max IN expiry) يحجب فقط الأصناف منتهية بالكامل. يُغلق عند الطلب (مطعم كبير / متطلبات صحية متقدمة).
 - **TD-76 — منخفض: «Alerts endpoint UI not built.»** المستهلكون يدعون `GET /inventory/expiry-alerts` يدويًا. UI مؤجل.
+- **TD-77 — منخفض-متوسط: «NRV write-down pct is global (50%). Per-category (fresh=30%, dry=70%) and per-item override deferred.»** يحتاج مصادقة محاسبية + فحص NRV على مستوى الفئة.
 - **TD-59 — منخفض (تحليل، لا تغطية): «CRM: no `closed_at` timestamp — win rate by close-date not possible; cohort-based (`created_at`) only.»** `crm_leads` لا يسجّل وقت الإغلاق؛ `GET /crm/summary?from=&to=` يفلتر على `created_at` (كوهورت). **الإصلاح المستقبلي:** عمود `closed_at` + backfill عند الحاجة لتقارير معدل كسب حسب تاريخ الإغلاق. لا يعطّل GAP-02.
 - **TD-60 — منخفض (هندسة اختبار، لا تغطية): «Other verify-* tools may have similar historical dependencies — audit when next touched.»** بعد إغلاق TD-44 صار `verify-gl10.js` ذاتي التأسيس؛ أدوات `verify-gap07.js`/`verify-gap08.js` (وغيرها) قد تعتمد على بيانات/معرفات تاريخية. تُراجَع عند التعديل التالي لها. لا يُغلق الآن.
 - **الإنتاج وSupabase** خارج النطاق بقرار المالك، وليسا «فجوة».

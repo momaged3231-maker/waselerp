@@ -4,10 +4,13 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../../common/database/database.service';
 import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../common/stock';
+import { postJournal, requireMapping } from '../../common/posting';
 import { logActivity } from '../../common/audit';
+import { getSetting } from '../../common/settings';
 import { Request } from 'express';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { LiveEventsService } from '../events/live-events.service';
+const round2 = (v: number) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
 import { EventsModule } from '../events/events.slice';
 import { StockCountController, StockCountService } from './stock-count.slice';
 import { StockVoucherController, StockVoucherService } from './stock-voucher.slice';
@@ -84,6 +87,85 @@ export class InventoryService {
   }
 
   /** Stock lines expiring within the next N days (expiry/serial meta lives on stock_movements). */
+  /** TD-16 — NRV (net realisable value) write-down for tracked items nearing expiry. */
+  async nrvTest(user: AuthUser, branchId: number, ip: string) {
+    const windowDays = Number((await this.db.one<{ setting_value: string | null }>("SELECT setting_value FROM app_settings WHERE setting_key='nrv_test_window_days'"))?.setting_value ?? 90) || 90;
+    const pct = Number((await this.db.one<{ setting_value: string | null }>("SELECT setting_value FROM app_settings WHERE setting_key='nrv_write_down_pct'"))?.setting_value ?? 50) || 50;
+    const nrvPct = pct / 100;
+    return this.db.transaction(async (client) => {
+      const damage = await requireMapping(client, 'DAMAGE_EXPENSE', 'تالف وهادر');
+      const inventory = await requireMapping(client, 'INVENTORY', 'المخزون');
+      const candidates = await client.query<any>(
+        `SELECT iwq.item_id, iwq.warehouse_id, iwq.unit_id, iwq.avg_cost, iwq.on_hand_qty, iwq.nrv_write_down,
+                MIN(sm.expiry_date) AS nearest_expiry
+           FROM item_warehouse_qty iwq
+           JOIN items i ON i.item_id = iwq.item_id
+           JOIN stock_movements sm ON sm.item_id = iwq.item_id
+             AND sm.warehouse_id = iwq.warehouse_id
+             AND sm.expiry_date IS NOT NULL
+             AND sm.move_type IN (1, 3, 5, 7, 9, 10)
+          WHERE i.track_expiry = true
+            AND iwq.on_hand_qty > 0
+            AND sm.expiry_date <= CURRENT_DATE + ($1::int || ' days')::interval
+          GROUP BY iwq.item_id, iwq.warehouse_id, iwq.unit_id, iwq.avg_cost, iwq.on_hand_qty, iwq.nrv_write_down`,
+        [windowDays],
+      );
+
+      let tested = 0;
+      let writtenDown = 0;
+      let reversed = 0;
+      for (const c of candidates.rows) {
+        const qty = Number(c.on_hand_qty);
+        const avgCost = Number(c.avg_cost);
+        const totalCost = avgCost * qty;
+        // nrvPct is the WRITE-DOWN percentage (IAS 2 §28 — write down to NRV).
+        const needed = totalCost * nrvPct;
+        const already = Number(c.nrv_write_down ?? 0);
+        const delta = needed - already;
+        if (Math.abs(delta) > 0.01) {
+          const amount = Math.abs(delta);
+          if (delta > 0) {
+            await postJournal(client, {
+              branchId: Number(branchId), journalType: 7, journalDate: new Date().toISOString().slice(0, 10),
+              description: `NRV write-down صنف ${c.item_id}`,
+              sourceType: 'nrv_write_down', sourceId: Number(c.item_id),
+              lines: [
+                { accountId: damage.accountId, debit: amount, description: 'تخفيض NRV' },
+                { accountId: inventory.accountId, credit: amount, description: 'تخفيض قيمة المخزون' },
+              ],
+              userId: user.userId, autoBalance: true,
+            });
+            writtenDown = round2(writtenDown + amount);
+          } else {
+            await postJournal(client, {
+              branchId: Number(branchId), journalType: 7, journalDate: new Date().toISOString().slice(0, 10),
+              description: `NRV reversal صنف ${c.item_id}`,
+              sourceType: 'nrv_write_down_reversal', sourceId: Number(c.item_id),
+              lines: [
+                { accountId: inventory.accountId, debit: amount, description: 'استرداد قيمة المخزون' },
+                { accountId: damage.accountId, credit: amount, description: 'عكس تخفيض NRV' },
+              ],
+              userId: user.userId, autoBalance: true,
+            });
+            reversed = round2(reversed + amount);
+          }
+        }
+        await client.query(
+          `UPDATE item_warehouse_qty
+              SET nrv_write_down = $1::numeric, nrv_last_tested_at = now()
+            WHERE item_id = $2::int AND warehouse_id = $3::int AND unit_id = $4::int`,
+          [needed.toFixed(2), c.item_id, c.warehouse_id, c.unit_id],
+        );
+        tested++;
+      }
+
+      await logActivity(client, { userId: user.userId, branchId, action: 'inventory.nrv_test',
+        entity: 'nrv', entityId: null,
+        details: `فحص ${tested} صنف — write-down ${writtenDown}، عكس ${reversed}`, ip });
+      return { tested, writtenDown, reversed };
+    });
+  }
+
   /** TD-17 — expiry buckets for tracked items. Heuristic: any IN movement
    *  with a future expiry counts as a valid batch (no batch tracking yet). */
   async expiryAlerts(branchId: number, days: number) {
@@ -328,6 +410,13 @@ export class InventoryController {
   @Get('reorder-alerts')
   reorderAlerts(@CurrentBranch() branchId: number) {
     return this.service.reorderAlerts(branchId);
+  }
+
+  @RequirePermissions('stock.manage')
+  @Post('nrv-test')
+  nrvTest(@CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) {
+    const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    return this.service.nrvTest(user, branchId, ip);
   }
 
   @RequirePermissions('stock.view')
