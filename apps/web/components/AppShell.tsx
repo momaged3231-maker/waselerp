@@ -61,6 +61,9 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'المشتريات',
     items: [
       { href: '/purchases/supplier-statement', label: 'كشف حساب مورد', icon: IconUsers, permission: 'purchases.view' },
+      { href: '/purchases/claims', label: 'مطالبات الموردين', icon: IconFileText, permission: 'purchases.manage' },
+      { href: '/purchases/credit-notes', label: 'إشعارات دائنة', icon: IconFileText, permission: 'purchases.approve_payment' },
+      { href: '/purchases/purchase-orders', label: 'أوامر الشراء', icon: IconFileText, permission: 'purchases.view' },
     ],
   },
   {
