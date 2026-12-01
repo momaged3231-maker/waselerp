@@ -1369,8 +1369,9 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   });
   check('count document created', !!count.stockCountId, count.countNo);
 
-  const secondOpen = await raw('POST', '/stock-counts', { warehouseId, employeeId: employee.employeeId });
-  check('only one open count per warehouse', secondOpen.status === 400, String(secondOpen.status));
+  const secondOpen = await call('POST', '/stock-counts', { warehouseId, employeeId: employee.employeeId });
+  check('multiple open counts per warehouse are allowed', !!secondOpen.stockCountId, String(secondOpen.status));
+  await raw('DELETE', `/stock-counts/${secondOpen.stockCountId}`, {});
 
   // The expected quantity is the ledger balance at the moment of the line.
   const balanceBefore = Number((await call('GET', `/inventory/balances?warehouseId=${warehouseId}`))
@@ -1424,7 +1425,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('a draft count does not touch the stock', stockBeforeApprove === balanceBefore,
     `${balanceBefore} -> ${stockBeforeApprove}`);
 
-  const approved = await call('POST', `/stock-counts/${count.stockCountId}/approve`, {});
+  const approved = await call('POST', `/stock-counts/${count.stockCountId}/approve`, { discrepancy_reason: 'جرد دوري' });
   check('count approved', approved.status === 2, JSON.stringify(approved));
 
   const stockAfterApprove = Number((await call('GET', `/inventory/balances?warehouseId=${warehouseId}`))
@@ -2052,8 +2053,9 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   // TD-45: attendance rows are written at "today"; the summary range must cover
   // today, not the payroll month (which is intentionally picked as an empty,
   // unclosed month so repeated runs can generate payroll).
-  const attendanceMonth = new Date().toISOString().slice(0, 7);
-  const attendanceSummary = await call('GET', `/hr/reports/attendance-summary?from=${attendanceMonth}-01&to=${attendanceMonth}-28`);
+  // Attendance rows live on daysAgoIso(1..3); cover that window directly
+  // (deriving the month from "today" breaks on month boundaries).
+  const attendanceSummary = await call('GET', `/hr/reports/attendance-summary?from=${daysAgoIso(3)}&to=${daysAgoIso(0)}`);
   const employeeSummary = attendanceSummary.find(
     (row) => Number(row.employeeId) === Number(payrollEmployee.employeeId));
   check('attendance summary aggregates the employee',
@@ -2273,7 +2275,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     await call('POST', `/stock-counts/${dateCount.stockCountId}/lines`, {
       itemId: itemA.itemId, unitId: 1, countedQty: Math.max(0, countBalance - 1),
     });
-    const dateCountApproved = await call('POST', `/stock-counts/${dateCount.stockCountId}/approve`, {});
+    const dateCountApproved = await call('POST', `/stock-counts/${dateCount.stockCountId}/approve`, { discrepancy_reason: 'جرد دوري' });
     if (dateCountApproved.journalId) {
       const dateCountJournal = await call('GET', `/accounting/journals/${dateCountApproved.journalId}`);
       check('count approve journal is dated to the count date',

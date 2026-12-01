@@ -1,6 +1,6 @@
 import {
   Body, Controller, Delete, Get, Injectable, Module, Param, ParseIntPipe, Post, Put, Query,
-  BadRequestException, Req,
+  BadRequestException, ForbiddenException, Req,
 } from '@nestjs/common';
 import { PoolClient } from 'pg';
 import { Request } from 'express';
@@ -68,6 +68,7 @@ export class StockCountService {
               c.status, c.notes, c.total_expected AS "totalExpected",
               c.total_counted AS "totalCounted", c.total_difference AS "totalDifference",
               c.total_value AS "totalValue", c.gl_journal_id AS "glJournalId",
+              c.blind_count AS "blindCount", c.discrepancy_threshold_pct AS "discrepancyThresholdPct",
               c.created_at AS "createdAt", c.approved_at AS "approvedAt", u.full_name AS "createdBy"
          FROM stock_counts c
          JOIN warehouses w ON w.warehouse_id = c.warehouse_id
@@ -98,6 +99,19 @@ export class StockCountService {
     for (const line of lines) {
       const balance = await this.currentBalance(header.warehouseId, line.itemId);
       line.currentBalance = balance;
+    }
+
+    // TD-18 — blind count: a draft must not leak the ledger figures to the
+    // counter. Once approved, every figure becomes visible again.
+    if (header.blindCount && Number(header.status) === 1) {
+      header.totalExpected = null;
+      header.totalDifference = null;
+      for (const line of lines) {
+        line.expectedQty = null;
+        line.differenceQty = null;
+        line.differenceValue = null;
+        line.currentBalance = null;
+      }
     }
 
     return { header, lines };
@@ -140,17 +154,7 @@ export class StockCountService {
         throw new BadRequestException('الموظف المختص غير موجود في قائمة الموظفين');
       }
 
-      // Only one open count per warehouse.
-      const open = await client.query<any>(
-        `SELECT count_no FROM stock_counts
-          WHERE warehouse_id = $1::int AND status = 1 LIMIT 1`,
-        [warehouseId],
-      );
-      if (open.rows.length) {
-        throw new BadRequestException(
-          `يوجد سند جرد غير معتمد للمخزن (${open.rows[0].count_no}) — اعتمده أو احذفه أولًا`,
-        );
-      }
+      // TD-18 — multiple counting sessions may be open on the same warehouse.
 
       // Pending warehouse movements must be approved before counting.
       const pending = await client.query<any>(
@@ -167,14 +171,22 @@ export class StockCountService {
       }
 
       const serial = await this.nextNumber(client, `stockcount:${branchId}`);
-      const countNo = `SC-${new Date().getFullYear()}-${String(serial).padStart(6, '0')}`;
+      const countNo = `SC-${branchId}-${new Date().getFullYear()}-${String(serial).padStart(6, '0')}`;
+      const blindCount = dto.blindCount === true || String(dto.blindCount) === 'true';
+      const threshold = dto.discrepancyThresholdPct === undefined || dto.discrepancyThresholdPct === null
+        ? null : Number(dto.discrepancyThresholdPct);
+      if (threshold !== null && !(threshold >= 0 && threshold <= 100)) {
+        throw new BadRequestException('نسبة حد الفروقات يجب أن تكون بين 0 و100');
+      }
       const inserted = await client.query<{ stock_count_id: number }>(
         `INSERT INTO stock_counts
-           (count_no, count_date, branch_id, warehouse_id, employee_id, notes, status, created_by)
-         VALUES ($1, COALESCE($2::date, CURRENT_DATE), $3::int, $4::int, $5::int, $6, 1, $7::int)
+           (count_no, count_date, branch_id, warehouse_id, employee_id, notes, status, created_by,
+            blind_count, discrepancy_threshold_pct)
+         VALUES ($1, COALESCE($2::date, CURRENT_DATE), $3::int, $4::int, $5::int, $6, 1, $7::int,
+                 $8::boolean, COALESCE($9::numeric, 2.00))
          RETURNING stock_count_id`,
         [countNo, dto.countDate ?? null, branchId, warehouseId, employeeId,
-          dto.notes ?? null, user.userId],
+          dto.notes ?? null, user.userId, blindCount, threshold],
       );
       return { stockCountId: Number(inserted.rows[0].stock_count_id), countNo };
     });
@@ -404,7 +416,7 @@ export class StockCountService {
    * Approves the document: the differences are applied to the warehouse and
    * an accounting entry is posted for their value.
    */
-  async approve(id: number, user: AuthUser, ip: string) {
+  async approve(id: number, dto: any, user: AuthUser, ip: string) {
     return this.db.transaction(async (client) => {
       const header = await client.query<any>(
         'SELECT * FROM stock_counts WHERE stock_count_id = $1::bigint FOR UPDATE',
@@ -413,12 +425,28 @@ export class StockCountService {
       if (!header.rows.length) throw new BadRequestException('سند الجرد غير موجود');
       const count = header.rows[0];
       if (Number(count.status) === 2) throw new BadRequestException('السند معتمد بالفعل');
+      if (count.blind_count && Number(count.created_by) === Number(user.userId)) {
+        throw new ForbiddenException('لا يمكن اعتماد جرد أنشأته بنفسك');
+      }
 
       const lines = await client.query<any>(
         'SELECT * FROM stock_count_lines WHERE stock_count_id = $1::bigint ORDER BY line_number',
         [id],
       );
       if (!lines.rows.length) throw new BadRequestException('لا توجد أصناف في السند');
+
+      // TD-18 — branch override wins, then the document threshold, then 2%.
+      const branchCfg = await client.query<{ stocktake_threshold_pct: number | null }>(
+        'SELECT stocktake_threshold_pct FROM branches WHERE branch_id=$1::int', [count.branch_id]);
+      const thresholdPct = Number(branchCfg.rows[0]?.stocktake_threshold_pct
+        ?? count.discrepancy_threshold_pct ?? 2);
+      const reason = String(dto?.discrepancy_reason ?? '').trim() || null;
+      const exceeded = lines.rows.filter((line: any) => {
+        const expected = Number(line.expected_qty ?? 0);
+        const difference = Math.abs(round6(Number(line.counted_qty) - expected));
+        return difference > expected * thresholdPct / 100;
+      }).length;
+      if (exceeded > 0 && !reason) throw new BadRequestException('سبب الفروقات المادية إلزامي');
 
       let netValue = 0;
       for (const line of lines.rows) {
@@ -474,18 +502,21 @@ export class StockCountService {
       await client.query(
         `UPDATE stock_counts
             SET status = 2, approved_by = $2::int, approved_at = now(),
-                total_value = $3::numeric, gl_journal_id = $4::bigint
+                total_value = $3::numeric, gl_journal_id = $4::bigint,
+                discrepancy_reason = $5::text
           WHERE stock_count_id = $1::bigint`,
-        [id, user.userId, netValue, journalId],
+        [id, user.userId, netValue, journalId, reason],
       );
 
       await logActivity(client, {
         userId: user.userId,
         branchId: Number(count.branch_id),
-        action: 'stock.count.approve',
+        action: exceeded > 0 ? 'stock.count.approved_with_discrepancy' : 'stock.count.approved',
         entity: 'stock_count',
         entityId: String(id),
-        details: `اعتماد سند الجرد ${count.count_no} بقيمة ${netValue}`,
+        details: exceeded > 0
+          ? `اعتماد سند الجرد ${count.count_no} بقيمة ${netValue} — ${exceeded} سطر تجاوز حد ${thresholdPct}%: ${reason}`
+          : `اعتماد سند الجرد ${count.count_no} بقيمة ${netValue}`,
         ip,
       });
 
@@ -615,9 +646,9 @@ export class StockCountController {
 
   @RequirePermissions('stock.manage')
   @Post(':id/approve')
-  approve(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @Req() req: Request) {
+  approve(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @Req() req: Request) {
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
-    return this.service.approve(id, user, ip);
+    return this.service.approve(id, dto ?? {}, user, ip);
   }
 
   @RequirePermissions('stock.manage')
