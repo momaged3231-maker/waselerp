@@ -74,6 +74,9 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: '/warehouses', label: 'المخازن', icon: IconWarehouse, permission: 'stock.view' },
       { href: '/mobile-stocktake', label: 'جرد موبايل', icon: IconDeviceMobile, permission: 'stock.manage' },
+      { href: '/inventory/expiry-alerts', label: 'تنبيهات الصلاحية', icon: IconCalendar, permission: 'stock.view' },
+      { href: '/inventory/nrv-test', label: 'فحص NRV', icon: IconChartBar, permission: 'stock.view' },
+      { href: '/inventory/stocktakes', label: 'سندات الجرد', icon: IconFileText, permission: 'stock.manage' },
     ],
   },
   {

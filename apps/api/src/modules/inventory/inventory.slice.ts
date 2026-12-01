@@ -87,6 +87,19 @@ export class InventoryService {
   }
 
   /** Stock lines expiring within the next N days (expiry/serial meta lives on stock_movements). */
+  /** UI-3 — read the NRV write-downs for the current branch. */
+  async nrvStatus(branchId: number) {
+    return this.db.query<any>(
+      `SELECT q.item_id AS "itemId", i.name AS "itemName", q.warehouse_id AS "warehouseId",
+              w.name AS "warehouseName", q.on_hand_qty AS "qty", q.avg_cost AS "avgCost",
+              q.nrv_write_down AS "nrvWriteDown", q.nrv_last_tested_at AS "lastTested"
+         FROM item_warehouse_qty q
+         JOIN items i ON i.item_id=q.item_id
+         JOIN warehouses w ON w.warehouse_id=q.warehouse_id
+        WHERE ($1::int = 0 OR w.branch_id = $1::int) AND q.nrv_write_down > 0
+        ORDER BY q.nrv_write_down DESC LIMIT 300`, [branchId]);
+  }
+
   /** TD-16 — NRV (net realisable value) write-down for tracked items nearing expiry. */
   async nrvTest(user: AuthUser, branchId: number, ip: string) {
     const windowDays = Number((await this.db.one<{ setting_value: string | null }>("SELECT setting_value FROM app_settings WHERE setting_key='nrv_test_window_days'"))?.setting_value ?? 90) || 90;
@@ -411,6 +424,10 @@ export class InventoryController {
   reorderAlerts(@CurrentBranch() branchId: number) {
     return this.service.reorderAlerts(branchId);
   }
+
+  @RequirePermissions('stock.view')
+  @Get('nrv-status')
+  nrvStatus(@CurrentBranch() branchId: number) { return this.service.nrvStatus(branchId); }
 
   @RequirePermissions('stock.manage')
   @Post('nrv-test')
