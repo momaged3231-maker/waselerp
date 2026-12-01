@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, Controller, Injectable, Module,
-  Param, ParseIntPipe, Post, Req,
+  Get, Param, ParseIntPipe, Post, Query, Req,
 } from '@nestjs/common';
 import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
@@ -15,6 +15,50 @@ const today = () => new Date().toISOString().slice(0, 10);
 @Injectable()
 export class CustomerAdvancesService {
   constructor(private readonly db: DatabaseService) {}
+
+  /** UI-2 — list advances for the current branch. */
+  async list(branchId: number, q: any) {
+    const where = ['a.branch_id = $1::int'];
+    const args: any[] = [branchId];
+    if (q?.partyId) { args.push(Number(q.partyId)); where.push(`a.party_id = $${args.length}::int`); }
+    if (q?.status) { args.push(Number(q.status)); where.push(`a.status = $${args.length}::int`); }
+    return this.db.query<any>(
+      `SELECT a.advance_id AS "advanceId", a.advance_no AS "advanceNo", a.advance_date AS "advanceDate",
+              a.amount, a.applied_amount AS "appliedAmount", a.remaining_amount AS "remainingAmount",
+              a.status, a.party_id AS "partyId", p.name AS "partyName",
+              a.cash_account_id AS "cashAccountId", ca.name AS "cashAccountName", a.notes
+         FROM customer_advances a
+         JOIN parties p ON p.party_id=a.party_id
+         LEFT JOIN cash_accounts ca ON ca.cash_account_id=a.cash_account_id
+        WHERE ${where.join(' AND ')}
+        ORDER BY a.advance_date DESC, a.advance_id DESC LIMIT 300`, args);
+  }
+
+  /** UI-2 — one advance + its application history. */
+  async detail(id: number, branchId: number) {
+    const head = await this.db.one<any>(
+      `SELECT a.advance_id AS "advanceId", a.advance_no AS "advanceNo", a.advance_date AS "advanceDate",
+              a.amount, a.applied_amount AS "appliedAmount", a.remaining_amount AS "remainingAmount",
+              a.status, a.party_id AS "partyId", p.name AS "partyName",
+              a.cash_account_id AS "cashAccountId", ca.name AS "cashAccountName", a.notes,
+              a.journal_id AS "journalId"
+         FROM customer_advances a
+         JOIN parties p ON p.party_id=a.party_id
+         LEFT JOIN cash_accounts ca ON ca.cash_account_id=a.cash_account_id
+        WHERE a.advance_id=$1::bigint AND a.branch_id=$2::int`, [id, branchId]);
+    if (!head) throw new BadRequestException('الدفعة المقدمة غير موجودة');
+    const applications = await this.db.query<any>(
+      `SELECT app.application_id AS "applicationId", app.invoice_id AS "invoiceId",
+              i.invoice_no AS "invoiceNo", i.invoice_date AS "invoiceDate", app.amount
+         FROM customer_advance_applications app
+         JOIN invoices i ON i.invoice_id=app.invoice_id
+        WHERE app.advance_id=$1::bigint ORDER BY app.application_id`, [id]);
+    const logs = await this.db.query<any>(
+      `SELECT action, details, ip_address AS "ipAddress", created_at AS "createdAt"
+         FROM activity_log WHERE entity='customer_advance' AND entity_id=$1::text
+        ORDER BY activity_log_id DESC LIMIT 20`, [String(id)]);
+    return { ...head, applications, logs };
+  }
 
   /** C3-02 — receive customer advance: Dr Cash/Bank / Cr Customer Advances (liability). */
   async receive(dto: any, user: AuthUser, branchId: number, ip: string) {
@@ -146,6 +190,12 @@ export class CustomerAdvancesService {
 @Controller('sales/customer-advances')
 export class CustomerAdvancesController {
   constructor(private readonly svc: CustomerAdvancesService) {}
+  @RequirePermissions('sales.manage') @Get()
+  list(@CurrentBranch() b: number, @Query() q: any) { return this.svc.list(b, q); }
+
+  @RequirePermissions('sales.manage') @Get(':id')
+  detail(@Param('id', ParseIntPipe) id: number, @CurrentBranch() b: number) { return this.svc.detail(id, b); }
+
   @RequirePermissions('sales.manage') @Post()
   receive(@Body() dto: any, @CurrentUser() u: AuthUser, @CurrentBranch() b: number, @Req() req: Request) {
     return this.svc.receive(dto, u, b, req.ip ?? req.socket?.remoteAddress ?? 'unknown');

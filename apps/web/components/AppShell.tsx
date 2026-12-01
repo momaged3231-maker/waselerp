@@ -54,6 +54,8 @@ const NAV_GROUPS: NavGroup[] = [
       { href: '/invoices', label: 'الفواتير', icon: IconReceipt, permission: 'sales.view' },
       { href: '/documents', label: 'العروض والأوامر', icon: IconFileText, permission: 'sales.view' },
       { href: '/installments', label: 'التقسيط', icon: IconCalendar, permission: 'parties.ledger' },
+      { href: '/sales/customer-advances', label: 'دفعات مقدمة من العملاء', icon: IconWallet, permission: 'sales.view' },
+      { href: '/sales/credit-overrides', label: 'تجاوزات حد الائتمان', icon: IconFileText, permission: 'sales.view' },
     ],
   },
   {
