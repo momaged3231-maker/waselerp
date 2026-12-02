@@ -243,7 +243,7 @@ const COST_CENTERS: [string, string][] = [
 
 async function seedTaxCategories(client: Client) {
   for (const [code, name, rate, isDefault] of [
-    ['standard', 'ضريبة القيمة المضافة القياسية', 15.00, true],
+    ['standard', 'ضريبة القيمة المضافة القياسية', 14.00, true],
     ['zero', 'ضريبة صفرية', 0.00, false],
     ['exempt', 'معفى من الضريبة', 0.00, false],
   ] as [string, string, number, boolean][]) {

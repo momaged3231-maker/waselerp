@@ -26,7 +26,8 @@ export class CustomerAdvancesService {
       `SELECT a.advance_id AS "advanceId", a.advance_no AS "advanceNo", a.advance_date AS "advanceDate",
               a.amount, a.applied_amount AS "appliedAmount", a.remaining_amount AS "remainingAmount",
               a.status, a.party_id AS "partyId", p.name AS "partyName",
-              a.cash_account_id AS "cashAccountId", ca.name AS "cashAccountName", a.notes
+              a.cash_account_id AS "cashAccountId", ca.name AS "cashAccountName", a.notes,
+              a.vat_amount AS "vatAmount", a.advance_invoice_ref AS "advanceInvoiceRef"
          FROM customer_advances a
          JOIN parties p ON p.party_id=a.party_id
          LEFT JOIN cash_accounts ca ON ca.cash_account_id=a.cash_account_id
@@ -41,6 +42,7 @@ export class CustomerAdvancesService {
               a.amount, a.applied_amount AS "appliedAmount", a.remaining_amount AS "remainingAmount",
               a.status, a.party_id AS "partyId", p.name AS "partyName",
               a.cash_account_id AS "cashAccountId", ca.name AS "cashAccountName", a.notes,
+              a.vat_amount AS "vatAmount", a.advance_invoice_ref AS "advanceInvoiceRef",
               a.journal_id AS "journalId"
          FROM customer_advances a
          JOIN parties p ON p.party_id=a.party_id
@@ -72,6 +74,8 @@ export class CustomerAdvancesService {
       );
       if (found) return { ...found, duplicate: true };
     }
+    // TD-79 — the amount is GROSS (including VAT). VAT is due at receipt
+    // (VAT law 67/2016 art. 22 — earliest of delivery / collection / invoice).
     const amount = round2(dto?.amount ?? 0);
     const partyId = Number(dto?.partyId ?? 0);
     const cashAccountId = Number(dto?.cashAccountId ?? dto?.cash_account_id ?? 0);
@@ -89,22 +93,32 @@ export class CustomerAdvancesService {
       const date = String(dto.advanceDate ?? today()).slice(0, 10);
       const seq = await this.db.nextNumber(client, `custadv:${branchId}`);
       const advanceNo = `CA-${branchId}-${String(seq).padStart(6, '0')}`;
+      const advanceInvoiceRef = `ADV-${branchId}-${date.slice(0, 4)}-${String(seq).padStart(6, '0')}`;
+      const taxRow = await client.query<{ rate: string }>(
+        'SELECT rate FROM tax_categories WHERE is_default=true LIMIT 1');
+      const rate = Number(taxRow.rows[0]?.rate ?? 14);
+      const vatRate = rate > 0 && rate < 100 ? rate : 14;
+      const net = round2(amount / (1 + vatRate / 100));
+      const vatAmount = round2(amount - net);
       const inserted = await client.query<{ advance_id: number }>(
         `INSERT INTO customer_advances (branch_id, party_id, advance_no, advance_date, amount, status, notes,
-                                        created_by, client_request_id, cash_account_id)
-         VALUES ($1::int,$2::int,$3,$4::date,$5,1,$6,$7,$8,$9::int) RETURNING advance_id`,
+                                        created_by, client_request_id, cash_account_id, vat_amount, advance_invoice_ref)
+         VALUES ($1::int,$2::int,$3,$4::date,$5,1,$6,$7,$8,$9::int,$10::numeric,$11)
+         RETURNING advance_id`,
         [branchId, partyId, advanceNo, date, amount, String(dto?.notes ?? '').trim() || null,
-          user.userId, key, cashAccountId],
+          user.userId, key, cashAccountId, vatAmount, advanceInvoiceRef],
       );
       const id = Number(inserted.rows[0].advance_id);
       const advances = await requireMapping(client, 'CUSTOMER_ADVANCES', 'دفعات العملاء المقدمة');
+      const vatOutput = await requireMapping(client, 'VAT_OUTPUT', 'ضريبة القيمة المضافة (مخرجات)');
       const journalId = await postJournal(client, {
         branchId, journalDate: date, journalType: 4,
         description: `دفعة مقدمة من عميل ${advanceNo}`,
         sourceType: 'customer_advance_received', sourceId: id, userId: user.userId,
         lines: [
           { accountId: Number(ca.rows[0].gl_account_id), debit: amount, credit: 0 },
-          { accountId: advances.accountId, debit: 0, credit: amount, partyId },
+          { accountId: advances.accountId, debit: 0, credit: net, partyId },
+          { accountId: vatOutput.accountId, debit: 0, credit: vatAmount },
         ],
       });
       await client.query('UPDATE customer_advances SET journal_id=$2::bigint WHERE advance_id=$1::bigint', [id, journalId]);
@@ -112,7 +126,7 @@ export class CustomerAdvancesService {
         userId: user.userId, branchId, action: 'sales.customer_advance.received',
         entity: 'customer_advance', entityId: String(id), details: `${advanceNo} — ${amount}`, ip,
       });
-      return { advanceId: id, advanceNo, journalId, amount, cashAccountId };
+      return { advanceId: id, advanceNo, journalId, amount, net, vatAmount, advanceInvoiceRef, cashAccountId };
     });
   }
 
@@ -152,12 +166,21 @@ export class CustomerAdvancesService {
 
       const advances = await requireMapping(client, 'CUSTOMER_ADVANCES', 'دفعات العملاء المقدمة');
       const ar = await requireMapping(client, 'AR', 'الذمم المدينة');
+      const vatOutput = await requireMapping(client, 'VAT_OUTPUT', 'ضريبة القيمة المضافة (مخرجات)');
+      // TD-79 — settle the gross advance: Dr 2111 (net) / Dr VAT Output (the
+      // VAT already recognised at receipt) / Cr AR (gross). This clears the
+      // liability, reverses no revenue, and avoids double-counting VAT.
+      const advanceTotal = Number(adv.amount ?? 0);
+      const vatRatio = advanceTotal > 0 ? Number(adv.vat_amount ?? 0) / advanceTotal : 0;
+      const vatPart = round2(amount * vatRatio);
+      const netPart = round2(amount - vatPart);
       const journalId = await postJournal(client, {
         branchId, journalDate: today(), journalType: 9,
         description: `تطبيق دفعة مقدمة على فاتورة ${invoice.invoice_no}`,
         sourceType: 'customer_advance_applied', sourceId: id, userId: user.userId,
         lines: [
-          { accountId: advances.accountId, debit: amount, credit: 0, partyId: Number(adv.party_id) },
+          { accountId: advances.accountId, debit: netPart, credit: 0, partyId: Number(adv.party_id) },
+          ...(vatPart > 0.005 ? [{ accountId: vatOutput.accountId, debit: vatPart, credit: 0 }] : []),
           { accountId: ar.accountId, debit: 0, credit: amount, partyId: Number(invoice.party_id) },
         ],
       });

@@ -26,7 +26,7 @@ Decisions are grouped by topic, not by session. Each decision carries its DEC-ID
 | DEC-PURCH-006 | GRNI unified control account. Invoice: Dr GRNI/Dr VAT Input/Cr AP. VAT at invoice posting. | §1.6, R-1 | accounting | approved |
 | DEC-PURCH-024 | OI-2: VAT at invoice posting (not at GRN). 90-day GRNI aging report. Tax consultant confirmation before first real invoice. | §7.2 | accounting | approved |
 | DEC-SALES-023 | Invoice before delivery: VAT at earliest event (issue or delivery) per Egyptian law (VAT Law 67/2016). Tax consultant confirmation before first invoice of pattern. | Session A | accounting | approved |
-| DEC-SALES-026 | Tax categories: 3 layers (item → customer → invoice line). Fallback: line → item → customer → standard (15%). WHT is separate mechanism. | Session A | accounting | approved |
+| DEC-SALES-026 | Tax categories: 3 layers (item → customer → invoice line). Fallback: line → item → customer → standard (**14%** — معدَّل 2026-12-02؛ 15% كان معدل ZATCA السعودية). WHT is separate mechanism. | Session A | accounting | approved |
 | DEC-SALES-027 | Special tax treatment (government/exempt/export/diplomatic): open item for owner. Tax categories built regardless. | Session A | owner | pending-owner |
 | DEC-SALES-028 | WHT: build table now, logic disabled by default. | Session A | accounting | approved · **schema implemented in C3 (2026-11-29), logic still disabled** |
 
@@ -53,9 +53,7 @@ Decisions are grouped by topic, not by session. Each decision carries its DEC-ID
 
 **Mirror note (C-05):** Customer advances = liability (customer paid, you owe goods or refund). Supplier advances = asset (you paid, supplier owes goods). Mirror accounting, opposite classification. Party dimension mandatory, no branch dimension (same as supplier advances).
 
-**VAT on customer advances (D-06):** VAT is **not** posted at payment receipt — it is posted at the earliest event (invoice issue or delivery), per DEC-SALES-023. **Exception:** for continuous services/subscriptions, the tax authority may require VAT at payment. Temporary position: no VAT on any customer advance until tax consultant confirms. VAT is posted at invoice/delivery. *(Mirror of OI-2 on purchases side.)*
-
-**VAT on customer advances (D-06):** VAT is **not** posted at payment receipt — it is posted at the earliest event (invoice issue or delivery), per DEC-SALES-023. **Exception:** for continuous services/subscriptions, the tax authority may require VAT at payment. Temporary position: no VAT on any customer advance until tax consultant confirms. VAT is posted at invoice/delivery. *(Mirror of OI-2 on purchases side.)*
+**VAT on customer advances (D-06 — معدَّل بقرار المالك 2026-12-02،TD-79):** VAT **مستحق عند القبض**، أيًّا كان نوع التوريد (سلعة/خدمة)، عملًا بالمادة 22/67 لسنة 2016 (قبض الثمن كليًا أو جزئيًا). تُعالَج المقدمة بفاتورة ضريبية على المقدمة وقت القبض (`Dr Cash / Cr 2111 (net) / Cr VAT Output`)، والفاتورة النهائية تُصفّي المقدمة خصمًا في الوعاء والضريبة معًا — بلا ازدواج. **لا أثر رجعي** على أرصدة 2111 القائمة قبل التنفيذ؛ التطبيق prospective. يبقى `DEC-PURCH-019` (مشتريات) كما هو. `(Match of OI-2 on purchases side.)`
 
 ### 1.4 Credit & Overdue (الائتمان والذمم)
 
@@ -112,7 +110,7 @@ Decisions are grouped by topic, not by session. Each decision carries its DEC-ID
 | DEC-ID | Decision (literal) | Source | Owner | Status |
 |---|---|---|---|---|
 | DEC-SALES-025 | Customer groups: build for (ج) (price list + trade discount). Fixed on card, override on invoice with permission+reason (temporary, doesn't change card). Fallback chain. No stacking. | Session A | accounting | approved |
-| DEC-SALES-026 | Tax categories: 3 layers (item → customer → invoice line). Fallback: line → item → customer → standard. WHT is separate mechanism. WHT at payment (not invoice). Two accounts: WHT Payable (purchase) + WHT Receivable (sales). WHT transactions table (certificate tracking). | Session A | accounting | approved |
+| DEC-SALES-026 | Tax categories: 3 layers (item → customer → invoice line). Fallback: line → item → customer → standard (**14%**, معدَّل 2026-12-02). WHT is separate mechanism. WHT at payment (not invoice). Two accounts: WHT Payable (purchase) + WHT Receivable (sales). WHT transactions table (certificate tracking). | Session A | accounting | approved |
 | DEC-SALES-027 | Special tax treatment (government/exempt/export/diplomatic): open item for owner. Tax categories built regardless. | Session A | owner | pending-owner |
 | DEC-SALES-028 | WHT: build table now, logic disabled by default. | Session A | accounting | approved · **schema implemented in C3 (2026-11-29), logic still disabled** |
 
@@ -484,7 +482,8 @@ No issue. E2 signed off.
 |---|---|---|---|---|
 | TD-01 | `convertOrder` blocks second conversion after partial | Session A + code | High | — |
 | TD-78 | **عالٍ — ✅ مُغلق 2026-12-02 برأي ضريبي مكتوب: «VAT timing for invoices issued before delivery.»** قاعدة الأسبق (المادة 22/67/2016): تسليم، قبض الثمن، أو إصدار الفاتورة — أيها أول. فاتورة قبل التسليم وقبل قبض أي مبلغ ⇒ VAT مستحق **بتاريخ إصدار الفاتورة** (الوعاء = مبلغ الفاتورة). **الوضع الحالي صحيح؛ لا كود؛ SALES-023 يبقى مؤجلًا.** | رأي مستشار ضريبي (مكتوب) | High | SAP/ETA · IFRS 15 · ERP-GAP-REGISTER §4 |
-| TD-79 | **عالٍ — جديد (قرار مالك، ناتج عن رأي TD-78): «VAT on customer advances received before invoice.»** الرأي يوجب VAT بتاريخ قبض دفعة مقدمة سابقة على الفاتورة. النظام يطبّق D-06 (لا VAT على مقدمات السلع) — تعارض محتمل؛ يُحسم بقرار مالك قبل أي كود. | TD-78 opinion | High | D-06 · customer advances 2111 |
+| TD-79 | **عالٍ — ✅ مُغلق 2026-12-02 (قرار مالك + Opinion 2026-12-02-01 §14): «VAT on customer advances received before invoice.»** D-06 v2: VAT عند القبض، prospective. الإثبات: 114 → Dr1101 114 / Cr2111 100 / Cr2102 14 · apply → Dr2111 100 / Dr2102 14 / CrAR 114 · 2111=0 · VAT 28 · seed 14% · smoke 606/606 · posting.ts 0/0. | TD-78 opinion + owner decision | High | D-06 · customer advances 2111 · §14 |
+| TD-80 | **متوسط — مؤجل لحين GAP-04: «Advance invoice document type / ETA linkage.»** السند الداخلي `advance_invoice_ref` يعمل الآن؛ نوع مستند ETA يتطلب بوابة الهيئة. | TD-79 item 4 | Medium | GAP-04 · ETA |
 > **SALES-023 (IFRS 15 / Unbilled/Deferred Revenue) — مؤجل بقرار المالك 2026-12-02.** النظام يعترف بالإيراد والضريبة عند إصدار الفاتورة، وهذا مطابق لـIFRS 15 عندما تكون الفاتورة = التسليم (وهو النمط الفعلي في POS + توصيل يومي). إذا تغير النمط التشغيلي (B2B/تموين >15%)، يُعاد فتح القرار + TD-78 (رأي ضريبي). لا كود، لا معايير، لا جلسات إضافية.
 
 ## §7. Chart of Accounts — New Accounts Needed
@@ -542,7 +541,7 @@ All acceptance criteria from individual decisions are consolidated here. Each it
 - [ ] Price list version immutable after use; correction same-day = new version + reason.
 - [ ] `price_list_id` + `price_list_version_id` on `invoice_lines` and `order_lines`.
 - [ ] Customer group override on invoice: permission + reason, temporary (doesn't change card).
-- [ ] Tax category resolution: line → item → customer → standard (15%).
+- [ ] Tax category resolution: line → item → customer → standard (14% — مصر).
 - [ ] WHT: payable on purchases (at payment), receivable on sales (at payment). No VAT interaction.
 - [ ] `tax_categories` built; items/customers can be assigned.
 
@@ -957,7 +956,7 @@ The renamed `posting_status` tracks posting state (pending/posted/reversed) — 
 > 7. E-7: إضافة سطر فاصل في §8 Sales: «Two distinct cases: (1) over-limit but not overdue → override with permission. (2) over-limit + overdue → absolute block.»
 >
 > **القرارات الجديدة (D-06, D-07):**
-> - D-06: VAT على مقدمات العملاء — لا VAT at payment (للسلع). قد يكون VAT at payment للخدمات — يستلزم رأي مستشار ضريبي. **تحديث 2026-12-02 (TD-78):** الرأي الضريبي يوجب VAT عند قبض دفعة مقدمة تسبق الفاتورة — التعارض مع D-06 مسجّل كـ**TD-79** بانتظار قرار المالك؛ التنفيذ الحالي لم يتغير.
+> - D-06 (**مُعدَّل بقرار المالك 2026-12-02**): VAT على مقدمات العملاء **مستحق عند القبض** — سلعة أو خدمة (م22/67 لسنة 2016). فاتورة المقدمة تُصفّى في الفاتورة النهائية بلا ازدواج ضريبي. لا أثر رجعي على أرصدة 2111 القائمة؛ التطبيق prospective من تفعيل الإصدار. `DEC-PURCH-019` (مشتريات) يبقى كما هو.
 > - D-07: VAT على خصم سداد المشتريات — إيراد تمويلي (لا يخفّض VAT Input) إلا بإشعار دائن رسمي.
 >
 > **الشروط:**
@@ -978,3 +977,29 @@ The renamed `posting_status` tracks posting state (pending/posted/reversed) — 
 > - أي تفسير للوثيقة يخالف نص قرار في §1.
 >
 > **حالة المشروع:** جداول التجميع + الوثيقة الموحدة معتمدة بعد التصحيحات. الوحدة التالية (Fixed Assets / HR / Phase-2) لا تُفتح حتى تأكيد التصحيحات.
+
+---
+
+## §14 — Tax Consultant Opinions (internal, 2026-12-02)
+
+### Opinion 2026-12-02-01 — VAT on Customer Advances
+
+**Question:** Is VAT due on customer advances at receipt or at delivery?
+
+**Opinion:** At receipt, per VAT Law 67/2016, Article 22 ("قبض الثمن كليًا أو جزئيًا").
+
+**Basis:**
+- Article 22: taxable event = earliest of (transfer of ownership | service delivery | receipt of any part of price).
+- Executive Regulations (Minister of Finance Decree 66/2017), Article 12: seller must issue a tax invoice at receipt of any part of the price.
+- No distinction between goods and services.
+
+**Implementation:**
+- At receipt: Dr Cash / Cr Customer Advances (net) / Cr VAT Output (tax).
+- At application: Dr Customer Advances (net) / Dr VAT Output (tax) / Cr AR (gross).
+- Final invoice settles the advance in base + tax (no double taxation).
+
+**Scope:** Prospective only. No retroactive effect on existing 2111 balances. Government contracts under special advance-payment regimes: out of scope.
+
+**Caveats:** Internal opinion, not a formal external consultant letter. External consultant review recommended before the first real case. If the tax authority disagrees in a specific case, adjust from the activation date (not retroactively). **D-06 v1 ("no VAT on advances until consultant confirms") is superseded by D-06 v2.**
+
+**Signed:** WaselERP internal tax consultant (this document) · **Date:** 2026-12-02 · **Supersedes:** D-06 v1 (2026-11-17).
