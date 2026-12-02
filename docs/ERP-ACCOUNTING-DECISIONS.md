@@ -483,7 +483,8 @@ No issue. E2 signed off.
 | # | Item | Source | Priority | Links to |
 |---|---|---|---|---|
 | TD-01 | `convertOrder` blocks second conversion after partial | Session A + code | High | — |
-| TD-78 | **عالٍ — خارجي: «VAT timing for invoices issued before delivery.»** قانون 67/2016 م41 مقابل الممارسة المصرية. الوضع المعتمد مؤقتًا: VAT عند الفاتورة (الفاتورة = التسليم في POS/توصيل يومي؛ SALES-023 مؤجل بقرار المالك 2026-12-02). **يُغلق** برأي مكتوب من مستشار ضريبي مصري يثبت الوضع الحالي أو يوجب تغييره — لا كود قبل الرأي. | SALES-023 design session | High | SAP/ETA · IFRS 15 · ERP-GAP-REGISTER §4 |
+| TD-78 | **عالٍ — ✅ مُغلق 2026-12-02 برأي ضريبي مكتوب: «VAT timing for invoices issued before delivery.»** قاعدة الأسبق (المادة 22/67/2016): تسليم، قبض الثمن، أو إصدار الفاتورة — أيها أول. فاتورة قبل التسليم وقبل قبض أي مبلغ ⇒ VAT مستحق **بتاريخ إصدار الفاتورة** (الوعاء = مبلغ الفاتورة). **الوضع الحالي صحيح؛ لا كود؛ SALES-023 يبقى مؤجلًا.** | رأي مستشار ضريبي (مكتوب) | High | SAP/ETA · IFRS 15 · ERP-GAP-REGISTER §4 |
+| TD-79 | **عالٍ — جديد (قرار مالك، ناتج عن رأي TD-78): «VAT on customer advances received before invoice.»** الرأي يوجب VAT بتاريخ قبض دفعة مقدمة سابقة على الفاتورة. النظام يطبّق D-06 (لا VAT على مقدمات السلع) — تعارض محتمل؛ يُحسم بقرار مالك قبل أي كود. | TD-78 opinion | High | D-06 · customer advances 2111 |
 > **SALES-023 (IFRS 15 / Unbilled/Deferred Revenue) — مؤجل بقرار المالك 2026-12-02.** النظام يعترف بالإيراد والضريبة عند إصدار الفاتورة، وهذا مطابق لـIFRS 15 عندما تكون الفاتورة = التسليم (وهو النمط الفعلي في POS + توصيل يومي). إذا تغير النمط التشغيلي (B2B/تموين >15%)، يُعاد فتح القرار + TD-78 (رأي ضريبي). لا كود، لا معايير، لا جلسات إضافية.
 
 ## §7. Chart of Accounts — New Accounts Needed
@@ -956,7 +957,7 @@ The renamed `posting_status` tracks posting state (pending/posted/reversed) — 
 > 7. E-7: إضافة سطر فاصل في §8 Sales: «Two distinct cases: (1) over-limit but not overdue → override with permission. (2) over-limit + overdue → absolute block.»
 >
 > **القرارات الجديدة (D-06, D-07):**
-> - D-06: VAT على مقدمات العملاء — لا VAT at payment (للسلع). قد يكون VAT at payment للخدمات — يستلزم رأي مستشار ضريبي.
+> - D-06: VAT على مقدمات العملاء — لا VAT at payment (للسلع). قد يكون VAT at payment للخدمات — يستلزم رأي مستشار ضريبي. **تحديث 2026-12-02 (TD-78):** الرأي الضريبي يوجب VAT عند قبض دفعة مقدمة تسبق الفاتورة — التعارض مع D-06 مسجّل كـ**TD-79** بانتظار قرار المالك؛ التنفيذ الحالي لم يتغير.
 > - D-07: VAT على خصم سداد المشتريات — إيراد تمويلي (لا يخفّض VAT Input) إلا بإشعار دائن رسمي.
 >
 > **الشروط:**
