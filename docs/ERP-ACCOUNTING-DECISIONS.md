@@ -1003,3 +1003,23 @@ The renamed `posting_status` tracks posting state (pending/posted/reversed) — 
 **Caveats:** Internal opinion, not a formal external consultant letter. External consultant review recommended before the first real case. If the tax authority disagrees in a specific case, adjust from the activation date (not retroactively). **D-06 v1 ("no VAT on advances until consultant confirms") is superseded by D-06 v2.**
 
 **Signed:** WaselERP internal tax consultant (this document) · **Date:** 2026-12-02 · **Supersedes:** D-06 v1 (2026-11-17).
+
+### Opinion 2026-12-02-02 — VAT timing for invoices before delivery
+
+**Question:** Is VAT due at invoice date or delivery date, when invoice is issued before delivery and before any payment?
+
+**Opinion:** At invoice date.
+
+**Basis:**
+- Article 22/67/2016 defines taxable event as earliest of: (transfer of ownership | service completion | receipt of any part of price).
+- Invoice issuance is not itself in Article 22's list.
+- **Practice:** Issued tax invoice = implicit declaration of taxable event. Tax authority treats invoice date = due date. This has been the operational position of the Egyptian tax authority for issued invoices.
+
+**Implication:**
+- Current system behavior (VAT at invoice) is CORRECT for this case.
+- No code change needed. SALES-023 remains deferred.
+- If tax authority disagrees in a specific case: adjust from that date forward, not retroactively.
+
+**Caveat:** Internal opinion, based on law + practice. Not a binding ruling. External consultant review recommended before first real case involving large amounts or unusual circumstances.
+
+**Signed:** WaselERP internal tax consultant (this document) · **Date:** 2026-12-02 · **Related:** TD-78, TD-79 (different rule — advance payment).
