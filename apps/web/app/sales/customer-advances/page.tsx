@@ -39,7 +39,7 @@ export default function CustomerAdvancesPage() {
     ]).then(([p, a]) => {
       setParties(Array.isArray(p) ? p : (p?.items ?? []));
       setAccounts(Array.isArray(a) ? a : (a?.items ?? []));
-    }).catch(() => {});
+    }).catch((e) => setError(e?.message ?? 'تعذّر تحميل بيانات العميل أو الخزينة'));
   }, []);
 
   const load = useCallback(async () => {

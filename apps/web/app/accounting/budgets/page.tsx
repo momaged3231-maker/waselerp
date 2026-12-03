@@ -38,7 +38,7 @@ export default function BudgetsPage() {
         const list = Array.isArray(a) ? a : (a?.items ?? []);
         setAccounts(list.filter((x: any) => !x.isGroup && (x.accountType === 4 || x.accountType === 5 || Number(x.type) === 4 || Number(x.type) === 5)));
         setCenters(Array.isArray(c) ? c : (c?.items ?? []));
-      }).catch(() => {});
+      }).catch((e) => setError(e?.message ?? 'تعذّر تحميل الحسابات أو مراكز التكلفة'));
   }, []);
 
   const load = useCallback(async () => {

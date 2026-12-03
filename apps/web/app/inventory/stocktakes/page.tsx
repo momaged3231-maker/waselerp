@@ -45,7 +45,7 @@ export default function StocktakesPage() {
     ]).then(([w, e]) => {
       setWarehouses(Array.isArray(w) ? w : (w?.items ?? []));
       setEmployees(Array.isArray(e) ? e : (e?.items ?? []));
-    }).catch(() => {});
+    }).catch((err) => setError(err?.message ?? 'تعذّر تحميل المخازن أو الموظفين'));
   }, []);
 
   const load = useCallback(async () => {

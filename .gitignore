@@ -61,3 +61,8 @@ smoke-e6rev.out
 
 # ---- local one-off scripts with secrets ----
 apps/api/apply-p5c.js
+
+# ---- Playwright e2e artifacts ----
+apps/web/test-results/
+apps/web/playwright-report/
+verdict-report.json
