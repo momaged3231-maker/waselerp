@@ -45,7 +45,7 @@ tables + views (public) = 138  →  135 جدولًا + 3 عروض (information_s
 
 | المجموعة | الأمر | النتيجة المعتمدة | المصدر |
 |---|---|---|---|
-| Smoke | `node tools/smoke-test.js` | **606/606** | `B5-FINAL-REGRESSION-LOG.md:27` · أُعيد اليوم على قاعدة جديدة (5435) = **606/606** |
+| Smoke | `node tools/smoke-test.js` | **606/606** | `reports/batches/B5-FINAL-REGRESSION-LOG.md:27` · أُعيد اليوم على قاعدة جديدة (5435) = **606/606** |
 | B1 مشتريات/استلام | `npm run test:purchases` | **14/14** | سطر 21 |
 | B2 فاتورة شراء | `npm run test:purchases-invoice` | **15/15** | سطر 22 |
 | B3 مطابقة | `npm run test:purchases-match` | **8/8** | سطر 23 |
