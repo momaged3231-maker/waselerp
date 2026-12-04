@@ -12,7 +12,7 @@
 6. **الوحدات المتعددة والتجميع/BOM:** تحويل Big/Mid/Unit4/5 و`IsGrouped`.
 7. **النطاق:** الفروع/المخازن/الصناديق والمستخدمون وكلمات المرور/الأدوار.
 
-راجع التحليل الكامل: `docs/EZEES-BACKUP-ANALYSIS.md` و`tools/migrate-ezees/codebook.proposed.json`.
+راجع التحليل الكامل: `docs/gap/EZEES-BACKUP-ANALYSIS.md` و`tools/migrate-ezees/codebook.proposed.json`.
 
 ## ما تنفذه الأداة (حسب الخيارات)
 - إنشاء جدول خرائط `ezees_migration_map (source_table, source_id, target_table, target_id, meta, migrated_at)` لضمان **idempotency** (`ON CONFLICT`/تخطي الموجود).
@@ -46,7 +46,7 @@ node tools/migrate-ezees/migrate.js --source "D:\New folder (2)\extracted-2026-1
 
 ## idempotency
 - كل سجل يربط بمفتاح `(ezees:<table>, <id>)` في `ezees_migration_map`. إعادة التشغيل تتخطى المُرحّل وتحدّث التقرير بعدد المتخطى.
-- يُنصح بالتشغيل على قاعدة اختبار/نسخة أولًا ومقارنة الأعداد والمجاميع والعينات (انظر خطة التحقق في `docs/EZEES-BACKUP-ANALYSIS.md`).
+- يُنصح بالتشغيل على قاعدة اختبار/نسخة أولًا ومقارنة الأعداد والمجاميع والعينات (انظر خطة التحقق في `docs/gap/EZEES-BACKUP-ANALYSIS.md`).
 
 ## مخرجات التجربة
 - الملخص على stdout + تقرير JSON اختياري: أعداد مقروءة/مُدرجة/متخطاة/أخطاء لكل مرحلة.

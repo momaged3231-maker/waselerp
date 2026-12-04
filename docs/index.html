@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>فهرس وثائق WaselERP — docs/</title>
+<style>
+:root{
+  --bg:#f4f7fc; --card:#ffffff; --ink:#16233f; --mut:#5b6b85; --line:#e3e9f2;
+  --navy:#10254d; --sky:#0369a1; --sky2:#0ea5e9; --chip:#eef4fb;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#0b1220; --card:#121c31; --ink:#dbe4f3; --mut:#8fa1bd; --line:#22304d;
+         --navy:#0b1830; --sky:#38bdf8; --sky2:#7dd3fc; --chip:#182档档档; }
+  :root{ --chip:#18243d; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI",Tahoma,system-ui,sans-serif;line-height:1.7}
+.wrap{max-width:1100px;margin:0 auto;padding:24px 16px 60px}
+header.hero{background:linear-gradient(135deg,var(--navy),#173a75);color:#fff;border-radius:18px;padding:28px 26px;margin-bottom:18px}
+header.hero h1{margin:0 0 6px;font-size:26px}
+header.hero p{margin:0;color:#cfe0f5;font-size:14px}
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.stat{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:6px 14px;font-size:13px}
+.searchbar{margin:14px 0 4px;display:flex;gap:10px;align-items:center}
+#q{flex:1;padding:11px 16px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-size:15px;outline:none}
+#q:focus{border-color:var(--sky2)}
+.res{font-size:13px;color:var(--mut);white-space:nowrap}
+nav.chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 26px}
+nav.chips a{background:var(--chip);color:var(--sky);text-decoration:none;font-size:13px;padding:7px 14px;border-radius:999px;border:1px solid var(--line)}
+nav.chips a:hover{border-color:var(--sky2)}
+section{margin-bottom:34px}
+h2{font-size:20px;margin:0 0 4px;color:var(--ink)}
+h2 .scount{display:inline-block;background:var(--sky2);color:#04283f;font-size:12.5px;border-radius:999px;padding:1px 11px;vertical-align:middle;margin-inline-start:8px}
+.sdesc{color:var(--mut);font-size:13.5px;margin:0 0 12px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+th{background:var(--chip);text-align:right;font-size:13px;color:var(--mut);padding:9px 12px;border-bottom:1px solid var(--line)}
+td{padding:10px 12px;border-bottom:1px solid var(--line);font-size:14px;vertical-align:top}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:var(--chip)}
+.fname{font-family:Consolas,Menlo,monospace;font-size:12.5px;color:var(--sky);text-decoration:none;direction:ltr;display:inline-block}
+.fname:hover{text-decoration:underline}
+.desc{color:var(--ink)}
+.badge{display:inline-block;font-size:11.5px;border-radius:999px;padding:2px 10px;white-space:nowrap;font-weight:600}
+.b-live{background:#dcf5e5;color:#166534}
+.b-spec{background:#dbeafe;color:#1e40af}
+.b-report{background:#e0f2fe;color:#075985}
+.b-review{background:#ffedd5;color:#9a3412}
+.b-policy{background:#fae8ff;color:#86198f}
+.b-gap{background:#f3e8ff;color:#6b21a8}
+.b-phase{background:#e2e8f0;color:#334155}
+.b-guide{background:#ccfbf1;color:#115e59}
+.ggrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.gcard{display:flex;flex-direction:column;gap:2px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;text-decoration:none;color:var(--ink)}
+.gcard:hover{border-color:var(--sky2);transform:translateY(-1px)}
+.gs{font-family:Consolas,Menlo,monospace;font-size:11.5px;color:var(--sky);direction:ltr;text-align:right}
+.gt{font-size:13.5px;font-weight:600}
+.gx{font-size:11px;color:var(--mut)}
+.notes{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;font-size:13.5px;color:var(--mut)}
+.notes ul{margin:6px 0 0;padding-inline-start:20px}
+.notes li{margin-bottom:4px}
+footer{margin-top:30px;text-align:center;color:var(--mut);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>📘 فهرس وثائق WaselERP — <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">docs/</span></h1>
+  <p>كل ملف في مجلد الوثائق، وشخاص بأيه — بحث فوري بالعربي أو الإنجليزي. آخر تحديث: ديسمبر 2026.</p>
+  <div class="stats">
+    <span class="stat">📄 <b>38</b> مستندًا في 4 مستويات</span>
+    <span class="stat">📚 <b>65</b> موضوعًا في دليل Ezees المرجعي</span>
+    <span class="stat">🗂️ البنية: جذر (حيّ) + gates + phases + gap + ezees-guide</span>
+  </div>
+  <div class="searchbar">
+    <input id="q" type="search" placeholder="🔍 ابحث… (مثال: بنكي، إقفال، E6، payroll، مطابقة)">
+    <span class="res">النتائج: <b id="cnt">—</b></span>
+  </div>
+</header>
+
+<nav class="chips">
+  <a href="#living">المستندات الحيّة</a>
+  <a href="#gates">بوابات المحاسبة E1–E6</a>
+  <a href="#phases">المراحل والمحاكاة</a>
+  <a href="#gap">تحليلات الفجوات</a>
+  <a href="#guide">دليل Ezees المرجعي</a>
+</nav>
+
+<!-- ═══════════════ 1) المستندات الحيّة ═══════════════ -->
+<section id="living" data-section>
+  <h2>1) المستندات الحيّة — جذر <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">docs/</span> <span class="scount">10</span></h2>
+  <p class="sdesc">تُحدَّث باستمرار وتمثل «الحالة الراهنة» — مثل جذر المشروع، تبقى هنا ولا تُنقل.</p>
+  <table>
+    <tr><th>الملف</th><th>النوع</th><th>شخص بأيه</th></tr>
+    <tr data-s><td><a class="fname" href="ARCHITECTURE.md">ARCHITECTURE.md</a></td><td><span class="badge b-live">حيّ</span></td><td class="desc">المعمارية المعتمدة: قرارات Modular Monolith وVertical Slices، القيد المزدوج (<code>posting.ts</code>) ودفتر المخزون (<code>stock.ts</code>)، الأمان والأداء، وتفاصيل آخر الميزات.</td></tr>
+    <tr data-s><td><a class="fname" href="AUDIT-RULES.md">AUDIT-RULES.md</a></td><td><span class="badge b-live">حيّ</span></td><td class="desc">قواعد سجل النشاط (Activity Log): قواعد <code>branchId</code> وIP والاستثناءات المشروعة (TD-62/63/64/66) — مرجع منفّذي التدقيق.</td></tr>
+    <tr data-s><td><a class="fname" href="EEYES-STEPS.md">EEYES-STEPS.md</a></td><td><span class="badge b-live">حيّ</span></td><td class="desc">خطة خطوات العمل من دليل Ezees ERP إلى WaselERP: ترتيب الدفعات (D0–D…) ونطاق كل دفعة ومعايير قبولها.</td></tr>
+    <tr data-s><td><a class="fname" href="ERP-ACCOUNTING-DECISIONS.md">ERP-ACCOUNTING-DECISIONS.md</a></td><td><span class="badge b-policy">قرارات</span></td><td class="desc">وثيقة القرارات الموحدة (أكثر من 110 قرارات DEC-* محاسبية وتجارية، بما فيها §14 الآراء الضريبية) — المرجع الأول قبل أي قرار جديد.</td></tr>
+    <tr data-s><td><a class="fname" href="ERP-CONSOLIDATION-TABLES.md">ERP-CONSOLIDATION-TABLES.md</a></td><td><span class="badge b-policy">قرارات</span></td><td class="desc">جداول توحيد القرارات — v2 (ناتج تدقيق Phase 1): تجميع القرارات المتفرقة في جداول مرجعية مُرقّمة.</td></tr>
+    <tr data-s><td><a class="fname" href="EZEES-COVERAGE.md">EZEES-COVERAGE.md</a></td><td><span class="badge b-live">حيّ</span></td><td class="desc">مصفوفة تغطية دليل Ezees ERP (65 صفحة) مقابل النظام: الفجوات، خطة المراحل P0–P9، وأخطاء P0 المكتشفة. اقرأه قبل أي شغل جديد.</td></tr>
+    <tr data-s><td><a class="fname" href="HANDOVER.md">HANDOVER.md</a></td><td><span class="badge b-live">حيّ</span></td><td class="desc">وثيقة التسليم والاستمرارية: خطة الشغل، المحاذير البيئية (Windows / PGlite / قواعد مُدارة)، والحالة الراهنة.</td></tr>
+    <tr data-s><td><a class="fname" href="PROJECT.md">PROJECT.md</a></td><td><span class="badge b-live">حيّ</span></td><td class="desc">وثيقة المشروع الشاملة: التعريف الكامل بالمنتج — الوحدات، الشاشات، دورات العمل، والهوية.</td></tr>
+    <tr data-s><td><a class="fname" href="PURCHASE-CYCLE-DECISIONS.md">PURCHASE-CYCLE-DECISIONS.md</a></td><td><span class="badge b-policy">قرارات</span></td><td class="desc">قرارات دورة المشتريات الملتزمة (مسودة للاعتماد): سياسات الشراء والمطابقة ومطالبات الموردين.</td></tr>
+    <tr data-s><td><a class="fname" href="REFERENCE-ANALYSIS.md">REFERENCE-ANALYSIS.md</a></td><td><span class="badge b-live">حيّ</span></td><td class="desc">تحليل البرنامج المرجعي Ezee Manager Pro 1.8.6.46 (مصدر المتطلبات) وحدود التحليل — من أين جاءت المتطلبات.</td></tr>
+  </table>
+</section>
+
+<!-- ═══════════════ 2) بوابات المحاسبة E1–E6 ═══════════════ -->
+<section id="gates" data-section>
+  <h2>2) بوابات المحاسبة E1–E6 — <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">docs/gates/</span> <span class="scount">18</span></h2>
+  <p class="sdesc">سلسلة البوابات المحاسبية: لكل بوابة مواصفة تنفيذية + تقرير إنجاز + (في بعضها) مراجعات مستقلة وسياسات معتمدة. كلها مغلقة وموقّعة عدا E4 (مواصفة تصميمية فقط).</p>
+  <table>
+    <tr><th>البوابة</th><th>الملف</th><th>النوع</th><th>شخص بأيه</th></tr>
+    <tr data-s><td><b>E1</b></td><td><a class="fname" href="gates/E1-BANK-RECONCILIATION.md">E1-BANK-RECONCILIATION.md</a></td><td><span class="badge b-spec">مواصفة</span></td><td class="desc">E1 المطابقة البنكية — المواصفة التنفيذية: جداول الكشف، المطابقة المرجّحة، والحساب الوسيط 2106 «حركات بنكية غير مصنفة».</td></tr>
+    <tr data-s><td><b>E1</b></td><td><a class="fname" href="gates/E1-BANK-RECONCILIATION-REPORT.md">E1-BANK-RECONCILIATION-REPORT.md</a></td><td><span class="badge b-report">تقرير إنجاز</span></td><td class="desc">تقرير إنجاز E1 (SIGNED OFF): 474/474 + الملحق أ بإصلاحات المراجعة B1/B2/B3.</td></tr>
+    <tr data-s><td><b>E1</b></td><td><a class="fname" href="gates/E1-DELTA-RECONCILIATION.md">E1-DELTA-RECONCILIATION.md</a></td><td><span class="badge b-report">تقرير فروقات</span></td><td class="desc">فروقات Dr/Cr بعد P4-3: ΔDr/Cr = −2,666.68 (قيدا التحويل فقط) — إثبات أن الأثر الوحيد هو تصحيح تكلفة النقل.</td></tr>
+    <tr data-s><td><b>E2</b></td><td><a class="fname" href="gates/E2-INTER-BRANCH-TRANSFER.md">E2-INTER-BRANCH-TRANSFER.md</a></td><td><span class="badge b-spec">مواصفة</span></td><td class="desc">E2 التحويل بين الفروع — المواصفة التنفيذية: الحساب الوسيط 1108، سياسة Dr/Cr عند الاعتماد والاستلام، والإلغاء.</td></tr>
+    <tr data-s><td><b>E2</b></td><td><a class="fname" href="gates/E2-BRANCH-TRANSFER-REPORT.md">E2-BRANCH-TRANSFER-REPORT.md</a></td><td><span class="badge b-report">تقرير إنجاز</span></td><td class="desc">تقرير تسليم E2 بالأدلة (D40): محاكاة شهر بفرعين + تسلسل كامل من المتصفح على بيئة معزولة.</td></tr>
+    <tr data-s><td><b>E2</b></td><td><a class="fname" href="gates/E2-COST-FIX-VERIFICATION.md">E2-COST-FIX-VERIFICATION.md</a></td><td><span class="badge b-report">تقرير تحقق</span></td><td class="desc">تحقق إصلاح Cost Snapshot (الخيار A المعتمد: <code>lockWarehouseAverageCost</code>) — بوابة التكلفة 29/29 على PostgreSQL حقيقي.</td></tr>
+    <tr data-s><td><b>E2</b></td><td><a class="fname" href="gates/E2-INDEPENDENT-REVIEW-EVIDENCE.md">E2-INDEPENDENT-REVIEW-EVIDENCE.md</a></td><td><span class="badge b-review">مراجعة مستقلة</span></td><td class="desc">حقيبة أدلة المراجعة المحاسبية المستقلة لـE2 — الأدلة التي بُني عليها التوقيع النهائي.</td></tr>
+    <tr data-s><td><b>E3</b></td><td><a class="fname" href="gates/E3-AUTO-BANK-EXPENSES.md">E3-AUTO-BANK-EXPENSES.md</a></td><td><span class="badge b-spec">مواصفة</span></td><td class="desc">E3 الرسوم والعمولات البنكية الآلية — المواصفة: قواعد الاستحقاق + <code>UNIQUE(rule_id, period_key)</code> ضد التكرار.</td></tr>
+    <tr data-s><td><b>E3</b></td><td><a class="fname" href="gates/E3-AUTO-BANK-EXPENSES-REPORT.md">E3-AUTO-BANK-EXPENSES-REPORT.md</a></td><td><span class="badge b-report">تقرير إنجاز</span></td><td class="desc">تقرير إنجاز E3: 540/540 + تكامل مثبت مع E1 — سطر الكشف بالرسوم يُطابَق تلقائيًا (لا مصروف مكرر).</td></tr>
+    <tr data-s><td><b>E4</b></td><td><a class="fname" href="gates/E4-CUSTOMER-STATEMENTS.md">E4-CUSTOMER-STATEMENTS.md</a></td><td><span class="badge b-spec">مواصفة</span></td><td class="desc">E4 إشعارات استحقاق العميل — مواصفة تصميمية فقط، لم تُنفذ (بانتظار تفويض مستقل بعد اكتمال تبعياتها).</td></tr>
+    <tr data-s><td><b>E4</b></td><td><a class="fname" href="gates/E4-READ-ONLY-GAP-AUDIT.md">E4-READ-ONLY-GAP-AUDIT.md</a></td><td><span class="badge b-phase">تدقيق</span></td><td class="desc">تدقيق فجوات E4 (قراءة فقط): جرد الواقع مقابل المواصفة — ماذا يوجد فعلًا وما ينقص قبل أي تنفيذ.</td></tr>
+    <tr data-s><td><b>E5</b></td><td><a class="fname" href="gates/E5-FIXED-ASSETS-DEPRECIATION.md">E5-FIXED-ASSETS-DEPRECIATION.md</a></td><td><span class="badge b-spec">مواصفة</span></td><td class="desc">E5 الأصول الثابتة والإهلاك — المواصفة التنفيذية: التسجيل، تشغيل الإهلاك، والاستبعاد بعكس كامل.</td></tr>
+    <tr data-s><td><b>E5</b></td><td><a class="fname" href="gates/E5-DECLINING-BALANCE-POLICY.md">E5-DECLINING-BALANCE-POLICY.md</a></td><td><span class="badge b-policy">قرار/سياسة</span></td><td class="desc">سياسة إهلاك «الرصيد المتناقص» — قرار محاسبي معتمد وموثق بالمعادلات (لا ينزل عن التخريدية).</td></tr>
+    <tr data-s><td><b>E5</b></td><td><a class="fname" href="gates/E5-FIXED-ASSETS-REPORT.md">E5-FIXED-ASSETS-REPORT.md</a></td><td><span class="badge b-report">تقرير إنجاز</span></td><td class="desc">تقرير إنجاز E5: 505/505 + التسوية الآلية <code>registerMatchesGl</code> (الدفترية = GL تمامًا).</td></tr>
+    <tr data-s><td><b>E6</b></td><td><a class="fname" href="gates/E6-MONTHLY-CLOSING.md">E6-MONTHLY-CLOSING.md</a></td><td><span class="badge b-spec">مواصفة</span></td><td class="desc">E6 الإقفال الشهري الآلي — المواصفة: <code>closeMonth()</code>، فحوص ما قبل الإقفال، والتجاوز المصرّح به.</td></tr>
+    <tr data-s><td><b>E6</b></td><td><a class="fname" href="gates/E6-MONTHLY-CLOSING-REPORT.md">E6-MONTHLY-CLOSING-REPORT.md</a></td><td><span class="badge b-report">تقرير إنجاز</span></td><td class="desc">تقرير إنجاز E6: 568/568 — إقفال/عكس/إعادة إقفال مطابقة على القرش (الأرباح المحتجزة 190,265.45).</td></tr>
+    <tr data-s><td><b>E6</b></td><td><a class="fname" href="gates/E6-INDEPENDENT-REVIEW-REPORT.md">E6-INDEPENDENT-REVIEW-REPORT.md</a></td><td><span class="badge b-review">مراجعة مستقلة</span></td><td class="desc">المراجعة المحاسبية المستقلة لتنفيذ E6: 3 عيوب حقيقية اكتُشفت وأُصلحت (<code>c5d9b05</code>).</td></tr>
+    <tr data-s><td><b>E6</b></td><td><a class="fname" href="gates/E6-FINAL-SIGNOFF-CHECK.md">E6-FINAL-SIGNOFF-CHECK.md</a></td><td><span class="badge b-review">مراجعة نهائية</span></td><td class="desc">فحص التوقيع النهائي: فصل القفل الإداري عن الإقفال + تزامن على PG حقيقي 11/11 + بوابة 105/105.</td></tr>
+  </table>
+</section>
+
+<!-- ═══════════════ 3) المراحل والمحاكاة ═══════════════ -->
+<section id="phases" data-section>
+  <h2>3) تدقيق المراحل والمحاكاة — <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">docs/phases/</span> <span class="scount">4</span></h2>
+  <p class="sdesc">تقارير اكتشاف وتدقيق ومحاكاة المراحل الكبرى — الأدلة التي سبقت وبوت بوابات E1–E6.</p>
+  <table>
+    <tr><th>الملف</th><th>النوع</th><th>شخص بأيه</th></tr>
+    <tr data-s><td><a class="fname" href="phases/ERP-AUDIT-PHASE1-DISCOVERY.md">ERP-AUDIT-PHASE1-DISCOVERY.md</a></td><td><span class="badge b-phase">اكتشاف</span></td><td class="desc">Phase 1 — اكتشاف النظام: جرد أولي شامل (2026-11-16) كان مُدخل تدقيق القرارات وتوثيقها.</td></tr>
+    <tr data-s><td><a class="fname" href="phases/ERP-PHASE3-SPECS.md">ERP-PHASE3-SPECS.md</a></td><td><span class="badge b-spec">مواصفات</span></td><td class="desc">مواصفات البوابات E1–E6: الأولويات، ترتيب التنفيذ (E1→E6→E2→E5→E3→E4)، والجداول المطلوبة لكل بوابة.</td></tr>
+    <tr data-s><td><a class="fname" href="phases/ERP-FULL-MONTH-AUDIT-REPORT.md">ERP-FULL-MONTH-AUDIT-REPORT.md</a></td><td><span class="badge b-phase">تدقيق/محاكاة</span></td><td class="desc">محاكاة شهر محاسبي كامل (~45 قيدًا): 4 عيوب حقيقية اكتُشفت وأُصلحت (منها أثر تحويل المخزن 42,000 EGP) — الحكم: PASS تقني.</td></tr>
+    <tr data-s><td><a class="fname" href="phases/ERP-PHASE4-SIMULATION-REPORT.md">ERP-PHASE4-SIMULATION-REPORT.md</a></td><td><span class="badge b-phase">محاكاة</span></td><td class="desc">محاكاة الشهر الثاني (23 عملية مترابطة): تطابق كل المؤشرات حتى القرش + اكتشاف وإصلاح P4-1 (تاريخ القيود = تاريخ المستند).</td></tr>
+  </table>
+</section>
+
+<!-- ═══════════════ 4) تحليلات الفجوات ═══════════════ -->
+<section id="gap" data-section>
+  <h2>4) تحليلات الفجوات — <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">docs/gap/</span> <span class="scount">6</span></h2>
+  <p class="sdesc">مقارنات تفصيلية بين دليل/شاشات البرنامج المرجعي وما بُني في WaselERP — مصدر معظم بنود الخطة.</p>
+  <table>
+    <tr><th>الملف</th><th>النوع</th><th>شخص بأيه</th></tr>
+    <tr data-s><td><a class="fname" href="gap/EZEES-BACKUP-ANALYSIS.md">EZEES-BACKUP-ANALYSIS.md</a></td><td><span class="badge b-gap">تحليل بيانات</span></td><td class="desc">تحليل نسخة Ezees Manager الاحتياطية للترحيل: codebook + خطة التحقق — المرجع خلف <code>tools/migrate-ezees/</code>.</td></tr>
+    <tr data-s><td><a class="fname" href="gap/GAP-POS-CASHIER.md">GAP-POS-CASHIER.md</a></td><td><span class="badge b-gap">تحليل فجوات</span></td><td class="desc">فجوات شاشة الكاشير ونقطة البيع (POS) مقابل الدليل — مرتبطة بخطة العمل بندًا بندًا.</td></tr>
+    <tr data-s><td><a class="fname" href="gap/GAP-POS-SCREENSHOT.md">GAP-POS-SCREENSHOT.md</a></td><td><span class="badge b-gap">تحليل فجوات</span></td><td class="desc">جرد شاشة الكاشير من لقطة الشاشة: دليل ↔ نظامنا — مقارنة بصرية للأزرار والحقول.</td></tr>
+    <tr data-s><td><a class="fname" href="gap/GAP-SETTINGS.md">GAP-SETTINGS.md</a></td><td><span class="badge b-gap">تحليل فجوات</span></td><td class="desc">فجوات «إعدادات البرنامج» (settings.txt) مقابل نظامنا — أساس تبويبات الإعدادات.</td></tr>
+    <tr data-s><td><a class="fname" href="gap/GAP-SETTINGS-ADVANCED.md">GAP-SETTINGS-ADVANCED.md</a></td><td><span class="badge b-gap">تحليل فجوات</span></td><td class="desc">فجوات الإعدادات المتقدمة: الطباعة / نقطة البيع / السيرفر / الاتصال / HR.</td></tr>
+    <tr data-s><td><a class="fname" href="gap/GAP-SETTINGS-EZEES.md">GAP-SETTINGS-EZEES.md</a></td><td><span class="badge b-gap">تحليل فجوات</span></td><td class="desc">تبويب إعدادات Ezees (الإدارة) مقابل WaselERP — مرجع مفاتيح <code>print-context</code> وتذكرة المطبخ وحد الائتمان الاستباقي.</td></tr>
+  </table>
+</section>
+
+<!-- ═══════════════ 5) دليل Ezees المرجعي ═══════════════ -->
+<section id="guide" data-section>
+  <h2>5) دليل Ezees المرجعي — <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">docs/ezees-guide/</span> <span class="scount">65</span></h2>
+  <p class="sdesc">الدليل الأصلي للبرنامج المرجعي (مصدر التحليل): كل موضوع بزوجي <b>HTML</b> (منسّق — يفتح في المتصفح مباشرة) و<b>TXT</b> (نص مستخرج) + <a class="fname" href="ezees-guide/_digest.md">_digest.md</a> (فهرس الموضوعات مع محتويات كل واحد).</p>
+  <div class="ggrid">
+<a class='gcard' data-s href='ezees-guide/ai-approvals.html'><span class='gs'>ai-approvals</span><span class='gt'>موافقة صاحب الشركة على مسودات المساعد</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-bot-followup.html'><span class='gs'>ai-bot-followup</span><span class='gt'>متابعة العملاء في بوت واتساب: المندوب ووعود السداد والنواقص</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-bot-reorder-quotes.html'><span class='gs'>ai-bot-reorder-quotes</span><span class='gt'>تذكير إعادة الطلب وعروض الأسعار من واتساب</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-budget.html'><span class='gs'>ai-budget</span><span class='gt'>الموازنة التقديرية ومقارنتها بالفعلي</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-customer-bot.html'><span class='gs'>ai-customer-bot</span><span class='gt'>بوت خدمة العملاء على واتساب</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-customer-notifications.html'><span class='gs'>ai-customer-notifications</span><span class='gt'>إشعارات العملاء التلقائية وتتبع الطلب على واتساب</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-customer-signup.html'><span class='gs'>ai-customer-signup</span><span class='gt'>تسجيل العملاء برابط وQR</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-mobile-stocktake.html'><span class='gs'>ai-mobile-stocktake</span><span class='gt'>جرد المخزن من الموبايل</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-monthly-report.html'><span class='gs'>ai-monthly-report</span><span class='gt'>التقرير الشهري لصاحب الشركة</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-privacy.html'><span class='gs'>ai-privacy</span><span class='gt'>إخفاء أسماء العملاء عن الذكاء الاصطناعي</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-undo.html'><span class='gs'>ai-undo</span><span class='gt'>التراجع عما حفظه المساعد الذكي</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-whatsapp-campaigns.html'><span class='gs'>ai-whatsapp-campaigns</span><span class='gt'>حملات واتساب لشرائح العملاء</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-whatsapp-orders.html'><span class='gs'>ai-whatsapp-orders</span><span class='gt'>الأسعار والطلب بالمحادثة على واتساب</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ai-whatsapp-posting.html'><span class='gs'>ai-whatsapp-posting</span><span class='gt'>ترحيل المستندات من واتساب لصاحب الشركة</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/barcode-import.html'><span class='gs'>barcode-import</span><span class='gt'>طباعة الباركود والجرد واستيراد Excel</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/car-service.html'><span class='gs'>car-service</span><span class='gt'>مراكز خدمة وصيانة السيارات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/chart-of-accounts.html'><span class='gs'>chart-of-accounts</span><span class='gt'>شرح شجرة الحسابات والقوائم المالية</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/checks.html'><span class='gs'>checks</span><span class='gt'>تحصيل الشيكات الواردة والصادرة</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/common-dialogs.html'><span class='gs'>common-dialogs</span><span class='gt'>النوافذ المشتركة: الطباعة والتصدير والبحث واختيار الأصناف والحسابات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/contractors.html'><span class='gs'>contractors</span><span class='gt'>نظام المقاولات: المشاريع والعقود والمستخلصات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/cost-centers.html'><span class='gs'>cost-centers</span><span class='gt'>شرح مراكز التكلفة وربطها بالحسابات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/crm.html'><span class='gs'>crm</span><span class='gt'>إدارة علاقات العملاء CRM: العملاء المستهدفون والتذاكر والزيارات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/currencies.html'><span class='gs'>currencies</span><span class='gt'>إدارة العملات وأسعار الصرف</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/custom-reports.html'><span class='gs'>custom-reports</span><span class='gt'>التقارير المخصصة: بناء تقارير مالية بالمعادلات والقيم والحسابات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/customers.html'><span class='gs'>customers</span><span class='gt'>إدارة العملاء ومجموعاتهم وتصنيفاتهم</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/ecommerce.html'><span class='gs'>ecommerce</span><span class='gt'>طلبات المتجر الإلكتروني: المتابعة والتجهيز والشحن</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/equipment-maintenance.html'><span class='gs'>equipment-maintenance</span><span class='gt'>صيانة وإدارة معدات التشغيل</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/eta-einvoice.html'><span class='gs'>eta-einvoice</span><span class='gt'>الربط مع منظومة الفاتورة والإيصال الإلكتروني – مصلحة الضرائب المصرية</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/guarantors.html'><span class='gs'>guarantors</span><span class='gt'>إدارة الضامنين لعقود التقسيط</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/hr-attendance.html'><span class='gs'>hr-attendance</span><span class='gt'>الحضور والانصراف والإجازات والوقت الإضافي</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/hr-employees.html'><span class='gs'>hr-employees</span><span class='gt'>بيانات الموظفين والإدارات والتقييمات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/hr-payroll.html'><span class='gs'>hr-payroll</span><span class='gt'>الرواتب والبدلات والسلف والمكافآت</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/installments-system.html'><span class='gs'>installments-system</span><span class='gt'>نظام التقسيط المتكامل: العقود والتحصيل والمنازعات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/installments.html'><span class='gs'>installments</span><span class='gt'>نظام التقسيط وتحصيل الأقساط</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/items.html'><span class='gs'>items</span><span class='gt'>الأصناف والفئات والوحدات والمتغيرات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/journal-entry.html'><span class='gs'>journal-entry</span><span class='gt'>شرح القيود اليومية والقيد المتكرر</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/letters-of-credit.html'><span class='gs'>letters-of-credit</span><span class='gt'>الاعتمادات المستندية: الاعتماد ومصروفاته وأصنافه</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/letters-of-guarantee.html'><span class='gs'>letters-of-guarantee</span><span class='gt'>خطابات الضمان: الإصدار والتمديد والتقليل والإنهاء</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/locations-shipping.html'><span class='gs'>locations-shipping</span><span class='gt'>الدول والمحافظات والمدن وشركات الشحن</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/maintenance-centers.html'><span class='gs'>maintenance-centers</span><span class='gt'>إدارة مراكز الصيانة: استلام الأجهزة والفحص والتسليم</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/pos-cashier.html'><span class='gs'>pos-cashier</span><span class='gt'>شرح شاشة الكاشير ونقطة البيع POS</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/pos-restaurant.html'><span class='gs'>pos-restaurant</span><span class='gt'>إدارة المطاعم: الصالات والطاولات وشاشة المطبخ</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/pos-shifts.html'><span class='gs'>pos-shifts</span><span class='gt'>الورديات وترحيل الخزينة وعملاء نقطة البيع والسائقين</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/pricing.html'><span class='gs'>pricing</span><span class='gt'>الأسعار وقوائم الأسعار وكوبونات الخصم</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/purchase-invoice.html'><span class='gs'>purchase-invoice</span><span class='gt'>شرح فاتورة الشراء وتحديث التكلفة</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/purchase-return.html'><span class='gs'>purchase-return</span><span class='gt'>شرح مرتجع المشتريات للمورد</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/real-estate.html'><span class='gs'>real-estate</span><span class='gt'>نظام الاستثمار العقاري: المشاريع والوحدات والعقود والأقساط</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/reports-accounts.html'><span class='gs'>reports-accounts</span><span class='gt'>التقارير المالية والمحاسبية: ميزان المراجعة والأرباح والميزانية</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/reports-customers.html'><span class='gs'>reports-customers</span><span class='gt'>تقارير العملاء والموردين والمندوبين</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/reports-hr.html'><span class='gs'>reports-hr</span><span class='gt'>تقارير الموارد البشرية: الحضور والإجازات والرواتب</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/reports-items.html'><span class='gs'>reports-items</span><span class='gt'>تقارير الأصناف والمبيعات والمشتريات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/reports-stores.html'><span class='gs'>reports-stores</span><span class='gt'>تقارير المخازن والفواتير ونقاط البيع</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/sales-invoice.html'><span class='gs'>sales-invoice</span><span class='gt'>شرح فاتورة البيع خطوة بخطوة</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/sales-order.html'><span class='gs'>sales-order</span><span class='gt'>شرح أمر البيع وعرض السعر</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/sales-reps.html'><span class='gs'>sales-reps</span><span class='gt'>المندوبين والمشرفين وعمولات البيع</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/sales-return.html'><span class='gs'>sales-return</span><span class='gt'>شرح مرتجع المبيعات (إشعار دائن)</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/settings-advanced.html'><span class='gs'>settings-advanced</span><span class='gt'>إعدادات الطباعة ونقاط البيع والسيرفر والاتصال</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/settings.html'><span class='gs'>settings</span><span class='gt'>إعدادات البرنامج: شرح كل تبويبات شاشة الإعدادات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/stock-count.html'><span class='gs'>stock-count</span><span class='gt'>الجرد وسند تسوية الجرد</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/stores.html'><span class='gs'>stores</span><span class='gt'>المخازن وأذون المخازن والتحويل بين المخازن</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/suppliers.html'><span class='gs'>suppliers</span><span class='gt'>إدارة الموردين ومجموعاتهم وتصنيفاتهم</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/system-tools.html'><span class='gs'>system-tools</span><span class='gt'>أدوات النظام: النسخ الاحتياطي والمرفقات والخرائط والمفكرة</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/users-permissions.html'><span class='gs'>users-permissions</span><span class='gt'>المستخدمون والصلاحيات</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/vouchers.html'><span class='gs'>vouchers</span><span class='gt'>شرح سند القبض وسند الصرف</span><span class='gx'>HTML + TXT</span></a>
+<a class='gcard' data-s href='ezees-guide/zatca-einvoice.html'><span class='gs'>zatca-einvoice</span><span class='gt'>الربط مع هيئة الزكاة والضريبة والجمارك – الفاتورة الإلكترونية المرحلة الثانية</span><span class='gx'>HTML + TXT</span></a>
+  </div>
+</section>
+
+<!-- ═══════════════ ملاحظات ═══════════════ -->
+<section>
+  <div class="notes">
+    <b>ملاحظات:</b>
+    <ul>
+      <li>ملفات <code>.md</code>: على GitHub تُعرض منسّقة عند الضغط عليها؛ محليًا تُفتح نصًا خامًا.</li>
+      <li>ملفات الدليل <code>.html</code> تُفتح منسّقة في المتصفح مباشرة (انقر أي بطاقة أعلاه).</li>
+      <li>التقارير التاريخية <b>لا تُعدَّل</b> — إن أردت توثيق أمر جديد أنشئ ملفًا جديدًا في المجلد المناسب.</li>
+      <li>تقارير حملة الاختبار (ديسمبر 2026) موجودة في <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">reports/campaign-2026-12/</span> — راجع <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">reports/README.md</span>.</li>
+      <li>سجل الفجوات والمهل الحيّ في <span style="font-family:Consolas,monospace;direction:ltr;display:inline-block">ERP-GAP-REGISTER.md</span> بجذر المشروع.</li>
+    </ul>
+  </div>
+</section>
+
+<footer>أُنشئ هذا الفهرس كجزء من إعادة تنظيم docs/ — ديسمبر 2026 · WaselERP</footer>
+</div>
+
+<script>
+const q=document.getElementById('q');
+q.addEventListener('input',()=>{
+  const v=q.value.trim().toLowerCase();let n=0;
+  document.querySelectorAll('[data-s]').forEach(el=>{
+    const hit=!v||el.textContent.toLowerCase().includes(v);
+    el.style.display=hit?'':'none';if(hit)n++;
+  });
+  document.getElementById('cnt').textContent=n;
+  document.querySelectorAll('section[data-section]').forEach(s=>{
+    const vis=[...s.querySelectorAll('[data-s]')].filter(e=>e.style.display!=='none').length;
+    const c=s.querySelector('.scount');if(c)c.textContent=vis;
+  });
+});
+</script>
+</body>
+</html>

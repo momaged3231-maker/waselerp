@@ -56,8 +56,8 @@ tables + views (public) = 138  →  135 جدولًا + 3 عروض (information_s
 | B5.4 إشعار دائن | `npm run test:sales-credit-note` | **24/24** | سطر 30 |
 | Integration (Paid→CN) | `npm run test:sales-integration` | **6/6** | سطر 52 |
 | طباعة ESC/POS | `npm run test:print` | **exit=0** · 4 تأكيدات `true` | `TIME-ROLLOUT-REPORT.md §12` |
-| تزامن E6 (PG حقيقي) | `tools/realtest/e6-concurrency.js` | **11/11** | `docs/E6-FINAL-SIGNOFF-CHECK.md` |
-| تزامن E2 (PG حقيقي) | `tools/realtest/e2-concurrency.js` | **24/24** | `docs/E2-COST-FIX-VERIFICATION.md` |
+| تزامن E6 (PG حقيقي) | `tools/realtest/e6-concurrency.js` | **11/11** | `docs/gates/E6-FINAL-SIGNOFF-CHECK.md` |
+| تزامن E2 (PG حقيقي) | `tools/realtest/e2-concurrency.js` | **24/24** | `docs/gates/E2-COST-FIX-VERIFICATION.md` |
 
 ### 2.4 سلامة دفتر الأستاذ (القاعدة المعزولة)
 
