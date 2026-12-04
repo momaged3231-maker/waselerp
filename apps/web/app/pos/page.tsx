@@ -465,7 +465,9 @@ export default function PosPage() {
         setDiscountPct(Number(saved.discountPct ?? 0));
         setMessage('تم استعادة الفاتورة غير المحفوظة');
       }
-    } catch { /* ignore corrupt draft */ }
+    } catch {
+      setMessage('تعذّرت قراءة الفاتورة غير المحفوظة — تم تجاهلها');
+    }
     window.localStorage.removeItem('wasel.pos.draft');
     setDraftAvailable(false);
   }
@@ -505,7 +507,9 @@ export default function PosPage() {
         const saved = JSON.parse(raw);
         if (saved?.cart?.length) setDraftAvailable(true);
       }
-    } catch { /* ignore */ }
+    } catch {
+      setMessage('تعذّر فحص المسودة المحفوظة على الجهاز');
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -520,7 +524,9 @@ export default function PosPage() {
         window.localStorage.setItem('wasel.pos.draft', JSON.stringify({
           cart, partyId, warehouseId, orderType, discountPct, at: Date.now(),
         }));
-      } catch { /* ignore quota */ }
+      } catch {
+        setMessage('تعذّر حفظ المسودة — مساحة التخزين ممتلئة');
+      }
     }, 400);
     return () => clearTimeout(timer);
   }, [cart, partyId, warehouseId, orderType, discountPct]);

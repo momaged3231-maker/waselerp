@@ -157,7 +157,7 @@ export default function AppShell({ children, title }: { children: React.ReactNod
       try {
         window.localStorage.setItem('wasel-sidebar-collapsed', next ? '1' : '0');
       } catch {
-        /* storage unavailable */
+        return next; // التفضيل لا يُحفظ على هذا الجهاز — التغيير يبقى في الذاكرة
       }
       return next;
     });

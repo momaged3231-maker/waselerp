@@ -73,8 +73,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const toggle = useCallback(() => {
     setTheme((prev) => {
       const next: Theme = prev === 'dark' ? 'light' : 'dark';
-      try { localStorage.setItem(STORAGE_KEY, next); } catch { /* ignore */ }
       applyTheme(next);
+      try { localStorage.setItem(STORAGE_KEY, next); } catch { return next; }
       return next;
     });
   }, []);

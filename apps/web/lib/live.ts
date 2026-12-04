@@ -38,7 +38,7 @@ export function useLiveEvents(onEvent: (event: LiveEvent) => void) {
         try {
           handler.current(JSON.parse(message.data));
         } catch {
-          /* ignore malformed frames */
+          return; // إطار تالف — تجاهله دون إيقاف البث
         }
       };
 

@@ -85,13 +85,9 @@ export async function apiFetch<T = any>(
 
   if (!response.ok) {
     let message = `خطأ ${response.status}`;
-    try {
-      const body = await response.json();
-      message = body.message ?? message;
-      if (Array.isArray(body.message)) message = body.message.join(' • ');
-    } catch {
-      /* keep default */
-    }
+    const body = await response.json().catch(() => ({}));
+    message = body.message ?? message;
+    if (Array.isArray(body.message)) message = body.message.join(' • ');
     throw new ApiError(message, response.status);
   }
 
