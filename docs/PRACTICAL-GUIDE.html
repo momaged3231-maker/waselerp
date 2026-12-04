@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الدليل العملي التفاعلي — WaselERP</title>
+<style>
+:root{--bg:#f4f7fc;--card:#fff;--ink:#16233f;--mut:#5b6b85;--line:#e3e9f2;--navy:#10254d;--sky:#0369a1;--sky2:#0ea5e9;--chip:#eef4fb;--ok:#16a34a;--warn:#b45309}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1220;--card:#121c31;--ink:#dbe4f3;--mut:#8fa1bd;--line:#22304d;--navy:#0b1830;--sky:#38bdf8;--sky2:#7dd3fc;--chip:#18243d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Segoe UI",Tahoma,system-ui,sans-serif;line-height:1.75}
+a{color:var(--sky)}
+.layout{display:flex;min-height:100vh}
+aside{width:265px;background:var(--navy);color:#cfe0f5;padding:18px 12px;position:sticky;top:0;height:100vh;overflow-y:auto;flex-shrink:0}
+aside h1{font-size:17px;color:#fff;margin:0 8px 14px}
+aside a{display:block;color:#cfe0f5;text-decoration:none;font-size:13.5px;padding:8px 12px;border-radius:10px;margin-bottom:2px}
+aside a:hover,aside a.on{background:rgba(255,255,255,.12);color:#fff}
+.progressbox{background:rgba(255,255,255,.1);border-radius:12px;padding:10px 12px;margin:12px 8px;font-size:12.5px}
+.progress{height:9px;background:rgba(255,255,255,.2);border-radius:99px;overflow:hidden;margin-top:6px}
+.progress i{display:block;height:100%;background:#4ade80;width:0%}
+main{flex:1;padding:26px 30px 90px;max-width:1050px}
+@media(max-width:900px){aside{display:none}main{padding:16px}}
+h2{font-size:22px;margin:0 0 6px;border-inline-start:5px solid var(--sky2);padding-inline-start:12px}
+h3{font-size:17px;margin:22px 0 8px;color:var(--sky)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin:12px 0}
+.step{border:1px solid var(--line);border-radius:14px;background:var(--card);margin:14px 0;overflow:hidden}
+.step>summary{cursor:pointer;padding:13px 18px;font-weight:700;font-size:15px;display:flex;align-items:center;gap:10px;list-style:none}
+.step>summary::-webkit-details-marker{display:none}
+.step[open]>summary{border-bottom:1px solid var(--line);background:var(--chip)}
+.step .body{padding:14px 20px 18px}
+.num{background:var(--sky2);color:#04283f;min-width:30px;height:30px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:10px 0;font-size:13.5px}
+th{background:var(--chip);text-align:right;padding:8px 12px;border-bottom:1px solid var(--line);color:var(--mut);font-size:12.5px}
+td{padding:8px 12px;border-bottom:1px solid var(--line)}
+tr:last-child td{border-bottom:none}
+code,.mono{font-family:Consolas,Menlo,monospace;font-size:12.5px;background:var(--chip);padding:1px 7px;border-radius:7px;direction:ltr;display:inline-block}
+pre{background:var(--navy);color:#dbeafe;border-radius:12px;padding:14px 16px;overflow-x:auto;font-size:12.5px;direction:ltr;text-align:left;margin:10px 0}
+.je{width:100%;font-size:13.5px}
+.je td:first-child{width:52px;font-weight:800}
+.dr{color:#b91c1c;font-weight:800}.cr{color:#15803d;font-weight:800}
+@media (prefers-color-scheme:dark){.dr{color:#f87171}.cr{color:#4ade80}}
+.tag{display:inline-block;font-size:11.5px;border-radius:999px;padding:2px 10px;font-weight:700;margin-inline-start:6px}
+.t-a{background:#dbeafe;color:#1e40af}.t-b{background:#dcf5e5;color:#166534}.t-c{background:#ffedd5;color:#9a3412}
+.t-d{background:#f3e8ff;color:#6b21a8}.t-e{background:#ccfbf1;color:#115e59}.t-f{background:#e2e8f0;color:#334155}
+label.chk{display:flex;gap:10px;align-items:flex-start;background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:6px 0;cursor:pointer;font-size:13.5px}
+label.chk input{margin-top:4px;accent-color:var(--ok);width:16px;height:16px}
+label.chk.done{border-color:var(--ok);background:color-mix(in srgb,var(--ok) 8%,var(--chip))}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:800px){.grid2{grid-template-columns:1fr}}
+.kv{background:var(--chip);border-radius:10px;padding:10px 14px;margin:6px 0;font-size:13.5px}
+.kv b{color:var(--sky)}
+.note{border-inline-start:4px solid var(--warn);background:color-mix(in srgb,var(--warn) 7%,var(--card));border-radius:0 12px 12px 0;padding:10px 14px;font-size:13.5px;margin:10px 0}
+.oknote{border-inline-start:4px solid var(--ok);background:color-mix(in srgb,var(--ok) 7%,var(--card));border-radius:0 12px 12px 0;padding:10px 14px;font-size:13.5px;margin:10px 0}
+input[type=search]{width:100%;padding:11px 16px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);font-size:15px;margin:8px 0 14px}
+.screenrow{border-bottom:1px solid var(--line);padding:9px 4px}
+.screenrow:last-child{border-bottom:none}
+.screenrow b{color:var(--sky)}
+.screenrow .r{font-family:Consolas,monospace;font-size:11.5px;direction:ltr;display:inline-block;color:var(--mut)}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside>
+  <h1>📘 الدليل العملي<br>WaselERP</h1>
+  <div class="progressbox">تقدّمك في الاختبار العملي<b id="pct" style="float:left">0%</b><div class="progress"><i id="bar"></i></div><span id="pcount" style="color:#9fb4d4"></span></div>
+  <a href="#s0">🚀 تشغيل النظام والدخول</a>
+  <a href="#s1">🗺️ خريطة الشاشات الكاملة</a>
+  <a href="#s2">🏛️ شجرة الحسابات (المرجع)</a>
+  <a href="#j0">🧪 الرحلة العملية (اختبر بنفسك)</a>
+  <a href="#jA" style="padding-inline-start:26px">أ. بيانات الشركة والتأسيس</a>
+  <a href="#jB" style="padding-inline-start:26px">ب. رأس المال (سند القبض)</a>
+  <a href="#jC" style="padding-inline-start:26px">ج. الأصول الثابتة والإهلاك</a>
+  <a href="#jD" style="padding-inline-start:26px">د. أرصدة أول المدة + بضاعة أول المدة</a>
+  <a href="#jE" style="padding-inline-start:26px">هـ. تكويد الأصناف</a>
+  <a href="#jF" style="padding-inline-start:26px">و. المشتريات + تقاريرها + أرباحها</a>
+  <a href="#jG" style="padding-inline-start:26px">ز. بيع POS + مراجعة القيد والفاتورة</a>
+  <a href="#jH" style="padding-inline-start:26px">ح. المرتجعات (منتج / فاتورة)</a>
+  <a href="#jI" style="padding-inline-start:26px">ط. متابعة العملاء والموردين</a>
+  <a href="#jJ" style="padding-inline-start:26px">ي. التحقق النهائي (الميزان)</a>
+  <a href="#s3">⚖️ مرجع القيود الجاهزة</a>
+  <a href="#s4">🖥️ فحص UI لكل شاشة</a>
+  <a href="#s5">🛠️ رسائل الأخطاء ومعناها</a>
+</aside>
+<main>
+<h2>الدليل العملي التفاعلي — اختبر WaselERP بنفسك خطوة بخطوة</h2>
+<p style="color:var(--mut)">كل خطوة هنا مأخوذة من الكود الفعلي: الشاشات الحقيقية، أرقام الحسابات الحقيقية من <code>seed.ts</code>، والقيود كما يكتبها <code>posting.ts</code>. أخط أي خانة تتأكد منها وسيُحفظ تقدّمك تلقائيًا في متصفحك.</p>
+<input type="search" id="q" placeholder="🔍 بحث في الدليل… (مثال: GRNI، رأس المال، مرتجع، ميزان)">
+
+<!-- ═══════════ 0) التشغيل ═══════════ -->
+<h3 id="s0">🚀 أولًا: تشغيل النظام والدخول</h3>
+<div class="card">
+<p>من جذر المشروع (PowerShell):</p>
+<pre>node tools/pg/start.js          # PostgreSQL محلي (أو: node tools/pg/pglite/server.js)
+npm run db:migrate              # المخطط + كل الترحيلات
+npm run db:seed                 # شجرة الحسابات + المدير + الفرع + الخزينة
+npm run api:build && npm run api:start    # API على http://localhost:4000/api
+npm run web:build && npm run web:start    # الواجهة على http://localhost:3000</pre>
+<div class="kv">🔑 <b>الدخول:</b> <code>admin</code> / <code>admin123</code> — الفرع: <b>الفرع الرئيسي</b> (يُنشأ بالـseed مع خزينة نقدية مربوطة بالحساب 1101).</div>
+<div class="oknote">✅ <b>دليل صحة الجاهزية:</b> عند الدخول يجب أن ترى لوحة المؤشرات (الرئيسية) بدون أخطاء، والقائمة الجانبية 7 مجموعات. أي شاشة تفتح فارغة = افتح Console المتصفح (F12) وشوف الطلب الفاشل.</div>
+</div>
+
+<!-- ═══════════ 1) خريطة الشاشات ═══════════ -->
+<h3 id="s1">🗺️ ثانيًا: خريطة الشاشات الكاملة (33 شاشة — 7 مجموعات)</h3>
+<p style="color:var(--mut)">هذه هي القائمة الجانبية الفعلية من <code>AppShell.tsx</code>. اكتب في البحث أعلاه لفلترة أي شاشة.</p>
+<div class="card" id="screens"></div>
+
+<!-- ═══════════ 2) شجرة الحسابات ═══════════ -->
+<h3 id="s2">🏛️ ثالثًا: شجرة الحسابات — المرجع السريع</h3>
+<p style="color:var(--mut)">هذه الأرقام هي التي ستظهر في كل قيد. الحسابات المعلَّمة «تحكّمي» لا تقبل قيدًا يدويًا (الحماية B2 في closebench).</p>
+<div class="card"><table id="coa"><tr><th>الكود</th><th>الحساب</th><th>النوع</th><th>ملاحظة</th></tr></table></div>
+
+<!-- ═══════════ الرحلة ═══════════ -->
+<h3 id="j0">🧪 الرحلة العملية — من صفر إلى ميزان متوازن</h3>
+<p style="color:var(--mut)">سيناريو رقمي واحد متصل عبر كل المراحل. افتح كل مرحلة ونفّذ خطواتها، وأخط كل فحص بعد التأكد منه.</p>
+<div class="kv">🎬 <b>السيناريو:</b> تأسيس شركة تجارة — رأس مال <b>200,000</b> جنيه (100,000 نقدًا بالصندوق + 100,000 بالبنك) · أثاث وتجهيزات <b>30,000</b> · بضاعة أول المدة <b>100 قطعة × 100 = 10,000</b> · ثم شراء وبيع ومرتجعات — ونراقب الميزان في كل خطوة.</div>
+
+<!-- المرحلة أ -->
+<details class="step" id="jA" open><summary><span class="num">أ</span> بيانات الشركة والتأسيس <span class="tag t-b">الشاشة: /definitions</span></summary><div class="body">
+<p><b>أين:</b> القائمة ← «نظرة عامة» ← <b>البيانات الأساسية</b> — شاشة واحدة بتبويبات تضم كل التعريفات.</p>
+<table>
+<tr><th>التبويب</th><th>ماذا تدخل</th></tr>
+<tr><td><b>بيانات الشركة</b></td><td>الاسم، العنوان، الهاتف، <b>الرقم الضريبي</b>، تذييل الإيصال — تظهر على كل فاتورة مطبوعة (عبر <code>GET /sales/print-context</code>).</td></tr>
+<tr><td><b>الفروع</b></td><td>الفرع الرئيسي موجود بالـseed. أضف فروعًا جديدة عند التوسع (لكل فرع: مخازن وخزائن وقوائم أسعار).</td></tr>
+<tr><td><b>المخازن</b></td><td>مخزن واحد على الأقل للفرع (موجود بالـseed). التبويب الكامل في «المخازن» ← <code>/warehouses</code>.</td></tr>
+<tr><td><b>الخزائن والبنوك</b></td><td>خزينة نقدية (1101) + حساب بنك (1102) — موجودان بالـseed؛ عدّل الأسماء أو أضف بنكًا.</td></tr>
+<tr><td><b>العملات</b></td><td>EGP أساسية + USD/EUR/SAR/AED بأسعار صرف قابلة للتعديل.</td></tr>
+</table>
+<label class="chk" data-id="a1">فتحت /definitions ووجدت كل التبويبات (شركة، فروع، مخازن، خزائن، عملات) وعبّأت بيانات الشركة والرقم الضريبي.</label>
+</div></details>
+
+<!-- المرحلة ب -->
+<details class="step" id="jB"><summary><span class="num">ب</span> رأس المال — إدخال 200,000 <span class="tag t-b">الشاشة: /accounting ← سندات القبض</span></summary><div class="body">
+<p><b>الطريقة العملية:</b> سند قبض «من المالك» على حساب <b>رأس المال 3101</b> — مرتين (صندوق + بنك)، أو قيد يومية يدوي واحد.</p>
+<table class="je"><tr><th></th><th>الحساب</th><th>مدين</th><th>دائن</th></tr>
+<tr><td class="dr">مدين</td><td>1101 النقدية بالصندوق</td><td>100,000</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>3101 رأس المال</td><td></td><td>100,000</td></tr>
+<tr><td class="dr">مدين</td><td>1102 النقدية بالبنك</td><td>100,000</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>3101 رأس المال</td><td></td><td>100,000</td></tr></table>
+<p><b>الخطوات:</b> /accounting ← تبويب «سندات القبض» ← سند جديد ← الحساب: <b>3101 رأس المال</b> ← الخزينة: النقدية ← المبلغ 100,000 ← حفظ. كررها بالبنك. (أو: تبويب «قيود اليومية» ← قيد يدوي بنفس السطور — لاحظ: الحسابات التحكمية 1103/1104/1105/2101/2102/2107 ممنوعة يدويًا).</p>
+<p><b>كيف تتأكد:</b> /accounting ← «الأستاذ العام» ← اختر 3101 → سترى دائن 200,000. واختر 1101/1102 → مدين 100,000 لكل منهما. وميزان المراجعة يظل <b>صفر فرق</b>.</p>
+<label class="chk" data-id="b1">سندا القبض اتحفظوا بدون خطأ (200/200).</label>
+<label class="chk" data-id="b2">الأستاذ على 3101 يعرض دائن 200,000، وميزان المراجعة متوازن (فرق 0).</label>
+</div></details>
+
+<!-- المرحلة ج -->
+<details class="step" id="jC"><summary><span class="num">ج</span> الأصول الثابتة — أثاث 30,000 + إهلاك <span class="tag t-c">الشاشة: /accounting/assets</span></summary><div class="body">
+<p><b>الخطوات:</b> «المالية والمحاسبة» ← <b>الأصول الثابتة</b> ← تسجيل أصل: الاسم «أثاث مكتب»، التكلفة <b>30,000</b>، العمر <b>10 سنوات</b>، التخريدية 0، الدفع <b>نقدًا</b> ← حفظ. النظام يسجل فورًا:</p>
+<table class="je"><tr><th></th><th>الحساب</th><th>مدين</th><th>دائن</th></tr>
+<tr><td class="dr">مدين</td><td>1201 أثاث وتجهيزات (الأصول الثابتة)</td><td>30,000</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>1101 النقدية (خزينة الفرع)</td><td></td><td>30,000</td></tr></table>
+<p><b>الإهلاك الشهري</b> (خط مستقيم): 30,000 ÷ 120 = <b>250/شهر</b> ← زر «تشغيل إهلاك» في نفس الشاشة ← قيد: مدين <b>5108 إهلاكات</b> / دائن <b>1202 مجمع الإهلاك</b>. لا يتكرر لنفس الشهر (UNIQUE) ويرفض فترة مقفولة.</p>
+<div class="oknote">✅ <b>تسوية آلية مضمونة:</b> مجموع القيمة الدفترية للأصول في الشاشة = رصيد 1201 − 1202 في دفتر الأستاذ تمامًا (خاصية <code>registerMatchesGl</code>).</div>
+<label class="chk" data-id="c1">الأصل اتسجل وقيد التسجيل ظهر في دفتر اليومية (Dr 1201 / Cr 1101).</label>
+<label class="chk" data-id="c2">شغلت إهلاك شهر واحد → Dr 5108 / Cr 1202 بمبلغ 250، وإعادة الضغط = صفر ترحيل جديد.</label>
+</div></details>
+
+<!-- المرحلة د -->
+<details class="step" id="jD"><summary><span class="num">د</span> أرصدة أول المدة + بضاعة أول المدة <span class="tag t-d">الشاشة: /tools + /warehouses</span></summary><div class="body">
+<h3>د-1) أرصدة العملاء والموردين القديمة</h3>
+<p><b>أين:</b> «النظام والإدارة» ← <b>الأدوات</b> ← <b>تعيين أرصدة البداية</b>. أدخل: عميل قديم عليه 5,000 (مدين لك) ومورد لك 3,000 (دائن عليك). الشاشة تبني <b>قيدًا واحدًا متوازنًا</b> (مصدر <code>opening_balance</code>): مدين = مجموع أرصدة العملاء (1103)، دائن = مجموع أرصدة الموردين (2101)، والفرق يُقفل على حساب تختاره (غالبًا 3103).</p>
+<table class="je"><tr><th></th><th>الحساب</th><th>مدين</th><th>دائن</th></tr>
+<tr><td class="dr">مدين</td><td>1103 ذمم العملاء</td><td>5,000</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>2101 ذمم الموردين</td><td></td><td>3,000</td></tr>
+<tr><td class="cr">دائن</td><td>3103 (الفرق — حسب اختيارك)</td><td></td><td>2,000</td></tr></table>
+<h3>د-2) بضاعة أول المدة (رصيد افتتاحي بالمخزن)</h3>
+<p><b>أين:</b> «المخازن» ← <b>/warehouses</b> ← تبويب <b>أذون المخازن</b> ← إذن جديد ← النوع: <b>افتتاحي</b> ← أضف صنفًا (لو لسه معملتش التكويد اعمل المرحلة هـ الأول): 100 قطعة × تكلفة 100 ← اعتماد ← تطبيق على المخزون.</p>
+<table class="je"><tr><th></th><th>الحساب</th><th>مدين</th><th>دائن</th></tr>
+<tr><td class="dr">مدين</td><td>1104 المخزون</td><td>10,000</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>3103 الأرباح المحتجزة (حقوق الملكية)</td><td></td><td>10,000</td></tr></table>
+<p><b>كيف تتأكد:</b> /warehouses ← الأرصدة → الصنف = 100 قطعة بمتوسط تكلفة 100. والأستاذ على 1104 = مدين 10,000.</p>
+<label class="chk" data-id="d1">قيد أرصدة البداية اتحفظ متوازنًا وكشف العميل/المورد يعرض الرصيد القديم.</label>
+<label class="chk" data-id="d2">إذن الافتتاحي اتطبق: رصيد الصنف 100 قطعة ومتوسط التكلفة 100، وقيد Dr 1104 ظهر في اليومية.</label>
+</div></details>
+
+<!-- المرحلة هـ -->
+<details class="step" id="jE"><summary><span class="num">هـ</span> تكويد الأصناف <span class="tag t-b">الشاشة: /definitions ← الأصناف</span></summary><div class="body">
+<p><b>الترتيب الصحيح:</b> الفئات ← الوحدات ← الأصناف.</p>
+<table>
+<tr><th>الخطوة</th><th>التفاصيل</th></tr>
+<tr><td><b>1. الفئات</b></td><td>مثال: «شاشات» · «لابتوبات» — الفئة تتحكم في رسوم المطبخ (مطاعم) والتقارير.</td></tr>
+<tr><td><b>2. الوحدات</b></td><td>قطعة (أساسية) + وحدات بيع بمعامل تحويل: كرتونة = 12 قطعة، النصف = 0.5 — البيع بأي وحدة يخصم المخزون بالأساسية تلقائيًا.</td></tr>
+<tr><td><b>3. الصنف</b></td><td>الكود: تلقائي <code>ITM-…</code> من مفاتيح الترقيم (مفتاح <code>ItemCodeAuto</code>) أو يدوي — الاسم، الفئة، <b>سعر التكلفة</b> (متوسط التكلفة الافتتاحي)، <b>سعر البيع</b>، الحد الأدنى/الأعلى للضريبة عبر فئة الضريبة (قياسية 14% / صفرية / معفى)، باركود، وحدة أساسية.</td></tr>
+</table>
+<div class="note">💡 <b>متوسط التكلفة</b> يتحدث تلقائيًا مع كل شراء: (الرصيد القديم × متوسطه + الكمية الجديدة × سعرها) ÷ الإجمالي — بيع 10×100 ثم 10×300 يجعل المتوسط 200 (أثبتته closebench A3).</div>
+<label class="chk" data-id="e1">أنشأت فئة + وحدات (قطعة/كرتونة بمعامل 12) + صنف بكود تلقائي ITM-… وبضاعة أول المدة عليه.</label>
+</div></details>
+
+<!-- المرحلة و -->
+<details class="step" id="jF"><summary><span class="num">و</span> المشتريات + تقاريرها + أرباح المشتريات <span class="tag t-e">الشاشات: /purchases/purchase-orders + /warehouses + /purchases</span></summary><div class="body">
+<p><b>السيناريو:</b> شراء 10 شاشات × 300 (سعر اشتروه بـ100 قبلًا → المتوسط الجديد 200).</p>
+<table>
+<tr><th>الخطوة</th><th>الشاشة</th><th>القيد المتوقع</th></tr>
+<tr><td>1) أمر شراء (اختياري)</td><td>/purchases/purchase-orders ← جديد ← مورد + سطور (صنف/كمية/سعر 300) ← اعتماد</td><td>لا قيد — الالتزام فقط</td></tr>
+<tr><td>2) استلام البضاعة (GRN)</td><td>من الأمر ← «استلام» (أو /warehouses ← أذون وارد) ← 10 × 300</td><td><span class="dr">مدين</span> 1104 المخزون 3,000 · <span class="cr">دائن</span> <b>2107 GRNI</b> 3,000 — البضاعة دخلت <b>قبل</b> الفاتورة</td></tr>
+<tr><td>3) فاتورة المشتريات</td><td>/purchases ← فاتورة شراء على الاستلام (تطابق الكميات والأسعار) ← ضريبة 14%</td><td><span class="dr">مدين</span> 2107 GRNI 3,000 + <span class="dr">مدين</span> 1105 VAT مدخلات 420 · <span class="cr">دائن</span> 2101 المورد 3,420 — <b>GRNI يرجع صفر</b></td></tr>
+<tr><td>4) سداد المورد</td><td>/accounting ← سند صرف (أو /treasury)</td><td><span class="dr">مدين</span> 2101 3,420 · <span class="cr">دائن</span> 1101/1102 3,420</td></tr>
+</table>
+<h3>مراجعة المشتريات بالتقارير</h3>
+<table>
+<tr><th>التقرير</th><th>أين</th><th>ماذا يثبت</th></tr>
+<tr><td><b>أعمار GRNI</b></td><td>/purchases ← تقارير ← GRNI aging</td><td>بضاعة مستلمة غير مفوترة معلّقة (يجب أن تصفّر بعد الفوترة) — تقرير تشغيلي (TD-88: للكشف المحاسبي استخدم ميزان المراجعة).</td></tr>
+<tr><td><b>فروقات الاستلام</b></td><td>/purchases ← تقارير ← GRN variance</td><td>فرق الكمية/السعر بين الاستلام والفاتورة (استثناءات المطابقة).</td></tr>
+<tr><td><b>كشف حساب المورد</b></td><td>/purchases/supplier-statement</td><td>حركة المورد: فواتير، سدادات، إشعارات دائنة، الرصيد الحالي.</td></tr>
+<tr><td><b>أرباح المشتريات</b></td><td>/reports + /reports/builder + /accounting/reports/profit-loss</td><td>ربح الصنف = سعر البيع − متوسط التكلفة: «أعلى الأصناف» + منشئ التقارير (dataset مبيعات/مشتريات) + قائمة الدخل (المبيعات − 5101 تكلفة المبيعات).</td></tr>
+</table>
+<div class="note">💡 بعد الفوترة: افتح <b>ميزان المراجعة</b> → رصيد 2107 يجب أن يكون <b>صفرًا</b>، و1104 زاد 3,000، و1105 = 420.</div>
+<label class="chk" data-id="f1">GRN وفاتورة الشراء اتحفظوا والقيدين ظهروا في دفتر اليومية.</label>
+<label class="chk" data-id="f2">ميزان المراجعة: 2107 = 0 · 1105 = 420 · 2101 = 3,420 دائن.</label>
+<label class="chk" data-id="f3">أعمار GRNI تعرض صفرًا (كل شيء مفوتر) وكشف المورد يعرض 3,420.</label>
+</div></details>
+
+<!-- المرحلة ز -->
+<details class="step" id="jG"><summary><span class="num">ز</span> بيع من POS + مراجعة القيد + مراجعة الفاتورة برقمها <span class="tag t-a">الشاشة: /pos</span></summary><div class="body">
+<p><b>السيناريو:</b> بيع 4 شاشات × 3,500 = 14,000 + ضريبة 14% (1,960) — <b>نقدي</b> كامل. المتوسط 200 → التكلفة 800.</p>
+<h3>ز-1) البيع</h3>
+<p>/pos ← ابحث عن الصنف أو انقر بطاقته ← السلة يمين ← الكمية 4 ← <b>إتمام البيع</b> ← الدفع: <b>نقدي</b> (أو آجل/مختلط) ← حفظ ← الإيصال يطبع (المفضّلة: وكيل الطباعة أو المتصفح).</p>
+<h3>ز-2) القيد المتوقع — افحصه حرفيًا</h3>
+<p><b>أين:</b> /accounting ← «قيود اليومية» ← آخر قيد (المصدر: فاتورة بيع <code>invoice</code> برقم الفاتورة):</p>
+<table class="je"><tr><th></th><th>الحساب</th><th>مدين</th><th>دائن</th></tr>
+<tr><td class="dr">مدين</td><td>1101 النقدية (لأنه نقدي — لو آجل: 1103 ذمم العملاء)</td><td>15,960</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>4101 المبيعات</td><td></td><td>14,000</td></tr>
+<tr><td class="cr">دائن</td><td>2102 ضريبة القيمة المضافة (مخرجات)</td><td></td><td>1,960</td></tr>
+<tr><td class="dr">مدين</td><td>5101 تكلفة المبيعات (4 × 200 متوسط)</td><td>800</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>1104 المخزون</td><td></td><td>800</td></tr></table>
+<div class="oknote">✅ <b>قاعدة ذهبية:</b> كل فاتورة بيع = قيدان في سطر واحد: <b>الإيراد</b> (نقدية/ذمم × مبيعات × ضريبة) + <b>التكلفة</b> (5101 × 1104 بمتوسط التكلفة لحظة البيع). مرفوضًا لو رصيد المخزن أقل من الكمية (400 «الرصيد غير كافٍ»).</div>
+<h3>ز-3) مراجعة الفاتورة برقمها</h3>
+<p>«المبيعات» ← <b>الفواتير</b> <code>/invoices</code> ← ابحث برقم الفاتورة (مثال S-2026-000001) ← افتحها: الأسطر، الضريبة، طريقة الدفع، <b>زر إلغاء بعكس كامل</b>، المرفقات، الطباعة. ومن <code>/accounting</code> ← الأستاذ على 4101 → دائن 14,000؛ على 5101 → مدين 800.</p>
+<label class="chk" data-id="g1">البيع اتحفظ من POS والإيصال ظهر (أو اتجاهل الطباعة بأمان).</label>
+<label class="chk" data-id="g2">قيد الفاتورة في اليومية مطابق للجدول أعلاه حرفيًا (15,960 / 14,000 / 1,960 / 800).</label>
+<label class="chk" data-id="g3">فتحت الفاتورة برقمها من /invoices وراجعت الأسطر والضريبة والمدفوع.</label>
+<label class="chk" data-id="g4">رصيد الصنف نزل 4 قطع (100+10−4=106) والمخزون 1104 = 13,000−800… راجع الأستاذ.</label>
+</div></details>
+
+<!-- المرحلة ح -->
+<details class="step" id="jH"><summary><span class="num">ح</span> المرتجعات — لمنتج، ولفاتورة كاملة <span class="tag t-c">الشاشة: POS + /invoices + إشعارات دائنة</span></summary><div class="body">
+<h3>ح-1) مرتجع منتج (جزئي) — من الكاشير</h3>
+<p>من <b>POS</b> ← زر «مرتجع» (مرتجع من الكاشير — P3) ← اختر الفاتورة/الصنف ← الكمية المرتجعة (مثال: 1 شاشة × 3,500) ← حفظ:</p>
+<table class="je"><tr><th></th><th>الحساب</th><th>مدين</th><th>دائن</th></tr>
+<tr><td class="dr">مدين</td><td>4102 مردودات المبيعات</td><td>3,500</td><td></td></tr>
+<tr><td class="dr">مدين</td><td>2102 ضريبة المخرجات (عكس نصيبها)</td><td>490</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>1101 النقدية (نقدي) أو 1103 الذمم (آجل)</td><td></td><td>3,990</td></tr>
+<tr><td class="dr">مدين</td><td>1104 المخزون (بمتوسط التكلفة الحالي)</td><td>200</td><td></td></tr>
+<tr><td class="cr">دائن</td><td>5101 تكلفة المبيعات</td><td></td><td>200</td></tr></table>
+<h3>ح-2) مرتجع فاتورة كاملة — إشعار دائن</h3>
+<p>«المبيعات» ← <b>الفواتير</b> ← افتح الفاتورة ← <b>إشعار دائن / إلغاء بعكس كامل</b> (أو من تبويب إشعارات الدائنة): القيد = مرآة الفاتورة كاملة (المبيعات والضريبة والذمم/النقدية والمخزون والتكلفة) والمصدر <code>reversal</code>، ورصيد الصنف يرجع كاملًا. <b>الفاتورة الملغاة تبقى في السجل بعلم «ملغاة»</b> — لا تُحذف أبدًا.</p>
+<div class="note">💡 <b>مرتجع المشتريات</b> (بعت للمورد): «المشتريات» ← <b>إشعارات دائنة</b> — مدين 2101 المورد / دائن 5102 مردودات المشتريات + عكس VAT المدخلات، والمخزون يخصم بمتوسطه. ولو مشكلة جودة بدون مرتجع بضاعة: «مطالبات الموردين» ← قيد Dr 1112.</div>
+<label class="chk" data-id="h1">عملت مرتجع منتج من الكاشير والقيد ظهر: Dr 4102 + عكس الضريبة + رجوع المخزون.</label>
+<label class="chk" data-id="h2">عملت مرتجع/إلغاء لفاتورة كاملة — الفاتورة معلّمة ملغاة والقيود متعادلة بالمرآة.</label>
+</div></details>
+
+<!-- المرحلة ط -->
+<details class="step" id="jI"><summary><span class="num">ط</span> متابعة العملاء والموردين <span class="tag t-e">الشاشات: /invoices+party-balances+debt-aging+كشوف</span></summary><div class="body">
+<table>
+<tr><th>ماذا تتابع</th><th>أين</th><th>ماذا سترى</th></tr>
+<tr><td><b>كشف حساب عميل</b></td><td>/invoices ← عميل ← كشف (أو /reports ← أرصدة الأطراف)</td><td>رصيد افتتاحي + فواتير آجلة + مرتجعات + سندات قبض = الرصيد الحالي، وبجانب حد الائتمان.</td></tr>
+<tr><td><b>أعمار الديون</b></td><td>/reports ← تقارير ← debt-aging</td><td>ديون العملاء مقسمة شرائح (30/60/90 يوم) — أساس التحصيل.</td></tr>
+<tr><td><b>حد الائتمان</b></td><td>تعريف العميل + تجاوزات الائتمان /sales/credit-overrides</td><td>POS يعرض المديونية والمتاح قبل الحفظ، والتجاوز بصلاحية + سجل.</td></tr>
+<tr><td><b>دفعات مقدمة من العملاء</b></td><td>/sales/customer-advances</td><td>قبض دفعة: Dr خزينة / Cr 2111 + VAT عند القبض (قانون 67/2016 م22) · التطبيق على فاتورة يرحّلها.</td></tr>
+<tr><td><b>كشف مورد</b></td><td>/purchases/supplier-statement</td><td>فواتير + سدادات + إشعارات دائنة + مطالبات = الرصيد الدائن.</td></tr>
+<tr><td><b>التقسيط</b></td><td>/installments</td><td>خطة أقساط، جدول، سداد قسط بقيد، تنبيه المستحقات.</td></tr>
+</table>
+<label class="chk" data-id="i1">كشف عميل + كشف مورد يطابقان 1103 و2101 في الأستاذ (التفاصيل = الرصيد).</label>
+<label class="chk" data-id="i2">أعمار الديون تعرض بيانات وتقسيم الشرائح بشكل صحيح.</label>
+</div></details>
+
+<!-- المرحلة ي -->
+<details class="step" id="jJ"><summary><span class="num">ي</span> التحقق النهائي — هل الأرقام صحيحة فعلًا؟ <span class="tag t-f">الشاشة: /accounting ← التقارير</span></summary><div class="body">
+<p>بعد كل الخطوات السابقة، هذه هي <b>محطة الحقيقة</b>:</p>
+<table>
+<tr><th>الفحص</th><th>أين</th><th>المتوقع</th></tr>
+<tr><td><b>ميزان المراجعة</b></td><td>/accounting/reports ← trial-balance</td><td><b>مجموع مدين = دائن (فرق 0)</b> — دائمًا، مهما فعلت. أي فرق = فساد أو خطأ يدوي.</td></tr>
+<tr><td><b>المعادلة المحاسبية</b></td><td>الميزانية (balance-sheet)</td><td>الأصول = الخصوم + حقوق الملكية + (الإيراد − المصروف).</td></tr>
+<tr><td><b>دفتر الأستاذ</b></td><td>general-ledger</td><td>كل حساب: حركاته بالمرجع (رقم الفاتورة/السند) ورصيده الجاري.</td></tr>
+<tr><td><b>قائمة الدخل</b></td><td>profit-loss</td><td>مبيعات − مردودات − تكلفة = مجمل الربح − المصروفات = الصافي.</td></tr>
+<tr><td><b>الملخص الضريبي</b></td><td>tax-summary</td><td>مخرجات 2102 (بيع) مقابل مدخلات 1105 (شراء) = المستحق للهيئة.</td></tr>
+<tr><td><b>قيمة المخزون</b></td><td>/reports ← stock-value</td><td>الكميات × متوسط التكلفة = رصيد 1104 في الأستاذ (تسوية المخزون↔GL).</td></tr>
+</table>
+<div class="oknote">✅ <b>بصمة النظام الناضج:</b> جرّب تعمل أغرب حركة (مرتجع، إلغاء، جرد، تحويل) ثم افتح الميزان — يبقى <b>صفر</b>. ده اللي اختباره closebench بـ10 حالات وgl-crossval بـ10+6.</div>
+<label class="chk" data-id="y1">ميزان المراجعة: فرق = 0 بعد كل مراحل الرحلة.</label>
+<label class="chk" data-id="y2">الميزانية: الأصول = الخصوم + حقوق الملكية (تطابق حتى القرش).</label>
+<label class="chk" data-id="y3">قائمة الدخل تعرض مجمل الربح صحيحًا (البيع − التكلفة بالمتوسط).</label>
+</div></details>
+
+<!-- ═══════════ مرجع القيود ═══════════ -->
+<h3 id="s3">⚖️ مرجع القيود الجاهزة لكل عملية</h3>
+<div class="card"><table>
+<tr><th>العملية</th><th>مدين</th><th>دائن</th><th>ملاحظة</th></tr>
+<tr><td>قبض رأس المال</td><td>1101/1102</td><td>3101</td><td>سند قبض على حساب رأس المال</td></tr>
+<tr><td>شراء أصل نقدًا</td><td>1201</td><td>1101</td><td>من شاشة الأصول</td></tr>
+<tr><td>إهلاك شهري</td><td>5108</td><td>1202</td><td>لا يتكرر لنفس الشهر</td></tr>
+<tr><td>بضاعة أول المدة</td><td>1104</td><td>3103</td><td>إذن افتتاحي</td></tr>
+<tr><td>أرصدة بداية أطراف</td><td>1103</td><td>2101 + 3103</td><td>قيد واحد متوازن من /tools</td></tr>
+<tr><td>استلام شراء GRN</td><td>1104</td><td>2107</td><td>قبل الفاتورة</td></tr>
+<tr><td>فاتورة شراء</td><td>2107 + 1105</td><td>2101</td><td>GRNI يصفّر</td></tr>
+<tr><td>سداد مورد</td><td>2101</td><td>1101/1102</td><td>سند صرف</td></tr>
+<tr><td>فاتورة بيع</td><td>1101/1103 + 5101</td><td>4101 + 2102 + 1104</td><td>إيراد + تكلفة معًا</td></tr>
+<tr><td>مرتجع بيع</td><td>4102 + 2102 + 1104</td><td>1101/1103 + 5101</td><td>منتج أو إشعار دائن</td></tr>
+<tr><td>مرتجع شراء</td><td>2101</td><td>5102 + 1105 − 1104</td><td>إشعار دائن للمورد</td></tr>
+<tr><td>سند قبض من عميل</td><td>1101/1102</td><td>1103</td><td>/accounting أو /treasury</td></tr>
+<tr><td>فرق جرد (عجز/زيادة)</td><td>5111 / 1104</td><td>1104 / 5111</td><td>اعتماد سند الجرد</td></tr>
+<tr><td>تالف وهادر</td><td>5112</td><td>1104</td><td>إذن تالف</td></tr>
+<tr><td>إقفال شهر</td><td>الإيرادات / 3103</td><td>3103 / المصروفات</td><td>قيد إقفال واحد — للمدير فقط</td></tr>
+<tr><td>مطابقة بنكية (رسوم)</td><td>5107</td><td>1102</td><td>والمجهول → 2106 وسيط</td></tr>
+</table></div>
+
+<!-- ═══════════ فحص UI ═══════════ -->
+<h3 id="s4">🖥️ فحص UI سريع لكل شاشة</h3>
+<div class="card">
+<p>أدلة التحقق الآلي الموجودة فعلًا: <b>Playwright 8/8</b> (4 صفحات حرجة، مسارات سلبية أيضًا) · <b>تدقيق 380/380</b> نداء واجهة↔API (لا مسار ناقص) · جولات POS الاستجابة D17–D25 (سلة جانبية، بلا سكرول داخلي، لمس 44px، وضع داكن). للتأكد اليدوي السريع، هذا الفحص الموحد لكل شاشة:</p>
+<table>
+<tr><th>الفحص</th><th>كيف</th></tr>
+<tr><td>القائمة والتنقل</td><td>كل رابط يفتح صفحته وبدون أخطاء في Console (F12) — أي شاشة تفتح فارغة = طلب 4xx/5xx في الشبكة.</td></tr>
+<tr><td>الجداول</td><td>رؤوس أعمدة، ترقيم/فرز عند توفره، بحث داخلي، لا سكرول أفقي غير مبرر.</td></tr>
+<tr><td>النوافذ المنبثقة</td><td>الحفظ يغلق النافذة ويحدّث الجدول فورًا؛ رسالة خطأ عربية واضحة عند الفشل (400).</td></tr>
+<tr><td>الفرع والصلاحيات</td><td>مبدّل الفرع يفلتر البيانات؛ أدوار أقل (كاشير) تُخفي الشاشات الممنوعة ولا تُظهر أزرارًا ميتة.</td></tr>
+<tr><td>POS بالذات</td><td>السلة يمين، شبكة أصناف تتمدد، بطاقة الدفع بلا سكرول داخلي، شريط إنهاء ثابت على الموبايل، الوضع الداكن يقلب كل الألوان.</td></tr>
+<tr><td>الطباعة</td><td>إيصال حراري 80/58 + A4/A5 — الطباعة دائمًا فاتحة حتى لو الوضع الداكن.</td></tr>
+<tr><td>الوضع الداكن</td><td>زر الشمس/القمر في الشريط العلوي — كل الشاشات مقروءة في الوضعين.</td></tr>
+</table>
+</div>
+
+<!-- ═══════════ الأخطاء ═══════════ -->
+<h3 id="s5">🛠️ رسائل الأخطاء الشائعة ومعناها</h3>
+<div class="card"><table>
+<tr><th>الرسالة</th><th>المعنى</th></tr>
+<tr><td>«الرصيد غير كافٍ للصنف… (المتاح N)»</td><td>بيع/إخراج أكبر من رصيد المخزن — حماية مخزون سالب (AllowNegativeStock).</td></tr>
+<tr><td>«لا يمكن إنشاء قيد يدوي على حساب تحكّمي…»</td><td>حاولت قيدًا يدويًا على 1103/1104/1105/2101/2102/2107 — هذه تتحرك بالمستندات فقط.</td></tr>
+<tr><td>«الفترة المحاسبية … مقفولة ولا تقبل مستندات جديدة»</td><td>تاريخ المستند داخل فترة مقفولة/مقفولة إداريًا — عدّل التاريخ أو افتح الفترة بصلاحية.</td></tr>
+<tr><td>«يجب فتح وردية قبل تسجيل البيع»</td><td>سياسة RequireCashierShift مفعلة — افتح الفترة من /shifts أولًا.</td></tr>
+<tr><td>«تكلفة التحويل تُحسب تلقائيًا…»</td><td>محاولة إدخال تكلفة يدوية في تحويل — النظام يحسبها من متوسط المصدر.</td></tr>
+<tr><td>«عليه حركات: …»</td><td>محاولة حذف تعريف عليه مستندات — عطّله بدل الحذف.</td></tr>
+</table></div>
+
+<footer style="margin-top:34px;color:var(--mut);font-size:12.5px;text-align:center">الدليل العملي — WaselERP · مبني على الكود الفعلي (AppShell · seed.ts · posting.ts) · ديسمبر 2026</footer>
+</main>
+</div>
+<script>
+/* ── خريطة الشاشات ── */
+const SCREENS=[
+["نظرة عامة",[["/","الرئيسية","لوحة المؤشرات: مبيعات، أرصدة، تنبيهات، آخر الحركات."],["/definitions","البيانات الأساسية","كل التعريفات بتبويبات: شركة، فروع، مخازن، خزائن/بنوك، عملات، أصناف، عملاء، موردين."],["/reminders","التذكيرات","تنبيهات المستحقات والمهام والتذكيرات المبرمجة."]]],
+["التشغيل",[["/pos","نقطة البيع","شبكة أصناف + سلة يمين + دفع نقدي/آجل/مختلط + باركود + إيصال + فتح فترة."],["/shifts","فترات العمل","فتح/إغلاق فترة الفرع بالفروق، والبوابة تمنع البيع بلا فترة (سياسة)."],["/restaurant","المطاعم","طاولات، قاعات، رسوم خدمة، مطبخ — مفتاح تعطيل رئيسي RestaurantsEnabled."],["/maintenance","الصيانة","تذاكر صيانة، ضمان، مهندسين، تقارير خدمات."]]],
+["المبيعات",[["/invoices","الفواتير","كل فواتير البيع: بحث برقم، فتح، طباعة، إلغاء بعكس، إشعار دائن، مرفقات."],["/documents","العروض والأوامر","عروض أسعار + أوامر بيع + تحويل لفاتورة + حجز مخزون."],["/installments","التقسيط","خطط وأقساط وسداد وتنبيهات مستحقات."],["/sales/customer-advances","دفعات مقدمة","قبض دفعة (VAT عند القبض) وتطبيقها على فواتير."],["/sales/credit-overrides","تجاوزات الائتمان","من تجاوز حد عميل ولماذا — سجل مراجعة."]]],
+["المشتريات",[["/purchases/purchase-orders","أوامر الشراء","أوامر + اعتماد + استلام GRN + تحويل لفاتورة."],["/purchases/supplier-statement","كشف حساب مورد","حركة المورد كاملة والرصيد الدائن."],["/purchases/claims","مطالبات الموردين","مطالبات جودة/نواقص (أصل 1112) وتسويتها."],["/purchases/credit-notes","إشعارات دائنة","مرتجع شراء للمورد بعكس الضريبة والمخزون."]]],
+["المخازن",[["/warehouses","المخازن","13 تبويبًا: أذون، تحويل، جرد، أرصدة، باركود، كارت صنف، حركة…"],["/inventory/stocktakes","سندات الجرد","جرد رأس+سطور، اعتماد يطبق الفروق بقيد 5111."],["/mobile-stocktake","جرد موبايل","جرد من الجوال برابط."],["/inventory/expiry-alerts","تنبيهات الصلاحية","أصناف قاربت على الانتهاء (FEFO)."],["/inventory/nrv-test","فحص NRV","اختبار خفض القيمة للأصناف البطيئة."]]],
+["المالية والمحاسبة",[["/treasury","الخزينة","حسابات نقدية/بنكية، سندات، تحويلات."],["/accounting","المحاسبة","شجرة حسابات، قيود، سندات قبض/صرف، أستاذ، ميزان، دخل، ميزانية، ضريبة."],["/accounting/bank-recon","المطابقة البنكية","استيراد كشف، مطابقة تلقائية/يدوية، وسيط 2106."],["/accounting/assets","الأصول الثابتة","تسجيل + إهلاك + استبعاد بتسوية GL آلية."],["/accounting/bank-expenses","الرسوم البنكية الآلية","قواعد استحقاق شهري بقيد آلي idempotent."],["/accounting/periods","الفترات والإقفال","فحص مسبق، إقفال، عكس، قفل إداري — للمدير."],["/accounting/budgets","الموازنات","موازنة بالحساب مقابل الفعلي وتنبيهات."],["/reports/builder","منشئ التقارير","تقارير مخصصة على مجموعات بيانات آمنة + تصدير xlsx."],["/reports","التقارير","لوحة + مبيعات + أطراف + أعمار + محاور + تصدير."]]],
+["النظام والإدارة",[["/hr","شئون العاملين","موظفون، حضور، إجازات، سلف، مرتبات بقيود، تأمينات."],["/crm","إدارة العملاء CRM","leads، أنشطة، تذاكر، تحويل لعميل."],["/tools","الأدوات","استيراد أصناف/أطراف، أرصدة البداية، سجل العمليات، قوائم أسعار، جرد."],["/settings","الإعدادات","15 تبويبًا: مستخدمون، أدوار، طباعة، POS، مطاعم، ضريبة، نسخ احتياطي، حذف…"],["/admin/backup","النسخ الاحتياطي","تنزيل JSON كامل واستعادة موثقة."],["/admin/attachment-policies","سياسات المرفقات","حدود الحجم والعدد لكل كيان."]]]
+];
+const el=document.getElementById('screens');
+SCREENS.forEach(([g,items])=>{el.insertAdjacentHTML('beforeend',`<div style="margin:12px 0 4px;font-weight:800;color:var(--sky)">■ ${g}</div>`+
+ items.map(([r,n,d])=>`<div class="screenrow" data-s-scr><b>${n}</b> <span class="r">${r}</span><br><span style="font-size:13px;color:var(--mut)">${d}</span></div>`).join(''))});
+/* ── شجرة الحسابات ── */
+const COA=[
+["1101","النقدية بالصندوق","أصل","مربوط بالخزينة النقدية"],["1102","النقدية بالبنك","أصل","مربوط بحسابات البنك"],
+["1103","ذمم العملاء (مدينون)","أصل","تحكّمي — بالمستندات فقط"],["1104","المخزون","أصل","تحكّمي — يتحرك بكل حركة مخزون"],
+["1105","ضريبة القيمة المضافة (مدخلات)","أصل","تحكّمي — من فواتير الشراء"],["1106","مصروفات مدفوعة مقدمًا","أصل",""],
+["1107","أوراق قبض","أصل","شيكات/أوراق تحت التحصيل"],["1109","دفعات مقدمة للموردين","أصل",""],
+["1110","مخزون في الطريق","أصل","تحويلات بين فروع (1108 قديمًا)"],["1111","ضريبة خصم وإضافة مستردة","أصل",""],
+["1112","ذمم مطالبات الموردين","أصل","مطالبات جودة — أصل"],["1201","الأصول الثابتة","أصل","مثال: أثاث وتجهيزات"],
+["1202","مجمع إهلاك الأصول","أصل","طبيعته دائن (مقابل الأصل)"],
+["2101","ذمم الموردين (دائنون)","خصم","تحكّمي"],["2102","ضريبة القيمة المضافة (مخرجات)","خصم","تحكّمي"],
+["2103","مصروفات مستحقة","خصم",""],["2104","قروض قصيرة الأجل","خصم",""],
+["2105","أوراق دفع","خصم",""],["2106","حركات بنكية غير مصنفة (وسيط)","خصم","تُصنَّف من المطابقة البنكية"],
+["2107","GRNI بضاعة مستلمة غير مفوترة","خصم","تحكّمي — يصفّر بالفوترة"],["2111","دفعات مقدمة من العملاء","خصم",""],
+["2112","ضريبة خصم وإضافة مستحقة","خصم",""],
+["3101","رأس المال","حقوق ملكية","سند قبض المالك"],["3102","المسحوبات الشخصية","حقوق ملكية",""],["3103","الأرباح المحتجزة","حقوق ملكية","تُرحّل لها نتيجة الإقفال + الافتتاحيات"],
+["4101","المبيعات","إيراد",""],["4102","مردودات المبيعات","إيراد","طبيعته مدين"],
+["4103","خصم مسموح به","إيراد","طبيعته مدين"],["4104","إيرادات أخرى","إيراد",""],
+["4105","إيرادات التوصيل","إيراد",""],["4106","إيرادات الخدمة","إيراد",""],
+["5101","تكلفة المبيعات COGS","مصروف","تحكّمي — بمتوسط التكلفة"],["5102","مردودات المشتريات","مصروف","طبيعته دائن"],
+["5103","الرواتب والأجور","مصروف",""],["5104","إيجارات","مصروف",""],
+["5105","كهرباء ومياه واتصالات","مصروف",""],["5106","مصروفات إدارية وعمومية","مصروف",""],
+["5107","مصروفات مالية/بنكية","مصروف","من المطابقة والرسوم الآلية"],["5108","إهلاكات الأصول الثابتة","مصروف",""],
+["5109","خصم الموردين","مصروف","طبيعته دائن"],["5110","فروقات الصندوق","مصروف","من إغلاق الفترات"],
+["5111","فروقات الجرد","مصروف","اعتماد سند الجرد"],["5112","تالف وهادر","مصروف","إذن التالف"],
+["5113","إضافات مخزون","مصروف","طبيعته دائن — أذون وارد"],["5114","فروق أسعار الشراء PPV","مصروف",""]
+];
+const TYPE_COLOR={'أصل':'t-a','خصم':'t-c','حقوق ملكية':'t-d','إيراد':'t-b','مصروف':'t-f'};
+document.getElementById('coa').insertAdjacentHTML('beforeend',COA.map(([c,n,t,m])=>
+ `<tr data-s-coa><td><code>${c}</code></td><td>${n}</td><td><span class="tag ${TYPE_COLOR[t]}">${t}</span></td><td style="color:var(--mut);font-size:12.5px">${m}</td></tr>`).join(''));
+/* ── قائمة aside + البحث ── */
+const secs=[...document.querySelectorAll('h3[id],details.step[id]')];
+/* تقدّم */
+const KEY='wasel-guide-checks';
+let done=JSON.parse(localStorage.getItem(KEY)||'{}');
+function paint(){let all=document.querySelectorAll('label.chk'),d=0;
+ all.forEach(l=>{const on=!!done[l.dataset.id];l.querySelector('input').checked=on;l.classList.toggle('done',on);if(on)d++;});
+ const p=all.length?Math.round(d/all.length*100):0;
+ document.getElementById('pct').textContent=p+'%';document.getElementById('bar').style.width=p+'%';
+ document.getElementById('pcount').textContent=`${d} من ${all.length} فحصًا`;
+ localStorage.setItem(KEY,JSON.stringify(done));}
+document.addEventListener('change',e=>{const l=e.target.closest('label.chk');if(!l)return;
+ done[l.dataset.id]=e.target.checked;if(!done[l.dataset.id])delete done[l.dataset.id];paint();});
+paint();
+/* بحث */
+document.getElementById('q').addEventListener('input',e=>{const v=e.target.value.trim().toLowerCase();
+ document.querySelectorAll('.step,.screenrow[data-s-scr],tr[data-s-coa]').forEach(x=>{
+  x.classList.toggle('hide',!!v&&!x.textContent.toLowerCase().includes(v));});
+ if(v)document.querySelectorAll('details.step').forEach(d=>d.open=true);});
+/* تمييز الرابط النشط */
+const links=[...document.querySelectorAll('aside a[href^="#"]')];
+const obs=new IntersectionObserver(es=>{es.forEach(en=>{if(en.isIntersecting){links.forEach(l=>l.classList.toggle('on',l.getAttribute('href')==='#'+en.target.id));}})},{rootMargin:'-30% 0px -60% 0px'});
+secs.forEach(s=>obs.observe(s));
+</script>
+</body>
+</html>
