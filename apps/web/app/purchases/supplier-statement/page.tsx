@@ -112,6 +112,11 @@ export default function SupplierStatementPage() {
             <label className="block"><span className="text-sm">من</span><input type="date" className="input w-full" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
             <label className="block"><span className="text-sm">إلى</span><input type="date" className="input w-full" value={to} onChange={(e) => setTo(e.target.value)} /></label>
           </div>
+          {supplierId > 0 && (
+            <h2 className="mt-3 text-lg font-semibold" data-testid="selected-supplier-name">
+              كشف حساب: {suppliers.find((s) => s.partyId === supplierId)?.name ?? '—'}
+            </h2>
+          )}
           <div className="mt-3 flex gap-2">
             <button className="btn" onClick={load} disabled={loading}>{loading ? 'جارٍ التحميل…' : 'عرض الكشف'}</button>
             <button className="btn" onClick={() => window.print()} disabled={!data}>طباعة A4</button>

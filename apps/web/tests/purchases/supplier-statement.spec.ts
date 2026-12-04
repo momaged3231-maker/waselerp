@@ -19,6 +19,7 @@ test('positive: supplier statement renders real rows', async ({ page }) => {
   await page.goto('/purchases/supplier-statement');
   await page.locator('select').first().selectOption('1');
   await page.getByRole('button', { name: 'عرض الكشف' }).click();
+  await expect(page.getByTestId('selected-supplier-name')).toContainText('مورد اختبار');
   await expect(page.locator('.print-header')).toContainText('مورد اختبار');
   await expect(page.getByText('أعمار الذمم والفواتير المفتوحة')).toBeVisible();
   await expect(page.getByText('P-2026-000001')).toBeVisible();

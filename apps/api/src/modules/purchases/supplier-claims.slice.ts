@@ -143,12 +143,13 @@ export class SupplierClaimsService {
           'SELECT warehouse_id FROM warehouses WHERE branch_id=$1::int AND is_active=true ORDER BY is_default DESC LIMIT 1', [branchId]);
         if (claim.receipt_id && defaultWh.rows.length) {
           const line = await client.query<any>(
-            `SELECT l.item_id, l.base_unit_id, l.unit_cost FROM purchase_receipt_lines l
+            `SELECT l.item_id, l.unit_id, l.unit_cost, i.base_unit_id
+               FROM purchase_receipt_lines l JOIN items i ON i.item_id=l.item_id
               WHERE l.receipt_id=$1::bigint ORDER BY l.line_id LIMIT 1`, [claim.receipt_id]);
           if (line.rows.length) {
             const li = line.rows[0];
             await applyMovement(client, { branchId, warehouseId: Number(defaultWh.rows[0].warehouse_id),
-              itemId: Number(li.item_id), unitId: Number(li.base_unit_id), baseUnitId: Number(li.base_unit_id),
+              itemId: Number(li.item_id), unitId: Number(li.unit_id), baseUnitId: Number(li.base_unit_id),
               moveType: 'purchaseReturn', quantity: 1, unitCost: Number(li.unit_cost),
               referenceType: 6, referenceId: id, referenceNo: claim.claim_no,
               notes: `استبدال مطالبة ${claim.claim_no}`, userId: user.userId });
