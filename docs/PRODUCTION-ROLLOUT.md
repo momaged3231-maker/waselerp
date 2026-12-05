@@ -119,4 +119,10 @@ pm2 start ecosystem.config.cjs && pm2 save && pm2 startup
 - **إثبات التشغيل النهائي (بـOrigin المتصفح الحقيقي):** `LOGIN 201 + accessToken` · `ACAO=https://web-two-alpha-85.vercel.app` · `trial-balance 200 balanced=true 0/0` · `warehouses 200` · `settings 200 (87 مفتاحًا)` · `accounts 200`.
 - **درسَان مستقبليان:** (1) أي Reset لكلمة سر قاعدة البيانات لازم يتتبعه تحديث `DATABASE_URL` فورًا. (2) **ما تضيفوش connection strings بـ`vercel env add` عبر stdin** — استخدموا REST API مع `type=plain` وتحققوا من الـhost المقروء بعد الإضافة.
 
+**حادثة ثانية: «Internal server error» داخل شاشة الإعدادات بعد الدخول الناجح:**
+- اللوجات: `(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15` على `/api/admin/settings` و`/api/treasury/accounts` و`/api/settings/features` وغيرها — الرابط كان على **المنفذ 5432 (session mode: 15 عميل كحد أقصى)**، وكل lambda على Vercel بيفتح `pg.Pool` مستقل → استنفاد فوري لمLOAD صفحة بعت عشرات الطلبات بالتوازي.
+- **الإصلاح:** `DATABASE_URL` على **المنفذ 6543 (transaction mode)** + `DB_POOL_MAX=2` (عبر REST API، `plain`) ← `vercel redeploy`.
+- **التحقق:** الدخول 201 · `20 طلبًا متوازيًا → 20/200` (صفر 500) · CORS سليم · ميزان 0/0.
+- **قاعدة النشر:** على Vercel serverless استخدموا **transaction pooler (6543)** دائمًا، مش session mode (5432). الـsession mode مكانه التهيئة المحلية/الـmigrations فقط.
+
 > ⚠️ أمنيًا: كلمة سر القاعدة والـVercel token اكتبوا في سجل المحادثة — بعد الاستقرار لازم يعملوا **Rotate** من لوحتي Supabase وVercel، ويُحدَّث `DATABASE_URL` في مشروع `waselerp`.
