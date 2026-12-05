@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import AttachmentsPanel from '@/components/AttachmentsPanel';
+import NewPurchaseInvoiceModal from '@/components/purchases/NewPurchaseInvoiceModal';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDocumentDateTime, useDisplayTimezone } from '@/lib/time';
 
@@ -27,10 +28,11 @@ export default function InvoicesPage() {
   const [editError, setEditError] = useState('');
   const [zatca, setZatca] = useState<any>(null);
   const [zatcaMessage, setZatcaMessage] = useState('');
+  const [creatingPurchase, setCreatingPurchase] = useState(false);
   const timeZone = useDisplayTimezone();
 
-  async function load() {
-    const query = new URLSearchParams({ type: String(type), pageSize: '100' });
+  async function load(overrideType?: number) {
+    const query = new URLSearchParams({ type: String(overrideType ?? type), pageSize: '100' });
     if (search) query.set('search', search);
     if (from) query.set('from', from);
     if (to) query.set('to', to);
@@ -120,6 +122,7 @@ export default function InvoicesPage() {
       <div className="card">
         <div className="card-title flex-wrap gap-2">
           <span>الفواتير ({rows.length})</span>
+          <button className="btn-primary" data-testid="new-purchase-invoice" onClick={() => setCreatingPurchase(true)}>+ فاتورة مشتريات جديدة</button>
           <div className="flex flex-wrap gap-2">
             <select className="input w-36 py-1.5" value={type} onChange={(e) => { setType(Number(e.target.value)); setTimeout(load, 0); }}>
               {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
@@ -128,7 +131,7 @@ export default function InvoicesPage() {
             <input className="input w-40 py-1.5" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
             <input className="input w-40 py-1.5" placeholder="رقم / عميل" value={search}
               onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load()} />
-            <button className="btn-soft" onClick={load}>بحث</button>
+            <button className="btn-soft" onClick={() => void load()}>بحث</button>
           </div>
         </div>
 
@@ -173,6 +176,11 @@ export default function InvoicesPage() {
           </table>
         </div>
       </div>
+
+      {creatingPurchase && <NewPurchaseInvoiceModal
+        onClose={() => setCreatingPurchase(false)}
+        onDone={() => { setType(2); void load(2); }}
+      />}
 
       {detail && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setDetail(null)}>

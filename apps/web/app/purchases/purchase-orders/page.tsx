@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { NewPurchaseOrderModal, NewReceiptModal } from '@/components/purchases/PurchaseForms';
 
 type Po = { orderId: number; orderNo: string; status: number; partyName: string; totalAmount: number; createdAt: string };
 
@@ -14,6 +15,8 @@ export default function PurchaseOrdersPage() {
   const [orders, setOrders] = useState<Po[]>([]);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [receiving, setReceiving] = useState<any>(null);
 
   const load = useCallback(async () => {
     const res = await apiFetch<Po[] | { items: Po[] }>('/orders?type=2&limit=200');
@@ -37,6 +40,10 @@ export default function PurchaseOrdersPage() {
   return (
     <AppShell title="أوامر الشراء">
       <div className="space-y-4">
+        <div className="flex justify-between items-center">
+          <p className="text-sm text-slate-500">أنشئ أمر شراء، أكّده، ثم استلم البضاعة أو حوّله لفاتورة.</p>
+          <button className="btn-primary" data-testid="new-po" onClick={() => setCreating(true)}>+ أمر شراء جديد</button>
+        </div>
         {error && <p className="text-sm text-rose-600">{error}</p>}
         {message && <p className="text-sm text-emerald-600">{message}</p>}
         <div className="card p-4 overflow-x-auto">
@@ -48,6 +55,7 @@ export default function PurchaseOrdersPage() {
               <td className="font-num">{formatMoney(o.totalAmount)}</td>
               <td className="flex gap-2">
                 {o.status === 1 && <button className="btn" onClick={() => confirm(o.orderId)}>تأكيد</button>}
+                {(o.status === 2 || o.status === 3) && <button className="btn-soft" data-testid={`grn-open-${o.orderId}`} onClick={() => setReceiving(o)}>استلام</button>}
                 {(o.status === 2 || o.status === 3) && <button className="btn" onClick={() => convert(o.orderId)}>تحويل لفاتورة</button>}
               </td>
             </tr>)}
@@ -55,6 +63,8 @@ export default function PurchaseOrdersPage() {
           {orders.length === 0 && <p className="text-sm opacity-70 mt-2">لا توجد أوامر شراء</p>}
         </div>
       </div>
+      {creating && <NewPurchaseOrderModal onClose={() => setCreating(false)} onDone={() => { load(); setMessage('تم إنشاء أمر الشراء'); }} />}
+      {receiving && <NewReceiptModal order={receiving} onClose={() => setReceiving(null)} onDone={() => { load(); setMessage('تم تسجيل الاستلام'); }} />}
     </AppShell>
   );
 }
