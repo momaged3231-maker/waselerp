@@ -5,6 +5,7 @@ import AppShell from '@/components/AppShell';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDateWithRecordedTime, useDisplayTimezone } from '@/lib/time';
 import { useSession } from '@/lib/session';
+import { DocumentCreateModal } from '@/components/GapForms';
 
 type Tab = 'quotations' | 'orders' | 'shipments';
 
@@ -28,6 +29,17 @@ export default function DocumentsPage() {
   const [selected, setSelected] = useState<any>(null);
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
+  const [creating, setCreating] = useState<'quotations' | 'orders' | null>(null);
+
+  async function shipmentAction(id: number, action: 'convert' | 'release-reservation') {
+    setError('');
+    try { await apiFetch(`/shipments/${id}/${action}`, { method: 'POST' }); await load(); }
+    catch (e: any) { setError(e?.message ?? 'تعذر تنفيذ إجراء الشحنة'); }
+  }
+  async function releaseExpired() {
+    try { await apiFetch('/shipments/release-expired-reservations', { method: 'POST' }); await load(); }
+    catch (e: any) { setError(e?.message ?? 'تعذر تحرير الحجوزات'); }
+  }
   const [message, setMessage] = useState('');
   const [statusFilter, setStatusFilter] = useState(0);
 
@@ -113,6 +125,10 @@ export default function DocumentsPage() {
         <button className={tab === 'shipments' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('shipments')}>
           الشحن والتوصيل
         </button>
+        {tab !== 'shipments' && <button className="btn-primary" data-testid="new-document" onClick={() => setCreating(tab as 'quotations' | 'orders')}>
+          + {isQuotation ? 'عرض سعر جديد' : 'أمر بيع جديد'}
+        </button>}
+        {tab === 'shipments' && <button className="btn-soft" data-testid="release-expired" onClick={releaseExpired}>تحرير الحجوزات المنتهية</button>}
         <div className="flex-1" />
         <input className="input w-52 py-1.5" placeholder="بحث…" value={search}
           onChange={(e) => setSearch(e.target.value)} />
@@ -163,6 +179,8 @@ export default function DocumentsPage() {
                             تم التسليم
                           </button>
                         )}
+                        {canManage && <button className="btn-soft text-xs" data-testid={`ship-convert-${row.shipmentId}`} onClick={() => shipmentAction(row.shipmentId, 'convert')}>تحويل لفاتورة</button>}
+                        {canManage && <button className="btn-soft text-xs" data-testid={`ship-release-${row.shipmentId}`} onClick={() => shipmentAction(row.shipmentId, 'release-reservation')}>تحرير الحجز</button>}
                       </td>
                     </tr>
                   ))}
@@ -276,6 +294,7 @@ export default function DocumentsPage() {
           )}
         </div>
       </div>
+      {creating && <DocumentCreateModal kind={creating} onClose={() => setCreating(null)} onDone={() => { setMessage('تم حفظ المستند'); load(); }} />}
     </AppShell>
   );
 }

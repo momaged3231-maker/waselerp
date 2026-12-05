@@ -1,5 +1,7 @@
 'use client';
 
+import { ShippingSetupScreen } from '@/components/GapForms';
+
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { apiFetch } from '@/lib/api';
@@ -19,7 +21,7 @@ import GovernoratesScreen from '@/components/screens/GovernoratesScreen';
 type DefinitionKey =
   | 'branches' | 'warehouses' | 'units' | 'colors' | 'sizes'
   | 'categories' | 'custom-groups' | 'items' | 'parties' | 'vendors' | 'reps'
-  | 'currencies' | 'banks' | 'bank-accounts' | 'countries' | 'governorates' | 'cities' | 'company';
+  | 'currencies' | 'banks' | 'bank-accounts' | 'countries' | 'governorates' | 'cities' | 'shipping' | 'company';
 
 const NAV: { key: DefinitionKey; label: string }[] = [
   { key: 'branches', label: 'تعريف الفروع' },
@@ -39,6 +41,7 @@ const NAV: { key: DefinitionKey; label: string }[] = [
   { key: 'countries', label: 'الدول' },
   { key: 'governorates', label: 'المحافظات' },
   { key: 'cities', label: 'المدن' },
+  { key: 'shipping', label: 'طرق وأسعار الشحن' },
   { key: 'company', label: 'بيانات الشركة' },
 ];
 
@@ -172,6 +175,8 @@ export default function DefinitionsPage() {
         return <CurrenciesScreen />;
       case 'bank-accounts':
         return <BankAccountsScreen />;
+      case 'shipping':
+        return <ShippingSetupScreen />;
       case 'company':
         return <CompanyScreen />;
 

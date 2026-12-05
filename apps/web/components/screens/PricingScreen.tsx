@@ -1,5 +1,7 @@
 'use client';
 
+import { PricingVersionsPanel } from '@/components/GapForms';
+
 import { useEffect, useState } from 'react';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { useSession } from '@/lib/session';
@@ -430,6 +432,7 @@ export default function PricingScreen() {
           </div>
         </div>
       )}
+      <PricingVersionsPanel />
     </>
   );
 }

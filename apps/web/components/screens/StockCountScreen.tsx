@@ -1,5 +1,7 @@
 'use client';
 
+import { ImportPanel } from '@/components/GapForms';
+
 import { useEffect, useState } from 'react';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDateWithRecordedTime, useDisplayTimezone } from '@/lib/time';
@@ -345,6 +347,7 @@ export default function StockCountScreen() {
           </div>
         </div>
       </div>
+      <ImportPanel mode="count" />
     </>
   );
 }

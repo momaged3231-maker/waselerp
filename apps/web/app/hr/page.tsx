@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { SalaryModal } from '@/components/GapForms';
 import AppShell from '@/components/AppShell';
 import AttachmentsPanel from '@/components/AttachmentsPanel';
 import { apiFetch, formatDate, formatMoney } from '@/lib/api';
@@ -54,6 +55,7 @@ export default function HrPage() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [salaryOpen, setSalaryOpen] = useState(false);
 
   const [employees, setEmployees] = useState<any[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
@@ -1495,6 +1497,7 @@ export default function HrPage() {
               {cashAccounts.map((row) => <option key={row.cashAccountId} value={row.cashAccountId}>{row.name}</option>)}
             </select>
             {manage && <button className="btn-soft" onClick={generatePayroll} disabled={busy}>توليد المرتبات</button>}
+            {manage && <button className="btn-primary" data-testid="single-salary" onClick={() => setSalaryOpen(true)}>+ راتب مفرد</button>}
             {manage && (
               <button className="btn-primary" onClick={() => paySalaries()} disabled={busy || selectedSalaries.length === 0}>
                 صرف المحدد ({selectedSalaries.length})
@@ -1660,6 +1663,7 @@ export default function HrPage() {
           </div>
         </div>
       )}
+      {salaryOpen && <SalaryModal onClose={() => setSalaryOpen(false)} onDone={() => { setSalaryOpen(false); void loadSalaries(); }} />}
     </AppShell>
   );
 }

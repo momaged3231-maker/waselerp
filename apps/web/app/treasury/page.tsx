@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { TreasuryTransferModal } from '@/components/GapForms';
 import AppShell from '@/components/AppShell';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDocumentDateTime, formatDateTime, useDisplayTimezone } from '@/lib/time';
@@ -16,6 +17,7 @@ export default function TreasuryPage() {
   const [categories, setCategories] = useState<any[]>([]);
   const [form, setForm] = useState({ cashAccountId: 0, direction: 1, categoryId: 0, amount: 0, description: '' });
   const [error, setError] = useState('');
+  const [transferOpen, setTransferOpen] = useState(false);
   const [currentShift, setCurrentShift] = useState<any>(null);
   const [shifts, setShifts] = useState<any[]>([]);
   const [openingBalance, setOpeningBalance] = useState(0);
@@ -251,9 +253,11 @@ export default function TreasuryPage() {
           </div>
           {error && <div className="text-sm text-rose-600">{error}</div>}
           <button className="btn-primary w-full">تسجيل الحركة</button>
+          <button className="btn-soft w-full mt-2" data-testid="treasury-transfer" onClick={() => setTransferOpen(true)}>تحويل بين حسابات</button>
         </form>
         </div>
       </div>
+      {transferOpen && <TreasuryTransferModal onClose={() => setTransferOpen(false)} onDone={() => load?.()} />}
     </AppShell>
   );
 }

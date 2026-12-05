@@ -8,7 +8,7 @@ export const SESSION = {
   permissions: [
     'sales.view', 'sales.manage', 'purchases.view', 'purchases.manage',
     'stock.view', 'stock.manage', 'accounting.view', 'accounting.manage',
-    'cash.view', 'items.view', 'users.manage',
+    'cash.view', 'items.view', 'users.manage', 'settings.manage', 'hr.manage', 'items.manage', 'purchases.receive',
   ],
   branches: [{ branchId: 1, code: 'MAIN', name: 'الفرع الرئيسي' }],
   activeBranchId: 1,

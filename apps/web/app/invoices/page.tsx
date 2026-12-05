@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import AttachmentsPanel from '@/components/AttachmentsPanel';
 import NewPurchaseInvoiceModal from '@/components/purchases/NewPurchaseInvoiceModal';
+import { CreditNoteModal, ExceptionModal } from '@/components/GapForms';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDocumentDateTime, useDisplayTimezone } from '@/lib/time';
 
@@ -29,6 +30,8 @@ export default function InvoicesPage() {
   const [zatca, setZatca] = useState<any>(null);
   const [zatcaMessage, setZatcaMessage] = useState('');
   const [creatingPurchase, setCreatingPurchase] = useState(false);
+  const [creditNote, setCreditNote] = useState<any>(null);
+  const [exceptionFor, setExceptionFor] = useState<number | null>(null);
   const timeZone = useDisplayTimezone();
 
   async function load(overrideType?: number) {
@@ -124,7 +127,7 @@ export default function InvoicesPage() {
           <span>الفواتير ({rows.length})</span>
           <button className="btn-primary" data-testid="new-purchase-invoice" onClick={() => setCreatingPurchase(true)}>+ فاتورة مشتريات جديدة</button>
           <div className="flex flex-wrap gap-2">
-            <select className="input w-36 py-1.5" value={type} onChange={(e) => { setType(Number(e.target.value)); setTimeout(load, 0); }}>
+            <select className="input w-36 py-1.5" value={type} onChange={(e) => { const v = Number(e.target.value); setType(v); void load(v); }}>
               {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
             </select>
             <input className="input w-40 py-1.5" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
@@ -196,6 +199,8 @@ export default function InvoicesPage() {
                 {!editing && (
                   <button className="btn-soft" onClick={() => setEditing(true)}>تعديل</button>
                 )}
+                <button className="btn-soft" data-testid="new-credit-note" onClick={() => setCreditNote(detail)}>إشعار دائن</button>
+                {detail.header.invoiceType === 2 && <button className="btn-soft" data-testid="new-exception" onClick={() => setExceptionFor(Number(detail.header.invoiceId))}>استثناء مطابقة</button>}
                 <button className="btn-soft" onClick={() => setDetail(null)}>إغلاق</button>
               </div>
             </div>
@@ -303,6 +308,8 @@ export default function InvoicesPage() {
           </div>
         </div>
       )}
+      {creditNote && <CreditNoteModal invoice={creditNote} onClose={() => setCreditNote(null)} onDone={() => load()} />}
+      {exceptionFor && <ExceptionModal invoiceId={exceptionFor} onClose={() => setExceptionFor(null)} onDone={() => { setDetail(null); load(); }} />}
     </AppShell>
   );
 }

@@ -27,6 +27,20 @@ export default function RemindersPage() {
   const [message, setMessage] = useState('');
   const [form, setForm] = useState({ title: '', description: '', remindAt: '' });
   const [filter, setFilter] = useState<'all' | 'pending' | 'done'>('all');
+  const [editing, setEditing] = useState<Reminder | null>(null);
+  const [editForm, setEditForm] = useState({ title: '', description: '', remindAt: '' });
+
+  function openEdit(r: Reminder) {
+    setEditing(r);
+    setEditForm({ title: r.title, description: r.description ?? '', remindAt: r.remindAt?.slice(0, 16) ?? '' });
+  }
+  async function saveEdit() {
+    if (!editing) return;
+    try {
+      await apiFetch(`/reminders/${editing.reminderId}`, { method: 'PUT', body: editForm });
+      setMessage('تم تعديل التذكير'); setEditing(null); await load();
+    } catch (e: any) { setError(e?.message ?? 'تعذر تعديل التذكير'); }
+  }
 
   async function load() {
     const doneParam = filter === 'all' ? '' : filter === 'done' ? 'true' : 'false';
@@ -128,6 +142,7 @@ export default function RemindersPage() {
                 <td className="p-2">{r.isDone ? '✅ منجز' : '⏳ معلق'}</td>
                 <td className="p-2 flex gap-1">
                   <button className="text-blue-600 text-xs" onClick={() => toggleDone(r)}>{r.isDone ? 'إلغاء' : 'تم'}</button>
+                  {canManage && <button className="text-amber-600 text-xs" data-testid={`reminder-edit-${r.reminderId}`} onClick={() => openEdit(r)}>تعديل</button>}
                   {canManage && <DeleteButton screenKey="reminders" className="text-red-600 text-xs" confirmText={`حذف التذكير «${r.title}»؟`} onDelete={() => remove(r)} />}
                 </td>
               </tr>
@@ -135,6 +150,15 @@ export default function RemindersPage() {
           </tbody>
         </table>
       </div>
+      {editing && <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setEditing(null)}>
+        <div className="card w-full max-w-md p-5" data-testid="reminder-edit-modal" onClick={(e) => e.stopPropagation()}>
+          <h3 className="text-lg font-extrabold mb-3">تعديل التذكير</h3>
+          <label className="text-sm">العنوان<input className="input w-full mt-1" data-testid="re-title" value={editForm.title} onChange={(e) => setEditForm({ ...editForm, title: e.target.value })} /></label>
+          <label className="text-sm block mt-2">الوصف<input className="input w-full mt-1" value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} /></label>
+          <label className="text-sm block mt-2">الموعد<input className="input w-full mt-1" type="datetime-local" value={editForm.remindAt} onChange={(e) => setEditForm({ ...editForm, remindAt: e.target.value })} /></label>
+          <div className="flex gap-2 mt-4"><button className="btn-primary" data-testid="re-save" onClick={saveEdit}>حفظ</button><button className="btn-soft" onClick={() => setEditing(null)}>إلغاء</button></div>
+        </div>
+      </div>}
     </AppShell>
   );
 }
