@@ -103,3 +103,19 @@ pm2 start ecosystem.config.cjs && pm2 save && pm2 startup
 - ❌ لصق أي رمز/رابط سرّي في الشات أو الـcommits.
 - ❌ تعديل `posting.ts` — الترحيل يمشي عبره حصريًا (قاعدة TD-69).
 - ❌ تشغيل ديمو (`tools/demo-*.js`) على الإنتاج — القاعدة قررت المالك: فاضية.
+
+---
+
+## 6) سجل التنفيذ الفعلي — 2026-12-05
+
+**قاعدة الإنتاج:** Supabase `lkrywkixijclebyjxxoo` عبر `aws-1-eu-west-2.pooler.supabase.com:5432` (الرابط المباشر `db.…supabase.co` كان موقوف DNS). نُفّذ `tools/prod/prod-setup.ps1 -ConfirmWipe` بتصريح المالك: مسح → 150 جدولًا → كل الترحيلات → seed → seed-reference. التحقق: `users 1 · branches 1 · gl_accounts 58 · gl_mappings 46 · invoices/parties/items = 0 · admin YES`. كدة قاعدة فاضية كما قرر المالك. ✅
+
+**الـAPI فعلًا على Vercel (مش Render):** مشروع Vercel `waselerp` — Root `apps/api` · NestJS preset · نفس الريبو `momaged3231-maker/waselerp` · الفرع `main` → `https://waselerp.vercel.app/api`. متغيراته: `DATABASE_URL` (رابط الـpooler الجديد) · `DB_POOL_MAX=5` · `JWT_SECRET` · `FRONTEND_URL=https://web-two-alpha-85.vercel.app`. ملفات Render في الريبو (`Dockerfile`/`render.yaml`/`ecosystem.config.cjs`) تظل بديلًا جاهزًا لو احتجنا ترحيلًا.
+
+**حادثة الدخول «Internal server error» (شُخّصت وأُصلحت):**
+- الواجهة `web` كانت تكلّم `https://waselerp.vercel.app/api` (متغير `NEXT_PUBLIC_API_BASE` مخبوز في `page-*.js` و`layout-*.js`) — العنوان صح، بس الـAPI كان يرد `500` لأن `DATABASE_URL` في مشروع `waselerp` كان عمره 20 يومًا (باسورد قديم مات بعد Reset).
+- التشخيص: فحص الـbundles المنشورة + `vercel env pull --project=waselerp` + POST مباشر على `/api/auth/login` → نفس رسالة 500.
+- الإصلاح: تحديث `DATABASE_URL` و`FRONTEND_URL` في مشروع `waselerp` ثم `vercel redeploy https://waselerp.vercel.app` (نفس الكود بالمتغيرات الجديدة).
+- **درس مستقبلي:** أي Reset لكلمة سر قاعدة البيانات لازم يتتبعه تحديث `DATABASE_URL` في Vercel فورًا، وإلا الـAPI يبقى 500 رغم إن الواجهة سليمة.
+
+> ⚠️ أمنيًا: كلمة سر القاعدة والـVercel token اكتبوا في سجل المحادثة — بعد الاستقرار لازم يعملوا **Rotate** من لوحتي Supabase وVercel، ويُحدَّث `DATABASE_URL` في مشروع `waselerp`.
