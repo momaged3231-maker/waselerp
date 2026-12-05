@@ -1,5 +1,7 @@
 # WaselERP — Closure Certificate
 
+> **♻️ REOPENED 2026-12-05 (owner decision):** production go authorized — cloud API (VPS/Render) + existing Supabase DB with explicit wipe + fresh empty data. Runbook: `docs/PRODUCTION-ROLLOUT.md`. Security gate in §0 of the runbook is mandatory before first real login.
+
 Date: 2026-12-05
 Status: **Functionally complete. No open critical bugs.** Test campaign 6/6 closed (`230730f` → `3bec982`) · reorg + token redaction closed (`5ce7263` → `a477230`) · `posting.ts` 0/0 · smoke 606/606.
 
