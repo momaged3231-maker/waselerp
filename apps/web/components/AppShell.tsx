@@ -29,54 +29,41 @@ type NavGroup = { key: string; label: string; items: NavItem[] };
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    key: 'overview',
-    label: 'نظرة عامة',
+    key: 'home',
+    label: 'الرئيسية',
     items: [
       { href: '/', label: 'الرئيسية', icon: IconHome, permission: 'dashboard.view' },
-      { href: '/definitions', label: 'البيانات الأساسية', icon: IconFolder, permissions: ['items.view', 'parties.view'] },
       { href: '/reminders', label: 'التذكيرات', icon: IconBell, permission: 'dashboard.view' },
     ],
   },
   {
-    key: 'operations',
-    label: 'التشغيل',
+    key: 'sales-ops',
+    label: 'البيع والتشغيل',
     items: [
       { href: '/pos', label: 'نقطة البيع', icon: IconCart, permission: 'pos.operate' },
+      { href: '/invoices', label: 'الفواتير', icon: IconReceipt, permission: 'sales.view' },
+      { href: '/documents', label: 'العروض والأوامر', icon: IconFileText, permission: 'sales.view' },
+      { href: '/installments', label: 'التقسيط', icon: IconCalendar, permission: 'parties.ledger' },
+      { href: '/sales/customer-advances', label: 'دفعات مقدمة من العملاء', icon: IconWallet, permission: 'sales.view' },
+      { href: '/sales/credit-overrides', label: 'تجاوزات حد الائتمان', icon: IconFileText, permission: 'sales.view' },
       { href: '/shifts', label: 'فترات العمل', icon: IconClock, permission: 'cash.view' },
       { href: '/restaurant', label: 'المطاعم', icon: IconUtensils, permission: 'pos.operate' },
       { href: '/maintenance', label: 'الصيانة', icon: IconWrench, permission: 'maintenance.view' },
     ],
   },
   {
-    key: 'sales',
-    label: 'المبيعات',
+    key: 'supply',
+    label: 'المشتريات والمخازن',
     items: [
-      { href: '/invoices', label: 'الفواتير', icon: IconReceipt, permission: 'sales.view' },
-      { href: '/documents', label: 'العروض والأوامر', icon: IconFileText, permission: 'sales.view' },
-      { href: '/installments', label: 'التقسيط', icon: IconCalendar, permission: 'parties.ledger' },
-      { href: '/sales/customer-advances', label: 'دفعات مقدمة من العملاء', icon: IconWallet, permission: 'sales.view' },
-      { href: '/sales/credit-overrides', label: 'تجاوزات حد الائتمان', icon: IconFileText, permission: 'sales.view' },
-    ],
-  },
-  {
-    key: 'purchases',
-    label: 'المشتريات',
-    items: [
+      { href: '/purchases/purchase-orders', label: 'أوامر الشراء', icon: IconFileText, permission: 'purchases.view' },
       { href: '/purchases/supplier-statement', label: 'كشف حساب مورد', icon: IconUsers, permission: 'purchases.view' },
       { href: '/purchases/claims', label: 'مطالبات الموردين', icon: IconFileText, permission: 'purchases.manage' },
       { href: '/purchases/credit-notes', label: 'إشعارات دائنة', icon: IconFileText, permission: 'purchases.approve_payment' },
-      { href: '/purchases/purchase-orders', label: 'أوامر الشراء', icon: IconFileText, permission: 'purchases.view' },
-    ],
-  },
-  {
-    key: 'inventory',
-    label: 'المخازن',
-    items: [
       { href: '/warehouses', label: 'المخازن', icon: IconWarehouse, permission: 'stock.view' },
+      { href: '/inventory/stocktakes', label: 'سندات الجرد', icon: IconFileText, permission: 'stock.manage' },
       { href: '/mobile-stocktake', label: 'جرد موبايل', icon: IconDeviceMobile, permission: 'stock.manage' },
       { href: '/inventory/expiry-alerts', label: 'تنبيهات الصلاحية', icon: IconCalendar, permission: 'stock.view' },
       { href: '/inventory/nrv-test', label: 'فحص NRV', icon: IconChartBar, permission: 'stock.view' },
-      { href: '/inventory/stocktakes', label: 'سندات الجرد', icon: IconFileText, permission: 'stock.manage' },
     ],
   },
   {
@@ -95,19 +82,20 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    key: 'system',
-    label: 'النظام والإدارة',
+    key: 'relations',
+    label: 'العلاقات',
     items: [
-      { href: '/hr', label: 'شئون العاملين', icon: IconBriefcase, permission: 'hr.view' },
       { href: '/crm', label: 'إدارة العملاء CRM', icon: IconUsers, permission: 'crm.view' },
-      { href: '/tools', label: 'الأدوات', icon: IconWrench, permission: 'items.view' },
-      { href: '/settings', label: 'الإعدادات', icon: IconSettings, permission: 'users.manage' },
+      { href: '/hr', label: 'شئون العاملين', icon: IconBriefcase, permission: 'hr.view' },
     ],
   },
   {
     key: 'admin',
-    label: 'الإدارة',
+    label: 'الإدارة والإعدادات',
     items: [
+      { href: '/definitions', label: 'البيانات الأساسية', icon: IconFolder, permissions: ['items.view', 'parties.view'] },
+      { href: '/tools', label: 'الأدوات', icon: IconWrench, permission: 'items.view' },
+      { href: '/settings', label: 'الإعدادات', icon: IconSettings, permission: 'users.manage' },
       { href: '/admin/backup', label: 'النسخ الاحتياطي', icon: IconSettings, permission: 'users.manage' },
       { href: '/admin/attachment-policies', label: 'سياسات المرفقات', icon: IconFileText, permission: 'admin.manage_attachments' },
     ],
@@ -144,6 +132,19 @@ export default function AppShell({ children, title }: { children: React.ReactNod
   const [collapsed, setCollapsed] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.localStorage.getItem('wasel-sidebar-collapsed') === '1',
   );
+  // Collapsible nav groups — explicit toggles persist; unset groups default to
+  // "expanded only when they contain the current page".
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    if (typeof window === 'undefined') return {};
+    try { return JSON.parse(window.localStorage.getItem('wasel-nav-groups') ?? '{}'); } catch { return {}; }
+  });
+  function toggleNavGroup(key: string) {
+    setOpenGroups((prev) => {
+      const next = { ...prev, [key]: !(prev[key] ?? false) };
+      try { window.localStorage.setItem('wasel-nav-groups', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
 
   useEffect(() => {
     apiFetch<any>('/settings/features')
@@ -244,12 +245,22 @@ export default function AppShell({ children, title }: { children: React.ReactNod
 
         {/* Navigation */}
         <nav className="flex-1 overflow-y-auto px-3 py-3 scrollbar-dark" aria-label="التنقل الرئيسي">
-          {groups.map((group) => (
-            <div key={group.key} className="mb-3 last:mb-0">
-              <div className="px-3 mb-1 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-500">
-                {group.label}
-              </div>
-              <div className="space-y-0.5">
+          {groups.map((group) => {
+            const isOpen = openGroups[group.key] ?? group.items.some((item) => item.href === pathname);
+            return (
+            <div key={group.key} className="mb-1.5 last:mb-0">
+              <button
+                type="button"
+                onClick={() => toggleNavGroup(group.key)}
+                aria-expanded={isOpen}
+                data-testid={`nav-group-${group.key}`}
+                className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300 hover:text-white hover:bg-white/[0.05] rounded-lg transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
+              >
+                <span>{group.label}</span>
+                <span className="text-slate-500 text-[10px]" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+              </button>
+              {isOpen && (
+              <div className="space-y-0.5 mt-0.5">
                 {group.items.map((item) => {
                   const active = pathname === item.href;
                   const IconCmp = item.icon;
@@ -278,8 +289,10 @@ export default function AppShell({ children, title }: { children: React.ReactNod
                   );
                 })}
               </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </nav>
 
         {/* User + version */}
