@@ -32,16 +32,25 @@ export default function InvoicesPage() {
   const [creatingPurchase, setCreatingPurchase] = useState(false);
   const [creditNote, setCreditNote] = useState<any>(null);
   const [exceptionFor, setExceptionFor] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState('');
   const timeZone = useDisplayTimezone();
 
   async function load(overrideType?: number) {
-    const query = new URLSearchParams({ type: String(overrideType ?? type), pageSize: '100' });
-    if (search) query.set('search', search);
-    if (from) query.set('from', from);
-    if (to) query.set('to', to);
-    const data = await apiFetch<any>(`/sales/invoices?${query.toString()}`);
-    setRows(data.items ?? []);
-    setTotals(data.totals ?? null);
+    try {
+      const query = new URLSearchParams({ type: String(overrideType ?? type), pageSize: '100' });
+      if (search) query.set('search', search);
+      if (from) query.set('from', from);
+      if (to) query.set('to', to);
+      const data = await apiFetch<any>(`/sales/invoices?${query.toString()}`);
+      setRows(data.items ?? []);
+      setTotals(data.totals ?? null);
+      setLoadError('');
+    } catch (e: any) {
+      setLoadError(e?.message ?? 'تعذر تحميل الفواتير');
+    }
   }
 
   useEffect(() => { load(); }, []);
@@ -95,6 +104,22 @@ export default function InvoicesPage() {
     }
   }
 
+  async function cancelInvoice() {
+    if (!detail) return;
+    setCancelBusy(true); setCancelError('');
+    try {
+      const path = detail.header.invoiceType === 2
+        ? `/purchases/invoices/${detail.header.invoiceId}/cancel`
+        : `/sales/invoices/${detail.header.invoiceId}/cancel`;
+      await apiFetch(path, { method: 'POST' });
+      setConfirmCancel(false);
+      const fresh = await apiFetch<any>(`/sales/invoices/${detail.header.invoiceId}`);
+      setDetail(fresh);
+      await load();
+    } catch (e: any) { setCancelError(e?.message ?? 'تعذر إلغاء الفاتورة'); }
+    finally { setCancelBusy(false); }
+  }
+
   async function zatcaGenerate(invoiceType: 1 | 2) {
     if (!detail) return;
     setZatcaMessage('');
@@ -138,6 +163,7 @@ export default function InvoicesPage() {
           </div>
         </div>
 
+        {loadError && <div className="px-5 py-3 bg-rose-50 text-rose-700 text-sm border-b border-rose-200" data-testid="inv-load-error">{loadError}</div>}
         {totals && (
           <div className="px-5 py-3 bg-slate-50 flex gap-6 text-sm font-semibold text-slate-600">
             <span>الإجمالي: {formatMoney(totals.total)}</span>
@@ -196,8 +222,11 @@ export default function InvoicesPage() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {!editing && [1, 2].includes(Number(detail.header.invoiceType)) && (
+                  <button className="btn-soft text-rose-600" data-testid="inv-cancel" onClick={() => setConfirmCancel(true)}>إلغاء الفاتورة</button>
+                )}
                 {!editing && (
-                  <button className="btn-soft" onClick={() => setEditing(true)}>تعديل</button>
+                  <button className="btn-soft" data-testid="inv-edit" onClick={() => setEditing(true)}>تعديل</button>
                 )}
                 <button className="btn-soft" data-testid="new-credit-note" onClick={() => setCreditNote(detail)}>إشعار دائن</button>
                 {detail.header.invoiceType === 2 && <button className="btn-soft" data-testid="new-exception" onClick={() => setExceptionFor(Number(detail.header.invoiceId))}>استثناء مطابقة</button>}
@@ -205,7 +234,18 @@ export default function InvoicesPage() {
               </div>
             </div>
 
-            {editError && <div className="text-sm text-rose-600 mb-2">{editError}</div>}
+            {editError && <div className="text-sm text-rose-600 mb-2" data-testid="inv-edit-error">{editError}</div>}
+
+            {confirmCancel && (
+              <div className="mt-3 rounded-xl bg-rose-50 border border-rose-200 p-3 text-sm text-rose-700" data-testid="inv-cancel-confirm">
+                <p className="font-semibold">سيتم إنشاء قيد عكسي كامل وإصدار إشعار دائن. الفاتورة ستبقى في السجل بعلامة «ملغاة».</p>
+                {cancelError && <p className="mt-1">{cancelError}</p>}
+                <div className="flex gap-2 mt-2">
+                  <button className="btn-primary" data-testid="inv-cancel-yes" disabled={cancelBusy} onClick={cancelInvoice}>{cancelBusy ? 'جارٍ الإلغاء…' : 'نعم، إلغاء الفاتورة'}</button>
+                  <button className="btn-soft" onClick={() => setConfirmCancel(false)}>رجوع</button>
+                </div>
+              </div>
+            )}
 
             <table className="table">
               <thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>خصم</th><th>ضريبة</th><th>الإجمالي</th></tr></thead>
@@ -217,6 +257,7 @@ export default function InvoicesPage() {
                       {editing ? (
                         <input
                           className="input py-0.5 text-xs w-20" type="number" step="0.001"
+                          data-testid={`inv-qty-${index}`}
                           value={editLines[index]?.quantity ?? 0}
                           onChange={(e) => setEditLines((rows) => rows.map((r, i) => i === index ? { ...r, quantity: Number(e.target.value) } : r))}
                         />
@@ -265,7 +306,7 @@ export default function InvoicesPage() {
 
             {editing && (
               <div className="flex items-center gap-2 mt-3">
-                <button className="btn-primary" onClick={saveEdit}>حفظ التعديل</button>
+                <button className="btn-primary" data-testid="inv-edit-save" onClick={saveEdit}>حفظ التعديل</button>
                 <button className="btn-soft" onClick={() => setEditing(false)}>إلغاء</button>
                 <span className="text-xs text-slate-500">
                   حفظ التعديل يعكس السطر القديم ويعيد ترحيل المخزون والقيد المحاسبي.
