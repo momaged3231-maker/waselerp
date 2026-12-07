@@ -9,6 +9,7 @@ import { useSession } from '@/lib/session';
 import { useLiveEvents } from '@/lib/live';
 import { isNetworkError, offlineQueue, useOfflineQueue } from '@/lib/offline';
 import { agentHealth, openDrawer, printReceipt } from '@/lib/print';
+import BarcodeScannerModal from '@/components/pos/BarcodeScannerModal';
 import { IconCash, IconCart, IconCheck, IconMinus, IconPlus, IconPrinter, IconSearch, IconTrash, IconX, IconGift, IconRefresh } from '@/components/POSIcons';
 
 type ItemUnit = {
@@ -60,6 +61,7 @@ export default function PosPage() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [warn, setWarn] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<any>(null);
   const [agentOnline, setAgentOnline] = useState<boolean | null>(null);
@@ -860,6 +862,7 @@ export default function PosPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 mb-2 text-xs">
+            <button className="btn-soft text-xs" data-testid="pos-camera" onClick={() => setScannerOpen(true)} title="مسح الباركود بالكاميرا">📷 مسح بالكاميرا</button>
             <span className={`badge ${queue.online ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${queue.online ? 'bg-emerald-500' : 'bg-rose-500'}`} />
               {queue.online ? 'متصل بالسيرفر' : 'أوفلاين'}
@@ -1615,6 +1618,7 @@ export default function PosPage() {
         </div>
       )}
       </div>
+      {scannerOpen && <BarcodeScannerModal onClose={() => setScannerOpen(false)} onItem={addItem} />}
     </AppShell>
   );
 }
