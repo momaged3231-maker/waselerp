@@ -59,6 +59,7 @@ export default function PosPage() {
   const [discountPct, setDiscountPct] = useState<number>(0);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [warn, setWarn] = useState('');
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<any>(null);
   const [agentOnline, setAgentOnline] = useState<boolean | null>(null);
@@ -99,7 +100,7 @@ export default function PosPage() {
   const [discountModes, setDiscountModes] = useState<Record<number, 'pct' | 'amount'>>({});
 
   async function loadHeld() {
-    apiFetch<any[]>('/pos/held').then(setHeldCarts).catch(() => {});
+    apiFetch<any[]>('/pos/held').then(setHeldCarts).catch(() => setWarn('تعذر تحميل السلال المعلقة — ستظهر عند تحديث الصفحة'));
   }
 
   async function findInvoice() {
@@ -225,7 +226,7 @@ export default function PosPage() {
     apiFetch('/catalog/warehouses').then((rows: any[]) => {
       setWarehouses(rows);
       if (rows.length) setWarehouseId(rows.find((r) => r.isDefault)?.warehouseId ?? rows[0].warehouseId);
-    }).catch(() => {});
+    }).catch(() => setError('تعذر تحميل المخازن — لا يمكن البيع بدون مخزن. حدّث الصفحة أو راجع البيانات الأساسية'));
     loadAccounts().then((rows) => {
       setCashAccountId((value) => value ?? rows[0]?.cashAccountId ?? null);
       setShiftAccountId((value) => value ?? rows[0]?.cashAccountId ?? null);
@@ -249,7 +250,7 @@ export default function PosPage() {
       let defOrder = Number(ctx?.defaultOrderType);
       if (ctx?.restaurantsEnabled === false && defOrder === 4) defOrder = 1;
       if ([1, 2, 3, 4].includes(defOrder)) setOrderType(defOrder);
-    }).catch(() => {});
+    }).catch(() => setWarn('تعذر تحميل ملف الطباعة — سيتم استخدام الإعدادات الافتراضية'));
     loadShift();
     agentHealth().then((health) => setAgentOnline(!!health?.ok)).catch(() => setAgentOnline(false));
   }, [session?.activeBranchId]);
@@ -280,7 +281,7 @@ export default function PosPage() {
     refreshTimer.current = setTimeout(() => {
       apiFetch(`/items?search=${encodeURIComponent(search)}&pageSize=40&partyId=${partyId ?? ''}`)
         .then((data: any) => setResults(data.items ?? []))
-        .catch(() => {});
+        .catch(() => setWarn('تعذر تحديث قائمة الأصناف — قد تكون القائمة قديمة'));
     }, 400);
   });
 
@@ -289,7 +290,7 @@ export default function PosPage() {
     const timer = setTimeout(() => {
       apiFetch(`/items?search=${encodeURIComponent(search)}&pageSize=40&partyId=${partyId ?? ''}`)
         .then((data: any) => setResults(data.items ?? []))
-        .catch(() => {});
+        .catch(() => setError('تعذر تحميل الأصناف — تحقق من الاتصال بالخادم'));
     }, 220);
     return () => clearTimeout(timer);
   }, [search, session?.activeBranchId, partyId, refreshKey]);
@@ -630,7 +631,7 @@ export default function PosPage() {
       searchRef.current?.focus();
       // Auto-print after saving (settings: AutoPrintReceipt, default on) — D5 makes it optional.
       if (printContext?.autoPrintReceipt !== false) {
-        window.setTimeout(() => printReceiptOf(detail).catch(() => {}), 400);
+        window.setTimeout(() => printReceiptOf(detail).catch(() => setWarn('تم البيع بنجاح — تعذرت الطباعة التلقائية، استخدم زر الطباعة')), 400);
       }
     } catch (error: any) {
       if (isNetworkError(error)) {
@@ -644,7 +645,7 @@ export default function PosPage() {
     } finally {
       setBusy(false);
       // The sale changes the drawer contents; keep the shift card in sync.
-      loadShift().catch(() => {});
+      loadShift().catch(() => setWarn('تعذر تحميل حالة الفترة'));
     }
   }
 
@@ -681,7 +682,7 @@ export default function PosPage() {
             showParty: ctx.receiptShowPartyName !== false,
             showTotals: ctx.receiptShowTotals !== false,
           }, printer, { width, copies: Number(ctx.receiptCopies ?? 1) });
-          if (ctx.autoOpenDrawer !== false) await openDrawer(printer).catch(() => {});
+          if (ctx.autoOpenDrawer !== false) await openDrawer(printer).catch(() => setWarn('تعذر فتح درج النقود تلقائيًا — افتحه من زر «فتح الدرج»'));
           return;
         } catch (error: any) {
           setPrintError(error?.message ?? 'فشلت الطباعة');
@@ -703,7 +704,7 @@ export default function PosPage() {
       setPrintContext(ctx);
       const def = Number(ctx?.defaultPaymentType);
       if ([1, 2, 3].includes(def)) setPaymentType(def);
-    }).catch(() => {});
+    }).catch(() => setWarn('تعذر تحديث ملف الطباعة — سيتم استخدام الإعدادات السابقة'));
   }
 
   async function printCurrentReceipt() {
@@ -902,6 +903,7 @@ export default function PosPage() {
                 <button
                   key={item.itemId}
                   type="button"
+                  data-testid={`pos-item-${item.itemId}`}
                   onClick={() => addItem(item)}
                   className="pos-item-card text-right rounded-2xl border border-slate-200 bg-white p-3 hover:border-brand-500 hover:shadow-lift active:scale-[0.98] transition shadow-sm flex flex-col gap-1.5"
                 >
@@ -938,7 +940,7 @@ export default function PosPage() {
                 )}
               </h2>
               <div className="flex items-center gap-2">
-                <button className="btn-soft text-xs" onClick={() => openDrawer().catch(() => {})} aria-label="فتح درج النقود" title="فتح درج النقود">فتح الدرج</button>
+                <button className="btn-soft text-xs" onClick={() => openDrawer().catch((e: any) => setWarn('تعذر فتح الدرج: ' + (e?.message ?? 'خطأ غير معروف')))} aria-label="فتح درج النقود" title="فتح درج النقود">فتح الدرج</button>
                 <button className="btn-soft text-xs" onClick={clearCart}>إفراغ</button>
               </div>
             </div>
@@ -1355,13 +1357,16 @@ export default function PosPage() {
             </div>
           )}
           {message && (
-            <div className="mt-2 rounded-xl bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-200">{message}</div>
+            <div className="mt-2 rounded-xl bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-200" data-testid="pos-message">{message}</div>
           )}
           {error && (
-            <div className="mt-2 rounded-xl bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-200">{error}</div>
+            <div className="mt-2 rounded-xl bg-rose-50 text-rose-700 text-sm px-3 py-2 border border-rose-200" data-testid="pos-error">{error}</div>
+          )}
+          {warn && (
+            <div className="mt-2 rounded-xl bg-amber-50 text-amber-700 text-sm px-3 py-2 border border-amber-200" data-testid="pos-warn">{warn}</div>
           )}
 
-          <button className="btn-success w-full mt-2 py-2.5 text-sm" onClick={openPayment} disabled={busy || !cart.length}>
+          <button className="btn-success w-full mt-2 py-2.5 text-sm" data-testid="pos-complete" onClick={openPayment} disabled={busy || !cart.length}>
             {busy ? 'جارٍ الحفظ…' : `إتمام البيع — ${formatMoney(totals.total)}`}
           </button>
           {cart.length > 0 && (
