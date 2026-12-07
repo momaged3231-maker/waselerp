@@ -64,7 +64,29 @@ export default function BarcodeScannerModal({ onClose, onItem }: {
     let cancelled = false;
     setMsg(null); setManual(''); setCameraError('');
     lastRef.current = { code: '', at: 0 };
-    if (!('BarcodeDetector' in window)) { setSupported(false); return; }
+    // Windows desktop Chrome has no native BarcodeDetector — use ZXing there.
+    let zxingControls: any = null;
+    if (!('BarcodeDetector' in window)) {
+      (async () => {
+        try {
+          const { BrowserMultiFormatReader } = await import('@zxing/browser');
+          const reader = new BrowserMultiFormatReader();
+          zxingControls = await reader.decodeFromVideoDevice(
+            undefined, videoRef.current as HTMLVideoElement, (result) => {
+              const text = result?.getText?.();
+              if (text) handleScan(text);
+            });
+        } catch (e: any) {
+          setCameraError('تعذر تشغيل المسح بالكاميرا على هذا المتصفح — استخدم الإدخال اليدوي بالأسفل');
+        }
+      })();
+      return () => {
+        cancelled = true;
+        try { zxingControls?.stop(); } catch {}
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      };
+    }
     // Detection loop starts synchronously — never waits on camera permission.
     let detector: any;
     try { detector = new (window as any).BarcodeDetector({ formats: FORMATS }); }

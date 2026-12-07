@@ -73,11 +73,14 @@ test('unknown barcode shows clear Arabic message', async ({ page }) => {
   await expect(page.getByTestId('scanner-msg')).toContainText('لا يوجد صنف بالباركود: NOPE-9');
 });
 
-test('unsupported browser shows manual-input fallback', async ({ page }) => {
+test('no BarcodeDetector uses ZXing; camera failure shows manual fallback', async ({ page }) => {
   await page.addInitScript(() => { delete (window as any).BarcodeDetector; });
   await page.goto('/pos');
+  await page.evaluate(() => {
+    (navigator as any).mediaDevices.getUserMedia = async () => { throw new Error('camera denied'); };
+  });
   await page.getByTestId('pos-camera').click();
-  await expect(page.getByTestId('scanner-unsupported')).toBeVisible();
+  await expect(page.getByTestId('scanner-camera-error')).toContainText('الإدخال اليدوي');
   await expect(page.getByTestId('scanner-manual')).toBeVisible();
 });
 
