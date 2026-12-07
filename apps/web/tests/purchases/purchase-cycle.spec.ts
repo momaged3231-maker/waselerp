@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+﻿import { test, expect } from '@playwright/test';
 import { signIn } from '../helpers';
 
 const suppliers = [{ partyId: 7, name: 'مورد الاختبار' }];
@@ -19,6 +19,8 @@ function mockCommon(page: any, captured: any) {
   page.route('**/api/parties?type=2**', (r: any) => r.fulfill({ json: suppliers }));
   page.route('**/api/items?pageSize=500**', (r: any) => r.fulfill({ json: items }));
   page.route('**/api/catalog/warehouses**', (r: any) => r.fulfill({ json: warehouses }));
+  page.route('**/api/treasury/accounts**', (r: any) => r.fulfill({ json: [{ cashAccountId: 5, name: 'الصندوق' }] }));
+  page.route('**/api/tax-categories**', (r: any) => r.fulfill({ json: [{ code: 'standard', rate: 14, isDefault: true }] }));
   page.route('**/api/purchases/receipts?limit=200**', (r: any) => r.fulfill({ json: [receipt] }));
   page.route('**/api/purchases/receipts/201**', (r: any) => r.fulfill({ json: receiptDetail }));
   page.route('**/api/orders?type=2**', (r: any) => r.fulfill({ json: captured.orderCreated ? [order] : [] }));
@@ -68,9 +70,10 @@ test('positive: purchase order -> GRN -> purchase invoice with receipt link', as
   await page.goto('/invoices');
   await expect(page.getByTestId('new-purchase-invoice')).toBeVisible();
   await page.getByTestId('new-purchase-invoice').click();
-  await page.getByTestId('pi-supplier').selectOption('7');
+  await page.getByTestId('pi-supplier-input').fill('مورد');
+  await page.getByTestId('pi-supplier-option-7').click();
   await page.getByTestId('pi-receipt').selectOption('201');
-  await expect(page.getByTestId('purchase-invoice-modal')).toContainText('شاشة اختبار');
+  await expect(page.getByTestId('pi-item-input-0')).toHaveValue('شاشة اختبار');
   await page.getByTestId('pi-save').click();
   await expect(page.getByText('P-2026-000301')).toBeVisible();
   expect(captured.invoiceBody.invoiceType).toBe(2);
@@ -91,8 +94,11 @@ test('negative: API 400 is visible in both purchase forms (no silent failure)', 
   await page.goto('/invoices');
   page.route('**/api/sales/invoices', (r: any) => r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: 'الكمية يجب أن تكون أكبر من صفر', statusCode: 400 }) }));
   await page.getByTestId('new-purchase-invoice').click();
-  await page.getByTestId('pi-supplier').selectOption('7');
-  await page.getByTestId('pi-item-0').selectOption('11');
+  await page.getByTestId('pi-supplier-input').fill('مورد');
+  await page.getByTestId('pi-supplier-option-7').click();
+  await page.getByTestId('pi-item-input-0').fill('شاشة');
+  await page.getByTestId('pi-item-option-0-11').click();
   await page.getByTestId('pi-save').click();
   await expect(page.getByTestId('pi-error')).toContainText('الكمية يجب أن تكون أكبر من صفر');
 });
+
