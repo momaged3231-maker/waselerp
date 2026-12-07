@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/api';
+import { DecodeHintType } from '@zxing/library';
 
 /** Common retail barcode formats; retried without formats if the browser rejects the list. */
 const FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code'];
@@ -70,12 +71,30 @@ export default function BarcodeScannerModal({ onClose, onItem }: {
       (async () => {
         try {
           const { BrowserMultiFormatReader } = await import('@zxing/browser');
-          const reader = new BrowserMultiFormatReader();
-          zxingControls = await reader.decodeFromVideoDevice(
-            undefined, videoRef.current as HTMLVideoElement, (result) => {
+          const hints = new Map<any, any>();
+          hints.set(DecodeHintType.TRY_HARDER, true);
+          const reader = new BrowserMultiFormatReader(hints);
+          let misses = 0;
+          zxingControls = await reader.decodeFromConstraints(
+            {
+              video: {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: 1920 },
+                height: { ideal: 1080 },
+                focusMode: 'continuous' as any,
+              } as any,
+              audio: false,
+            } as any,
+            videoRef.current as HTMLVideoElement,
+            (result, err) => {
               const text = result?.getText?.();
-              if (text) handleScan(text);
-            });
+              if (text) { misses = 0; handleScan(text); return; }
+              if (err) {
+                misses++;
+                if (misses === 25) setMsg({ kind: 'err', text: 'لم يتم التعرف على الباركود — قرّب الكاميرا واجعل الباركود في المنتصف ومستقيمًا، أو اكتب الكود يدويًا' });
+              }
+            },
+          );
         } catch (e: any) {
           setCameraError('تعذر تشغيل المسح بالكاميرا على هذا المتصفح — استخدم الإدخال اليدوي بالأسفل');
         }
@@ -160,7 +179,7 @@ export default function BarcodeScannerModal({ onClose, onItem }: {
           />
         </label>
 
-        <p className="text-[11px] text-slate-400 mt-3">وجّه الكاميرا للباركود — كل مسح ناجح يضيف الصنف للسلة تلقائياً مع صوت تأكيد، وتكرار نفس الصنف يزيد الكمية.</p>
+        <p className="text-[11px] text-slate-400 mt-3">قرّب الكاميرا واجعل الباركود في المنتصف ومستقيمًا — كل مسح ناجح يضيف الصنف للسلة تلقائياً مع صوت تأكيد، وتكرار نفس الصنف يزيد الكمية.</p>
       </div>
     </div>
   );
