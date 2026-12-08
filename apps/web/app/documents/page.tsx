@@ -5,7 +5,7 @@ import AppShell from '@/components/AppShell';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDateWithRecordedTime, useDisplayTimezone } from '@/lib/time';
 import { useSession } from '@/lib/session';
-import { DocumentCreateModal } from '@/components/GapForms';
+import DocumentCreateModal from '@/components/screens/DocumentCreateModal';
 
 type Tab = 'quotations' | 'orders' | 'shipments';
 

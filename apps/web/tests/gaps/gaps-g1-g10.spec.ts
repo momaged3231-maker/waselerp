@@ -59,8 +59,10 @@ test.beforeEach(async ({ page }) => { signIn(page); await mockAll(page); });
 test('G1: create quotation from /documents', async ({ page }) => {
   await page.goto('/documents');
   await page.getByTestId('new-document').click();
-  await page.getByTestId('dc-party').selectOption('3');
-  await page.getByTestId('dc-item-0').selectOption('11');
+  await page.getByTestId('dc-party-input').fill('عميل');
+  await page.getByTestId('dc-party-option-3').click();
+  await page.getByTestId('dc-item-input-0').fill('صنف');
+  await page.getByTestId('dc-item-option-0-11').click();
   await page.getByTestId('dc-save').click();
   await expect(page.getByText('تم حفظ المستند')).toBeVisible();
   expect(captured.quotations).toBeTruthy();

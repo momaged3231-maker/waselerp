@@ -118,14 +118,16 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
     }
   }
 
-  async function save() {
+  async function save(opts?: { party?: boolean; items?: boolean }) {
     setError(''); setToast('');
+    const allowParty = opts?.party ?? confirmNewSupplier;
+    const allowItems = opts?.items ?? confirmNewItems;
     if (!partyId && !supplierText.trim()) { setError('اكتب اسم المورد أو اختر من الترشيحات'); return; }
     if (lines.some((l) => !(l.quantity > 0))) { setError('الكمية يجب أن تكون أكبر من صفر'); return; }
     if (lines.some((l) => !l.itemId && !l.itemText.trim())) { setError('أدخل اسم الصنف لكل سطر'); return; }
 
-    if (!partyId && !confirmNewSupplier) { setConfirmNewSupplier(true); return; }
-    if (lines.some((l) => !l.itemId) && !confirmNewItems) { setConfirmNewItems(true); return; }
+    if (!partyId && !allowParty) { setConfirmNewSupplier(true); return; }
+    if (lines.some((l) => !l.itemId) && !allowItems) { setConfirmNewItems(true); return; }
 
     setSaving(true);
     try {
@@ -308,7 +310,7 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
           <div className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm" data-testid="pi-new-supplier-confirm">
             المورد «{supplierText}» غير موجود. هل تريد إضافته لقائمة الموردين وحفظ الفاتورة؟
             <div className="flex gap-2 mt-2">
-              <button type="button" className="btn-primary" data-testid="pi-new-supplier-yes" onClick={() => { setConfirmNewSupplier(false); void save(); }}>نعم، أضف المورد</button>
+              <button type="button" className="btn-primary" data-testid="pi-new-supplier-yes" onClick={() => { setConfirmNewSupplier(false); void save({ party: true }); }}>نعم، أضف المورد</button>
               <button type="button" className="btn-soft" onClick={() => setConfirmNewSupplier(false)}>إلغاء</button>
             </div>
           </div>
@@ -317,7 +319,7 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
           <div className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm" data-testid="pi-new-items-confirm">
             فيه أصناف غير موجودة — سيتم إنشاؤها تلقائيًا بتكلفة السطر. هل تتابع؟
             <div className="flex gap-2 mt-2">
-              <button type="button" className="btn-primary" data-testid="pi-new-items-yes" onClick={() => { setConfirmNewItems(false); void save(); }}>نعم، أنشئ الأصناف</button>
+              <button type="button" className="btn-primary" data-testid="pi-new-items-yes" onClick={() => { setConfirmNewItems(false); void save({ party: true, items: true }); }}>نعم، أنشئ الأصناف</button>
               <button type="button" className="btn-soft" onClick={() => setConfirmNewItems(false)}>إلغاء</button>
             </div>
           </div>
@@ -331,7 +333,7 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
           </div>
           <div className="flex gap-2">
             <button type="button" className="btn-soft" data-testid="pi-park" onClick={parkDraft}>تأجيل (حفظ محلي)</button>
-            <button type="button" className="btn-primary" data-testid="pi-save" disabled={saving} onClick={save}>{saving ? 'جارٍ الحفظ…' : 'حفظ الفاتورة'}</button>
+            <button type="button" className="btn-primary" data-testid="pi-save" disabled={saving} onClick={() => void save()}>{saving ? 'جارٍ الحفظ…' : 'حفظ الفاتورة'}</button>
             <button type="button" className="btn-soft" onClick={onClose}>إلغاء</button>
           </div>
         </div>
