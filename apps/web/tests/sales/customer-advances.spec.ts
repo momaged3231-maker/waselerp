@@ -25,6 +25,32 @@ test('positive: advances list + detail modal + create modal', async ({ page }) =
   await expect(page.getByText('دفعة مقدمة جديدة')).toBeVisible();
 });
 
+test('create advance on empty DB: type new customer, confirm, save via API', async ({ page }) => {
+  await page.route('**/api/parties?type=1**', (r) => r.fulfill({ json: [] }));
+  await page.route('**/api/treasury/accounts**', (r) => r.fulfill({ json: [{ cashAccountId: 1, name: 'الخزينة الرئيسية', type: 1 }] }));
+  let createdParty: any = null;
+  let savedAdvance: any = null;
+  await page.route('**/api/parties', (r) => {
+    if (r.request().method() === 'POST') { createdParty = r.request().postDataJSON(); return r.fulfill({ json: { partyId: 9 } }); }
+    return r.fulfill({ json: [] });
+  });
+  await page.route('**/api/sales/customer-advances', (r) => {
+    if (r.request().method() === 'POST') { savedAdvance = r.request().postDataJSON(); return r.fulfill({ json: { advanceId: 2 } }); }
+    return r.fulfill({ json: [] });
+  });
+  await page.goto('/sales/customer-advances');
+  await page.getByRole('button', { name: 'دفعة جديدة' }).click();
+  await page.getByTestId('adv-party-input').fill('عميل جديد');
+  await page.getByTestId('adv-amount').fill('500');
+  await page.getByTestId('adv-save').click();
+  await expect(page.getByTestId('adv-new-party-confirm')).toContainText('عميل جديد');
+  await page.getByTestId('adv-new-party-yes').click();
+  await expect.poll(() => savedAdvance, { timeout: 10_000 }).toBeTruthy();
+  expect(createdParty).toMatchObject({ name: 'عميل جديد', partyType: 1 });
+  expect(savedAdvance.partyId).toBe(9);
+  expect(savedAdvance.amount).toBe(500);
+});
+
 test('negative: API failure shows error', async ({ page }) => {
   await page.route('**/api/parties?type=1**', (r) => r.fulfill({ json: [] }));
   await page.route('**/api/treasury/accounts**', (r) => r.fulfill({ json: [] }));

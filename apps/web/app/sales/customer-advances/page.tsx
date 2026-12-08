@@ -30,16 +30,19 @@ export default function CustomerAdvancesPage() {
   const [detail, setDetail] = useState<any>(null);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [form, setForm] = useState({ partyId: 0, amount: '', cashAccountId: 0, advanceDate: new Date().toISOString().slice(0, 10), notes: '' });
+  const [partyText, setPartyText] = useState('');
+  const [confirmNewParty, setConfirmNewParty] = useState(false);
+  const [advToast, setAdvToast] = useState('');
   const [applyForm, setApplyForm] = useState({ invoiceId: 0, amount: '' });
 
   useEffect(() => {
-    Promise.all([
-      apiFetch<any>('/parties?type=1&pageSize=500'),
-      apiFetch<any>('/treasury/accounts'),
-    ]).then(([p, a]) => {
+    const loadSafe = async (url: string) => { try { return await apiFetch<any>(url); } catch { return null; } };
+    Promise.all([loadSafe('/parties?type=1&pageSize=500'), loadSafe('/treasury/accounts')]).then(([p, a]) => {
       setParties(Array.isArray(p) ? p : (p?.items ?? []));
-      setAccounts(Array.isArray(a) ? a : (a?.items ?? []));
-    }).catch((e) => setError(e?.message ?? 'تعذّر تحميل بيانات العميل أو الخزينة'));
+      const list = Array.isArray(a) ? a : (a?.items ?? []);
+      setAccounts(list);
+      setForm((f) => f.cashAccountId ? f : { ...f, cashAccountId: Number(list[0]?.cashAccountId ?? 0) });
+    });
   }, []);
 
   const load = useCallback(async () => {
@@ -65,19 +68,28 @@ export default function CustomerAdvancesPage() {
     } catch (e: any) { setError(e?.message ?? 'تعذّر تحميل التفاصيل'); }
   }
 
-  async function createAdvance() {
+  async function createAdvance(opts?: { party?: boolean }) {
     setError(''); setMessage('');
+    const allowParty = opts?.party ?? confirmNewParty;
+    if (!form.partyId && !partyText.trim()) { setError('اكتب اسم العميل أو اختر من الترشيحات'); return; }
     if (!(Number(form.amount) > 0)) { setError('المبلغ يجب أن يكون أكبر من صفر'); return; }
+    if (!form.partyId && !allowParty) { setConfirmNewParty(true); return; }
     try {
+      let partyId = form.partyId;
+      if (!partyId) {
+        const created = await apiFetch<any>('/parties', { method: 'POST', body: { name: partyText.trim(), partyType: 1 } });
+        partyId = Number(created.partyId);
+      }
       await apiFetch('/sales/customer-advances', {
         method: 'POST',
         body: {
-          partyId: form.partyId, amount: Number(form.amount),
+          partyId, amount: Number(form.amount),
           cashAccountId: form.cashAccountId, advanceDate: form.advanceDate,
           notes: form.notes || null,
         },
       });
       setShowCreate(false);
+      setPartyText(''); setConfirmNewParty(false);
       setForm({ partyId: 0, amount: '', cashAccountId: 0, advanceDate: new Date().toISOString().slice(0, 10), notes: '' });
       setMessage('تم تسجيل الدفعة المقدمة');
       await load();
@@ -138,20 +150,36 @@ export default function CustomerAdvancesPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="card p-4 w-full max-w-lg space-y-3">
             <h2 className="font-bold">دفعة مقدمة جديدة</h2>
-            <label className="block"><span className="text-sm">العميل</span>
-              <select className="input w-full" value={form.partyId} onChange={(e) => setForm({ ...form, partyId: Number(e.target.value) })}>
-                <option value={0}>— اختر —</option>{parties.map((p) => <option key={p.partyId} value={p.partyId}>{p.name}</option>)}
-              </select></label>
-            <label className="block"><span className="text-sm">المبلغ</span><input type="number" className="input w-full" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label>
+            <div className="relative"><label className="block"><span className="text-sm">العميل (اكتب ليظهر الترشيح)</span>
+              <input className="input w-full" data-testid="adv-party-input" value={partyText}
+                onChange={(e) => { setPartyText(e.target.value); setForm({ ...form, partyId: 0 }); setConfirmNewParty(false); }}
+                placeholder="ابدأ بكتابة حرف…" />
+            </label>
+              {partyText.trim() && !form.partyId && parties.filter((p) => String(p.name).includes(partyText.trim())).slice(0, 6).length > 0 && (
+                <div className="absolute z-10 w-full bg-white border border-slate-200 rounded-lg shadow-lg" data-testid="adv-party-suggestions">
+                  {parties.filter((p) => String(p.name).includes(partyText.trim())).slice(0, 6).map((p) => (
+                    <button type="button" key={p.partyId} className="block w-full text-right px-3 py-2 text-sm hover:bg-slate-50" data-testid={`adv-party-option-${p.partyId}`}
+                      onClick={() => { setForm({ ...form, partyId: Number(p.partyId) }); setPartyText(String(p.name)); }}>{p.name}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <label className="block"><span className="text-sm">المبلغ</span><input type="number" className="input w-full" data-testid="adv-amount" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label>
             <label className="block"><span className="text-sm">حساب الخزينة/البنك</span>
               <select className="input w-full" value={form.cashAccountId} onChange={(e) => setForm({ ...form, cashAccountId: Number(e.target.value) })}>
                 <option value={0}>— اختر —</option>{accounts.map((a) => <option key={a.cashAccountId} value={a.cashAccountId}>{a.name}{a.glAccountCode ? ` (${a.glAccountCode})` : ''}</option>)}
               </select></label>
             <label className="block"><span className="text-sm">التاريخ</span><input type="date" className="input w-full" value={form.advanceDate} onChange={(e) => setForm({ ...form, advanceDate: e.target.value })} /></label>
             <label className="block"><span className="text-sm">ملاحظات</span><input className="input w-full" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
+            {confirmNewParty && <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm" data-testid="adv-new-party-confirm">
+              العميل «{partyText}» غير موجود — هل تضيفه للعملاء وتحفظ الدفعة؟
+              <div className="flex gap-2 mt-2">
+                <button className="btn" data-testid="adv-new-party-yes" onClick={() => { setConfirmNewParty(false); void createAdvance({ party: true }); }}>نعم</button>
+                <button className="btn-soft" onClick={() => setConfirmNewParty(false)}>إلغاء</button>
+              </div></div>}
             <div className="flex gap-2 justify-end">
               <button className="btn" onClick={() => setShowCreate(false)}>إلغاء</button>
-              <button className="btn" onClick={createAdvance}>حفظ</button>
+              <button className="btn" data-testid="adv-save" onClick={() => void createAdvance()}>حفظ</button>
             </div>
           </div>
         </div>
