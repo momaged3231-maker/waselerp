@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import EntityCombobox from '@/components/forms/EntityCombobox';
 
 type Supplier = { partyId: number; name: string };
 type Claim = {
@@ -33,7 +34,7 @@ export default function ClaimsPage() {
   useEffect(() => {
     apiFetch<Supplier[] | { items: Supplier[] }>('/parties?type=2&pageSize=500')
       .then((r) => setSuppliers(Array.isArray(r) ? r : (r?.items ?? [])))
-      .catch(() => {});
+      .catch((e: any) => setError(e?.message ?? 'تعذّر تحميل الموردين — يمكنك كتابة الاسم يدويًا'));
   }, []);
 
   const load = useCallback(async () => {
@@ -47,6 +48,8 @@ export default function ClaimsPage() {
 
   async function createClaim() {
     setError(''); setMessage('');
+    if (!form.partyId) { setError('اكتب اسم المورد أو اختر من الترشيحات'); return; }
+    if (!(Number(form.amount) > 0)) { setError('المبلغ يجب أن يكون أكبر من صفر'); return; }
     try {
       await apiFetch('/purchases/claims', {
         method: 'POST',
@@ -118,19 +121,19 @@ export default function ClaimsPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="card p-4 w-full max-w-lg space-y-3">
             <h2 className="font-bold">مطالبة جديدة</h2>
-            <label className="block"><span className="text-sm">المورد</span>
-              <select className="input w-full" value={form.partyId} onChange={(e) => setForm({ ...form, partyId: Number(e.target.value) })}>
-                <option value={0}>— اختر —</option>{suppliers.map((s) => <option key={s.partyId} value={s.partyId}>{s.name}</option>)}
-              </select></label>
+            <div className="block"><span className="text-sm">المورد (اكتب ليظهر الترشيح)</span>
+              <div className="mt-1"><EntityCombobox kind="parties" partyType={2} testid="cl-supplier"
+                rows={suppliers} value={form.partyId} onChange={(id) => setForm((f) => ({ ...f, partyId: id }))} /></div>
+            </div>
             <label className="block"><span className="text-sm">نوع المطالبة</span>
               <select className="input w-full" value={form.claimType} onChange={(e) => setForm({ ...form, claimType: Number(e.target.value) })}>
                 {Object.entries(CLAIM_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select></label>
-            <label className="block"><span className="text-sm">المبلغ</span><input type="number" className="input w-full" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label>
+            <label className="block"><span className="text-sm">المبلغ</span><input type="number" className="input w-full" data-testid="cl-amount" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label>
             <label className="block"><span className="text-sm">ملاحظات</span><input className="input w-full" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
             <div className="flex gap-2 justify-end">
               <button className="btn" onClick={() => setShowCreate(false)}>إلغاء</button>
-              <button className="btn" onClick={createClaim}>حفظ</button>
+              <button className="btn" data-testid="cl-save" onClick={() => void createClaim()}>حفظ</button>
             </div>
           </div>
         </div>

@@ -53,8 +53,10 @@ test('positive: purchase order -> GRN -> purchase invoice with receipt link', as
   await page.goto('/purchases/purchase-orders');
   await expect(page.getByTestId('new-po')).toBeVisible();
   await page.getByTestId('new-po').click();
-  await page.getByTestId('po-supplier').selectOption('7');
-  await page.getByTestId('po-item-0').selectOption('11');
+  await page.getByTestId('po-supplier-input').fill('مورد');
+  await page.getByTestId('po-supplier-option-7').click();
+  await page.getByTestId('po-item-0-input').fill('شاشة');
+  await page.getByTestId('po-item-0-option-11').click();
   await page.getByTestId('po-save').click();
   await expect(page.getByText('تم إنشاء أمر الشراء')).toBeVisible();
   expect(captured.orderBody.orderType).toBe(2);
@@ -86,8 +88,10 @@ test('negative: API 400 is visible in both purchase forms (no silent failure)', 
   page.route('**/api/orders', (r: any) => r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ message: 'المورد مطلوب', statusCode: 400 }) }));
   await page.goto('/purchases/purchase-orders');
   await page.getByTestId('new-po').click();
-  await page.getByTestId('po-supplier').selectOption('7');
-  await page.getByTestId('po-item-0').selectOption('11');
+  await page.getByTestId('po-supplier-input').fill('مورد');
+  await page.getByTestId('po-supplier-option-7').click();
+  await page.getByTestId('po-item-0-input').fill('شاشة');
+  await page.getByTestId('po-item-0-option-11').click();
   await page.getByTestId('po-save').click();
   await expect(page.getByTestId('po-error')).toContainText('المورد مطلوب');
 

@@ -3,14 +3,19 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { apiFetch } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import EntityCombobox from '@/components/forms/EntityCombobox';
 
 type Party = { partyId: number; name: string };
 type Item = { itemId: number; name: string; code: string; baseUnitId?: number; costPrice?: number };
 type Warehouse = { warehouseId: number; name: string };
-type Line = { itemId: number; unitId: number; quantity: number; unitPrice: number; taxPct: number };
+type Line = { itemId: number; itemText: string; unitId: number; quantity: number; unitPrice: number; taxPct: number };
 type OrderLine = { lineId: number; itemId: number; itemName?: string; quantity: number; deliveredQty: number; unitPrice: number };
 
 const norm = <T,>(r: any): T[] => (Array.isArray(r) ? r : (r?.items ?? r?.rows ?? [])) as T[];
+const todayISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 function usePurchaseData() {
   const [parties, setParties] = useState<Party[]>([]);
@@ -18,13 +23,18 @@ function usePurchaseData() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [error, setError] = useState('');
   useEffect(() => {
+    const failed: string[] = [];
+    const load = async (url: string, label: string) => {
+      try { return await apiFetch<any>(url); } catch { failed.push(label); return null; }
+    };
     Promise.all([
-      apiFetch<any>('/parties?type=2&pageSize=500'),
-      apiFetch<any>('/items?pageSize=500'),
-      apiFetch<any>('/catalog/warehouses'),
+      load('/parties?type=2&pageSize=500', 'الموردين'),
+      load('/items?pageSize=500', 'الأصناف'),
+      load('/catalog/warehouses', 'المخازن'),
     ]).then(([p, i, w]) => {
       setParties(norm<Party>(p)); setItems(norm<Item>(i)); setWarehouses(norm<Warehouse>(w));
-    }).catch((e: any) => setError(e?.message ?? 'تعذّر تحميل البيانات الأساسية'));
+      if (failed.length) setError(`تعذّر تحميل: ${failed.join('، ')} — يمكنك كتابة الاسم يدويًا`);
+    });
   }, []);
   return { parties, items, warehouses, error };
 }
@@ -47,15 +57,15 @@ export function NewPurchaseOrderModal({ onClose, onDone }: { onClose: () => void
   const { parties, items, warehouses, error: loadError } = usePurchaseData();
   const [partyId, setPartyId] = useState(0);
   const [warehouseId, setWarehouseId] = useState(0);
-  const [orderDate, setOrderDate] = useState('');
-  const [lines, setLines] = useState<Line[]>([{ itemId: 0, unitId: 1, quantity: 1, unitPrice: 0, taxPct: 14 }]);
+  const [orderDate, setOrderDate] = useState(todayISO());
+  const [lines, setLines] = useState<Line[]>([{ itemId: 0, itemText: '', unitId: 1, quantity: 1, unitPrice: 0, taxPct: 14 }]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
   async function save() {
     setError('');
-    if (!partyId) { setError('اختر المورد'); return; }
-    if (!lines.length || lines.some((l) => !l.itemId || !(l.quantity > 0))) { setError('أضف صنفًا بكمية صحيحة'); return; }
+    if (!partyId) { setError('اكتب اسم المورد أو اختر من الترشيحات'); return; }
+    if (!lines.length || lines.some((l) => !l.itemId || !(l.quantity > 0))) { setError('اكتب اسم الصنف أو اختر من الترشيحات، وأدخل كمية صحيحة'); return; }
     setSaving(true);
     try {
       await apiFetch('/orders', { method: 'POST', body: {
@@ -74,38 +84,43 @@ export function NewPurchaseOrderModal({ onClose, onDone }: { onClose: () => void
     <Modal title="أمر شراء جديد" onClose={onClose}>
       {loadError && <p className="text-sm text-rose-600 mb-2">{loadError}</p>}
       <div className="grid sm:grid-cols-3 gap-3 mb-4">
-        <label className="text-sm">المورد
-          <select className="input w-full mt-1" data-testid="po-supplier" value={partyId} onChange={(e) => setPartyId(Number(e.target.value))}>
-            <option value={0}>—</option>
-            {parties.map((p) => <option key={p.partyId} value={p.partyId}>{p.name}</option>)}
-          </select>
-        </label>
+        <div className="text-sm">المورد
+          <div className="mt-1"><EntityCombobox kind="parties" partyType={2} testid="po-supplier"
+            rows={parties} value={partyId} onChange={(id) => setPartyId(id)} /></div>
+        </div>
         <label className="text-sm">المخزن
           <select className="input w-full mt-1" value={warehouseId} onChange={(e) => setWarehouseId(Number(e.target.value))}>
             <option value={0}>الافتراضي</option>
             {warehouses.map((w) => <option key={w.warehouseId} value={w.warehouseId}>{w.name}</option>)}
           </select>
         </label>
-        <label className="text-sm">التاريخ
-          <input className="input w-full mt-1" type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
+        <label className="text-sm">التاريخ (اليوم افتراضيًا، قابل للتعديل)
+          <input className="input w-full mt-1" type="date" data-testid="po-date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
         </label>
       </div>
       <div className="table-wrap"><table className="table w-full">
         <thead><tr><th>الصنف</th><th>الكمية</th><th>سعر الشراء</th><th>ضريبة %</th><th></th></tr></thead>
         <tbody>
           {lines.map((l, i) => <tr key={i}>
-            <td><select className="input py-1 text-xs w-full" data-testid={`po-item-${i}`} value={l.itemId}
-              onChange={(e) => { const it = items.find((x) => x.itemId === Number(e.target.value)); patch(i, 'itemId', Number(e.target.value)); if (it) { patch(i, 'unitId', it.baseUnitId ?? 1); patch(i, 'unitPrice', Number(it.costPrice ?? 0)); } }}>
-              <option value={0}>—</option>{items.map((it) => <option key={it.itemId} value={it.itemId}>{it.name} ({it.code})</option>)}
-            </select></td>
-            <td><input className="input py-1 text-xs w-24" type="number" min="0.001" step="0.001" value={l.quantity} onChange={(e) => patch(i, 'quantity', Number(e.target.value))} /></td>
-            <td><input className="input py-1 text-xs w-28" type="number" min="0" step="0.01" value={l.unitPrice} onChange={(e) => patch(i, 'unitPrice', Number(e.target.value))} /></td>
+            <td><EntityCombobox kind="items" testid={`po-item-${i}`} rows={items}
+              costPrice={l.unitPrice} sellPrice={l.unitPrice} value={l.itemId}
+              onChange={(id, name) => { const it = items.find((x) => x.itemId === id); setLines((ls) => ls.map((row, j) => j === i ? { ...row, itemId: id, itemText: name, unitId: it?.baseUnitId ?? row.unitId, unitPrice: Number(it?.costPrice ?? row.unitPrice) } : row)); }} /></td>
+            <td><div className="flex items-center gap-1">
+              <button type="button" className="btn-soft px-2 py-1" data-testid={`po-qty-dec-${i}`} onClick={() => patch(i, 'quantity', Math.max(0.001, Number(l.quantity) - 1))}>−</button>
+              <input className="input py-1 text-xs w-16" type="number" min="0.001" step="0.001" data-testid={`po-qty-${i}`} value={l.quantity} onChange={(e) => patch(i, 'quantity', Number(e.target.value))} />
+              <button type="button" className="btn-soft px-2 py-1" data-testid={`po-qty-inc-${i}`} onClick={() => patch(i, 'quantity', Number(l.quantity) + 1)}>+</button>
+            </div></td>
+            <td><div className="flex items-center gap-1">
+              <button type="button" className="btn-soft px-2 py-1" data-testid={`po-price-dec-${i}`} onClick={() => patch(i, 'unitPrice', Math.max(0, Number(l.unitPrice) - 1))}>−</button>
+              <input className="input py-1 text-xs w-16" type="number" min="0" step="0.01" data-testid={`po-price-${i}`} value={l.unitPrice} onChange={(e) => patch(i, 'unitPrice', Number(e.target.value))} />
+              <button type="button" className="btn-soft px-2 py-1" data-testid={`po-price-inc-${i}`} onClick={() => patch(i, 'unitPrice', Number(l.unitPrice) + 1)}>+</button>
+            </div></td>
             <td><input className="input py-1 text-xs w-20" type="number" min="0" step="0.01" value={l.taxPct} onChange={(e) => patch(i, 'taxPct', Number(e.target.value))} /></td>
             <td><button className="text-rose-600 text-xs" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>حذف</button></td>
           </tr>)}
         </tbody>
       </table></div>
-      <button className="btn-soft mt-3 text-xs" data-testid="po-add-line" onClick={() => setLines((ls) => [...ls, { itemId: 0, unitId: 1, quantity: 1, unitPrice: 0, taxPct: 14 }])}>+ سطر</button>
+      <button className="btn-soft mt-3 text-xs" data-testid="po-add-line" onClick={() => setLines((ls) => [...ls, { itemId: 0, itemText: '', unitId: 1, quantity: 1, unitPrice: 0, taxPct: 14 }])}>+ سطر</button>
       {error && <p className="text-sm text-rose-600 mt-3" data-testid="po-error">{error}</p>}
       <div className="flex gap-2 mt-4">
         <button className="btn-primary" data-testid="po-save" disabled={saving} onClick={save}>{saving ? 'جارٍ الحفظ…' : 'حفظ الأمر'}</button>
