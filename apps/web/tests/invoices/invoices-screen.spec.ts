@@ -16,6 +16,7 @@ function mockList(page: Page, status = 200) {
 }
 
 test.beforeEach(async ({ page }) => {
+  delete captured.print;
   await signIn(page);
   await mockList(page);
   page.route('**/api/sales/invoices/9', (r) => {
@@ -65,6 +66,27 @@ test('negative: edit API 400 shows the Arabic message', async ({ page }) => {
   await page.getByTestId('inv-edit').click();
   await page.getByTestId('inv-edit-save').click();
   await expect(page.getByTestId('inv-edit-error')).toContainText('الكمية يجب أن تكون أكبر من صفر');
+});
+
+test('row edit button opens the detail directly in edit mode', async ({ page }) => {
+  await page.goto('/invoices');
+  await page.getByTestId('inv-row-edit-9').click();
+  await expect(page.getByTestId('inv-edit-save')).toBeVisible();
+});
+
+test('row print button sends the receipt to the print agent', async ({ page }) => {
+  page.route('**/health', (r) => r.fulfill({ json: { ok: true } }));
+  page.route('**/print', (r) => {
+    captured.print = r.request().postDataJSON();
+    return r.fulfill({ json: { ok: true } });
+  });
+  page.route('**/api/sales/print-context**', (r) =>
+    r.fulfill({ json: { receiptPaperSize: 'thermal80', companyName: 'واصل ERP' } }));
+  await page.goto('/invoices');
+  await page.getByTestId('inv-row-print-9').click();
+  await expect.poll(() => captured.print, { timeout: 10_000 }).toBeTruthy();
+  expect(captured.print.receipt.header.invoiceNo).toBe('S-2026-000009');
+  await expect(page.getByTestId('inv-print-note')).toContainText('تم إرسال الفاتورة');
 });
 
 test('negative: list load failure shows visible error, not empty silence', async ({ page }) => {

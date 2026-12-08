@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import AttachmentsPanel from '@/components/AttachmentsPanel';
 import NewPurchaseInvoiceModal from '@/components/purchases/NewPurchaseInvoiceModal';
+import { printReceipt, agentHealth } from '@/lib/print';
 import { CreditNoteModal, ExceptionModal } from '@/components/GapForms';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDocumentDateTime, useDisplayTimezone } from '@/lib/time';
@@ -36,6 +37,8 @@ export default function InvoicesPage() {
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState('');
+  const [printDoc, setPrintDoc] = useState<any>(null);
+  const [printNote, setPrintNote] = useState('');
   const timeZone = useDisplayTimezone();
 
   async function load(overrideType?: number) {
@@ -102,6 +105,37 @@ export default function InvoicesPage() {
     } catch (error: any) {
       setEditError(error?.message ?? 'تعذر حفظ التعديل');
     }
+  }
+
+  async function editInvoice(id: number) {
+    await open(id);
+    setEditing(true);
+  }
+
+  async function printInvoice(id: number) {
+    setPrintNote('');
+    try {
+      const detail = await apiFetch<any>(`/sales/invoices/${id}`);
+      const ctx = await apiFetch<any>('/sales/print-context');
+      const paper = ctx?.receiptPaperSize ?? 'thermal80';
+      const thermal = paper !== 'a4' && paper !== 'a5';
+      const health = thermal ? await agentHealth() : null;
+      if (thermal && health?.ok) {
+        await printReceipt({
+          store: { name: ctx.companyName || 'واصل ERP', address: ctx.companyAddress ?? '', phone: ctx.companyPhone ?? '', taxNumber: ctx.taxNumber ?? '' },
+          header: detail.header, lines: detail.lines,
+          footer: ctx.invoiceFooter || 'شكراً لتعاملكم معنا',
+          showTax: ctx.showTaxOnReceipt !== false, taxName: ctx.taxName || 'الضريبة',
+          showBranch: ctx.receiptShowBranchName !== false, showParty: ctx.receiptShowPartyName !== false,
+          showTotals: ctx.receiptShowTotals !== false,
+        }, ctx.defaultPrinter ? { type: 'windows' as const, name: ctx.defaultPrinter } : undefined,
+        { width: Number(ctx.receiptWidth) || (paper === 'thermal58' ? 32 : 42), copies: Number(ctx.receiptCopies ?? 1) });
+        setPrintNote('تم إرسال الفاتورة للطباعة');
+        return;
+      }
+      setPrintDoc(detail);
+      setTimeout(() => window.print(), 80);
+    } catch (e: any) { setPrintNote(e?.message ?? 'تعذر طباعة الفاتورة'); }
   }
 
   async function cancelInvoice() {
@@ -197,7 +231,11 @@ export default function InvoicesPage() {
                   <td className={Number(row.totalAmount) - Number(row.paidAmount) > 0 ? 'text-rose-600 font-bold' : ''}>
                     {formatMoney(Number(row.totalAmount) - Number(row.paidAmount))}
                   </td>
-                  <td><button className="text-brand-600 text-xs font-semibold" onClick={() => open(row.invoiceId)}>عرض</button></td>
+                  <td className="whitespace-nowrap flex gap-2">
+                    <button className="text-brand-600 text-xs font-semibold" data-testid={`inv-row-view-${row.invoiceId}`} onClick={() => open(row.invoiceId)}>عرض</button>
+                    <button className="text-blue-600 text-xs font-semibold" data-testid={`inv-row-edit-${row.invoiceId}`} onClick={() => editInvoice(row.invoiceId)}>تعديل</button>
+                    <button className="text-emerald-700 text-xs font-semibold" data-testid={`inv-row-print-${row.invoiceId}`} onClick={() => printInvoice(row.invoiceId)}>طباعة</button>
+                  </td>
                 </tr>
               ))}
               {rows.length === 0 && <tr><td colSpan={9} className="text-center text-slate-400 py-8">لا توجد فواتير</td></tr>}
@@ -205,6 +243,17 @@ export default function InvoicesPage() {
           </table>
         </div>
       </div>
+
+      {printNote && <div className="px-5 py-2 text-sm text-emerald-700" data-testid="inv-print-note">{printNote}</div>}
+      {printDoc && <div className="inv-printable hidden print:block p-6">
+        <h1 className="text-xl font-extrabold">{printDoc.header.invoiceNo}</h1>
+        <p dir="ltr" className="text-xs text-slate-500">{printDoc.header.invoiceDate}</p>
+        <table className="table w-full mt-4"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>
+          {(printDoc.lines ?? []).map((l: any) => <tr key={l.invoiceLineId}><td>{l.itemName}</td><td>{String(l.quantity)}</td><td>{formatMoney(l.unitPrice)}</td><td>{formatMoney(l.taxAmount)}</td><td>{formatMoney(l.lineTotal)}</td></tr>)}
+        </tbody></table>
+        <div className="mt-4 font-extrabold">الإجمالي: {formatMoney(printDoc.header.totalAmount)}</div>
+      </div>}
+      <style jsx global>{`@media print { body * { visibility: hidden !important; } .inv-printable, .inv-printable * { visibility: visible !important; } .inv-printable { display: block !important; position: absolute; inset: 0; } @page { size: A4; margin: 12mm; } }`}</style>
 
       {creatingPurchase && <NewPurchaseInvoiceModal
         onClose={() => setCreatingPurchase(false)}
