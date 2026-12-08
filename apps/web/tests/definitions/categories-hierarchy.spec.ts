@@ -22,6 +22,10 @@ async function mockCategories(page: Page, list: any[] = [parent, child]) {
       captured.updated = r.request().postDataJSON();
       return r.fulfill({ json: { categoryId: 2 } });
     }
+    if (r.request().method() === 'DELETE') {
+      captured.deleted = true;
+      return r.fulfill({ json: {} });
+    }
     return r.fulfill({ json: child });
   });
 }
@@ -62,13 +66,22 @@ test('creating a top level category sends parentId null', async ({ page }) => {
 });
 
 test('editing a child category pre-fills its parent and keeps it on update', async ({ page }) => {
-  await page.getByTestId('cat-chip-2').click();
+  await expect(page.getByTestId('edit-2')).toBeVisible();
+  await expect(page.getByTestId('delete-2')).toBeVisible();
+  await page.getByTestId('edit-2').click();
   await expect(page.getByTestId('cat-name')).toHaveValue('شاشات');
   await expect(page.getByTestId('cat-parent')).toHaveValue('1');
   await page.getByTestId('cat-name').fill('شاشات LCD');
   await page.getByTestId('cat-edit-save').click();
   await expect.poll(() => captured.updated, { timeout: 10_000 }).toBeTruthy();
   expect(captured.updated).toMatchObject({ name: 'شاشات LCD', parentId: 1 });
+});
+
+test('delete action removes the category through the API after confirmation', async ({ page }) => {
+  page.on('dialog', (d) => void d.accept());
+  await page.getByTestId('delete-2').click();
+  await expect.poll(() => captured.deleted, { timeout: 10_000 }).toBe(true);
+  await expect(page.getByTestId('definitions-message')).toContainText('تم حذف');
 });
 
 test('API failure is visible and the category list remains on screen', async ({ page }) => {

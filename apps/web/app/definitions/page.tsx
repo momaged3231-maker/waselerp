@@ -57,7 +57,7 @@ function MissingCard({ title, reason, alt }: { title: string; reason: string; al
   );
 }
 
-function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void }; rowTestId?: (row: any) => string }) {
+function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void; onEdit?: (row: any) => void }; rowTestId?: (row: any) => string }) {
   return (
     <div className="table-wrap">
       <table className="table">
@@ -68,11 +68,19 @@ function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [s
               {columns.map(([k]) => <td key={k}>{row[k] ?? '—'}</td>)}
               {rowAction && (
                 <td>
-                  <DeleteButton
-                    screenKey={rowAction.screenKey}
-                    confirmText={rowAction.confirmText(row)}
-                    onDelete={() => rowAction.onDelete(row)}
-                  />
+                  <div className="flex gap-3 items-center">
+                    {rowAction.onEdit && (
+                      <button type="button" className="text-brand-700 text-xs font-semibold hover:underline cursor-pointer"
+                        data-testid={`edit-${row.categoryId ?? row.id ?? i}`}
+                        onClick={() => rowAction.onEdit?.(row)}>تعديل</button>
+                    )}
+                    <DeleteButton
+                      screenKey={rowAction.screenKey}
+                      confirmText={rowAction.confirmText(row)}
+                      onDelete={() => rowAction.onDelete(row)}
+                      data-testid={`delete-${row.categoryId ?? row.id ?? i}`}
+                    />
+                  </div>
                 </td>
               )}
             </tr>
@@ -247,7 +255,12 @@ export default function DefinitionsPage() {
                 columns={[['displayName', 'الاسم'], ['parentName', 'الفئة الرئيسية'], ['itemCount', 'عدد الأصناف'], ['isActive', 'نشط']]}
                 rows={categoryRows()} empty="لا توجد فئات"
                 rowTestId={(r) => `cat-row-${r.categoryId}`}
-                rowAction={{ screenKey: 'categories', confirmText: (r) => `حذف الفئة «${r.name}» نهائيًا؟`, onDelete: (r) => remove(`/catalog/categories/${r.categoryId}`, r.name) }} />
+                rowAction={{
+                  screenKey: 'categories',
+                  confirmText: (r) => `حذف الفئة «${r.name}» نهائيًا؟`,
+                  onDelete: (r) => remove(`/catalog/categories/${r.categoryId}`, r.name),
+                  onEdit: (r) => setForm({ id: Number(r.categoryId), code: r.code, name: r.name, parentId: r.parentId ? Number(r.parentId) : 0, isActive: r.isActive }),
+                }} />
             </div>
             <div className="card p-5 space-y-3 h-fit">
               <div className="font-bold">{form.id ? 'تعديل الفئة' : 'فئة جديدة'}</div>
@@ -266,11 +279,6 @@ export default function DefinitionsPage() {
               ) : (
                 <button className="btn-primary w-full" data-testid="cat-save" onClick={() => save({ parentId: Number(form.parentId) || null, code: form.code || null, name: form.name }, '/catalog/categories')}>إضافة</button>
               )}
-              <div className="flex flex-wrap gap-1">
-                {categoryRows().map((c) => (
-                  <button key={c.categoryId} className="btn-soft text-[11px] py-0.5" data-testid={`cat-chip-${c.categoryId}`} onClick={() => setForm({ id: c.categoryId, code: c.code, name: c.name, parentId: c.parentId ? Number(c.parentId) : 0, isActive: c.isActive })}>{c.displayName}</button>
-                ))}
-              </div>
               <div className="text-[11px] text-slate-400">الحذف مباشر من الجدول (زر «حذف») وكمان من الإعدادات تقدر توقفه لكل شاشة — والباك-إند بيرفض الحذف لو كانت الفئة مستخدمة في أصناف أو قيود.</div>
             </div>
           </div>
