@@ -126,6 +126,17 @@ export default function AppShell({ children, title }: { children: React.ReactNod
   const pathname = usePathname();
   const { theme, toggle: toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
+  // «حد الطلب» — visible alert in the top bar, not buried at the bottom of the dashboard.
+  const [lowStockCount, setLowStockCount] = useState(0);
+  const canStock = can('stock.view');
+  useEffect(() => {
+    if (!session || !canStock) return;
+    let alive = true;
+    apiFetch<any>('/inventory/reorder-alerts')
+      .then((r) => { if (alive) setLowStockCount(Array.isArray(r) ? r.length : (r?.items?.length ?? 0)); })
+      .catch(() => { if (alive) setLowStockCount(0); });
+    return () => { alive = false; };
+  }, [session, canStock, pathname]);
   // Restaurant unit master switch — hides «المطاعم» from the sidebar when disabled
   const [restaurantsEnabled, setRestaurantsEnabled] = useState(true);
   // Desktop: hide/show the sidebar (persisted per device) — POS gets the full screen
@@ -359,6 +370,12 @@ export default function AppShell({ children, title }: { children: React.ReactNod
             <span className="badge bg-rose-50 text-rose-700 gap-1.5 border border-rose-200">
               <IconWifiOff className="w-3.5 h-3.5" /> أوفلاين
             </span>
+          )}
+          {lowStockCount > 0 && (
+            <Link href="/warehouses?tab=reorder" className="badge bg-rose-50 text-rose-700 gap-1.5 border border-rose-200 hover:bg-rose-100"
+              data-testid="low-stock-badge" title="أصناف وصلت أو نزلت عن حد الطلب — اضغط لعرض التقرير">
+              <IconBell className="w-3.5 h-3.5" /> {lowStockCount} تحت حد الطلب
+            </Link>
           )}
           {queue.pendingCount > 0 && (
             <button

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import StockVoucherScreen from '@/components/screens/StockVoucherScreen';
 import StockTransferScreen from '@/components/screens/StockTransferScreen';
@@ -52,6 +52,10 @@ const TABS: { key: WarehouseTab; label: string }[] = [
 
 export default function WarehousesPage() {
   const [key, setKey] = useState<WarehouseTab>('stock-voucher');
+  useEffect(() => {
+    const tab = (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') ?? '' : '') as WarehouseTab;
+    if (tab && TABS.some((x) => x.key === tab)) setKey(tab);
+  }, []);
 
   const renderTab = () => {
     switch (key) {
