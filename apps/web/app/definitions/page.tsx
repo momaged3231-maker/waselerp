@@ -57,14 +57,14 @@ function MissingCard({ title, reason, alt }: { title: string; reason: string; al
   );
 }
 
-function DataTable({ columns, rows, empty, rowAction }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void } }) {
+function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void }; rowTestId?: (row: any) => string }) {
   return (
     <div className="table-wrap">
       <table className="table">
         <thead><tr>{columns.map(([k, label]) => <th key={k}>{label}</th>)}{rowAction && <th>إجراءات</th>}</tr></thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={row.id ?? row._tmp ?? i}>
+            <tr key={row.id ?? row._tmp ?? i} data-testid={rowTestId?.(row)}>
               {columns.map(([k]) => <td key={k}>{row[k] ?? '—'}</td>)}
               {rowAction && (
                 <td>
@@ -124,9 +124,9 @@ export default function DefinitionsPage() {
     setMessage('');
     try {
       await apiFetch(path, { method: 'POST', body: payload });
-      setMessage('تم الحفظ بنجاح');
       setForm({});
       await load();
+      setMessage('تم الحفظ بنجاح');
     } catch (e: any) {
       setError(e?.message ?? 'تعذر الحفظ');
     }
@@ -137,9 +137,9 @@ export default function DefinitionsPage() {
     setMessage('');
     try {
       await apiFetch(path, { method: 'PUT', body: payload });
-      setMessage('تم التحديث بنجاح');
       setForm({});
       await load();
+      setMessage('تم التحديث بنجاح');
     } catch (e: any) {
       setError(e?.message ?? 'تعذر الحفظ');
     }
@@ -150,18 +150,38 @@ export default function DefinitionsPage() {
     setMessage('');
     try {
       await apiFetch(path, { method: 'DELETE' });
-      setMessage(`تم حذف «${label}»`);
       setForm({});
       await load();
+      setMessage(`تم حذف «${label}»`);
     } catch (e: any) {
       setError(e?.message ?? 'تعذر الحذف');
     }
   }
 
-  const renderContent = () => {
-    if (error) return <div className="card p-4 border-rose-200 bg-rose-50 text-rose-700 text-sm">{error}</div>;
-    if (message) return <div className="card p-4 border-emerald-200 bg-emerald-50 text-emerald-700 text-sm">{message}</div>;
+  const categoryRows = () => {
+    const byId = new Map(categories.map((c) => [Number(c.categoryId), c]));
+    const children = new Map<number | null, any[]>();
+    for (const c of categories) {
+      const parent = c.parentId ? Number(c.parentId) : null;
+      children.set(parent, [...(children.get(parent) ?? []), c]);
+    }
+    const out: any[] = [];
+    const walk = (parent: number | null, level: number) => {
+      for (const c of children.get(parent) ?? []) {
+        out.push({ ...c, level, parentName: parent ? String(byId.get(parent)?.name ?? '—') : '—', displayName: level ? `↳ ${c.name}` : c.name });
+        walk(Number(c.categoryId), level + 1);
+      }
+    };
+    walk(null, 0);
+    for (const c of categories) {
+      if (!out.some((r) => Number(r.categoryId) === Number(c.categoryId))) {
+        out.push({ ...c, level: 0, parentName: '—', displayName: c.name });
+      }
+    }
+    return out;
+  };
 
+  const renderContent = () => {
     switch (key) {
       case 'branches':
         return <BranchesScreen />;
@@ -223,22 +243,32 @@ export default function DefinitionsPage() {
           <div className="grid lg:grid-cols-3 gap-4">
             <div className="card lg:col-span-2">
               <div className="card-title"><span>فئات الأصناف ({categories.length})</span></div>
-              <DataTable columns={[['code', 'الكود'], ['name', 'الاسم'], ['isActive', 'نشط']]}
-                rows={categories} empty="لا توجد فئات"
+              <DataTable
+                columns={[['displayName', 'الاسم'], ['parentName', 'الفئة الرئيسية'], ['itemCount', 'عدد الأصناف'], ['isActive', 'نشط']]}
+                rows={categoryRows()} empty="لا توجد فئات"
+                rowTestId={(r) => `cat-row-${r.categoryId}`}
                 rowAction={{ screenKey: 'categories', confirmText: (r) => `حذف الفئة «${r.name}» نهائيًا؟`, onDelete: (r) => remove(`/catalog/categories/${r.categoryId}`, r.name) }} />
             </div>
             <div className="card p-5 space-y-3 h-fit">
               <div className="font-bold">{form.id ? 'تعديل الفئة' : 'فئة جديدة'}</div>
-              <div><label className="label">الكود</label><input className="input" value={form.code ?? ''} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
-              <div><label className="label">الاسم *</label><input className="input" value={form.name ?? ''} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+              <div><label className="label">الكود</label><input className="input" data-testid="cat-code" value={form.code ?? ''} onChange={(e) => setForm({ ...form, code: e.target.value })} /></div>
+              <div><label className="label">الاسم *</label><input className="input" data-testid="cat-name" value={form.name ?? ''} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+              <div><label className="label">الفئة الرئيسية (اتركها فارغة لفئة رئيسية)</label>
+                <select className="input" data-testid="cat-parent" value={form.parentId ?? 0} onChange={(e) => setForm({ ...form, parentId: Number(e.target.value) })}>
+                  <option value={0}>— فئة رئيسية —</option>
+                  {categories.filter((c) => !c.parentId && Number(c.categoryId) !== Number(form.id)).map((c) => (
+                    <option key={c.categoryId} value={c.categoryId}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
               {form.id ? (
-                <button className="btn-primary w-full" onClick={() => saveEdit({ code: form.code || null, name: form.name, isActive: form.isActive !== false }, `/catalog/categories/${form.id}`)}>حفظ التعديل</button>
+                <button className="btn-primary w-full" data-testid="cat-edit-save" onClick={() => saveEdit({ parentId: Number(form.parentId) || null, code: form.code || null, name: form.name, isActive: form.isActive !== false }, `/catalog/categories/${form.id}`)}>حفظ التعديل</button>
               ) : (
-                <button className="btn-primary w-full" onClick={() => save({ code: form.code || null, name: form.name }, '/catalog/categories')}>إضافة</button>
+                <button className="btn-primary w-full" data-testid="cat-save" onClick={() => save({ parentId: Number(form.parentId) || null, code: form.code || null, name: form.name }, '/catalog/categories')}>إضافة</button>
               )}
               <div className="flex flex-wrap gap-1">
-                {categories.map((c) => (
-                  <button key={c.categoryId} className="btn-soft text-[11px] py-0.5" onClick={() => setForm({ id: c.categoryId, code: c.code, name: c.name, isActive: c.isActive })}>{c.name}</button>
+                {categoryRows().map((c) => (
+                  <button key={c.categoryId} className="btn-soft text-[11px] py-0.5" data-testid={`cat-chip-${c.categoryId}`} onClick={() => setForm({ id: c.categoryId, code: c.code, name: c.name, parentId: c.parentId ? Number(c.parentId) : 0, isActive: c.isActive })}>{c.displayName}</button>
                 ))}
               </div>
               <div className="text-[11px] text-slate-400">الحذف مباشر من الجدول (زر «حذف») وكمان من الإعدادات تقدر توقفه لكل شاشة — والباك-إند بيرفض الحذف لو كانت الفئة مستخدمة في أصناف أو قيود.</div>
@@ -358,6 +388,8 @@ export default function DefinitionsPage() {
         ))}
       </div>
 
+      {error && <div className="card p-4 border-rose-200 bg-rose-50 text-rose-700 text-sm mb-3" data-testid="definitions-error">{error}</div>}
+      {message && <div className="card p-4 border-emerald-200 bg-emerald-50 text-emerald-700 text-sm mb-3" data-testid="definitions-message">{message}</div>}
       {renderContent()}
     </AppShell>
   );
