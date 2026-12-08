@@ -57,14 +57,14 @@ function MissingCard({ title, reason, alt }: { title: string; reason: string; al
   );
 }
 
-function DataTable({ columns, rows, empty, rowAction, rowTestId, rowHighlight }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void; onEdit?: (row: any) => void }; rowTestId?: (row: any) => string; rowHighlight?: (row: any) => boolean }) {
+function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void; onEdit?: (row: any) => void }; rowTestId?: (row: any) => string }) {
   return (
     <div className="table-wrap">
       <table className="table">
         <thead><tr>{columns.map(([k, label]) => <th key={k}>{label}</th>)}{rowAction && <th>إجراءات</th>}</tr></thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={row.id ?? row._tmp ?? i} data-testid={rowTestId?.(row)} className={rowHighlight?.(row) ? 'bg-brand-50/60' : ''}>
+            <tr key={row.id ?? row._tmp ?? i} data-testid={rowTestId?.(row)}>
               {columns.map(([k]) => <td key={k}>{row[k] ?? '—'}</td>)}
               {rowAction && (
                 <td>
@@ -106,6 +106,7 @@ export default function DefinitionsPage() {
   const [cities, setCities] = useState<any[]>([]);
 
   const [form, setForm] = useState<any>({});
+  const [expandedCats, setExpandedCats] = useState<number[]>([]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
@@ -166,24 +167,40 @@ export default function DefinitionsPage() {
     }
   }
 
+  const toggleCat = (id: number) => setExpandedCats((list) =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+
   const categoryRows = () => {
     const byId = new Map(categories.map((c) => [Number(c.categoryId), c]));
     const children = new Map<number | null, any[]>();
+    const childCount = new Map<number, number>();
     for (const c of categories) {
       const parent = c.parentId ? Number(c.parentId) : null;
       children.set(parent, [...(children.get(parent) ?? []), c]);
+      if (parent !== null) childCount.set(parent, (childCount.get(parent) ?? 0) + 1);
     }
     const out: any[] = [];
     const walk = (parent: number | null, level: number) => {
       for (const c of children.get(parent) ?? []) {
+        const id = Number(c.categoryId);
+        const count = childCount.get(id) ?? 0;
+        const expanded = expandedCats.includes(id);
         out.push({
           ...c, level,
           parentName: parent ? String(byId.get(parent)?.name ?? '—') : '—',
           displayName: level
-            ? <span className="text-slate-600">↳ {c.name}</span>
-            : <span className="inline-flex items-center gap-2"><span className="font-extrabold text-slate-900">{c.name}</span><span className="badge bg-brand-100 text-brand-800 text-[10px]" data-testid={`cat-main-badge-${c.categoryId}`}>رئيسية</span></span>,
+            ? <span className="inline-flex items-center gap-2 text-slate-700"><span className="w-6 inline-block" />↳ {c.name}</span>
+            : <span className="inline-flex items-center gap-2">
+                {count > 0 ? (
+                  <button type="button" className="w-6 h-6 rounded-md border border-slate-300 text-slate-700 text-xs flex items-center justify-center cursor-pointer hover:bg-slate-100"
+                    data-testid={`cat-toggle-${id}`} aria-expanded={expanded}
+                    onClick={() => toggleCat(id)} title={expanded ? 'طي الفروع' : 'عرض الفروع'}>{expanded ? '▾' : '▸'}</button>
+                ) : <span className="w-6 inline-block" />}
+                <span className="font-bold text-slate-800">{c.name}</span>
+                {count > 0 && <span className="text-[11px] text-slate-500">({count} فرعي)</span>}
+              </span>,
         });
-        walk(Number(c.categoryId), level + 1);
+        walk(id, level + 1);
       }
     };
     walk(null, 0);
@@ -193,6 +210,12 @@ export default function DefinitionsPage() {
       }
     }
     return out;
+  };
+
+  const visibleCategoryRows = () => {
+    const all = categoryRows();
+    const mainIds = new Set(all.filter((r) => !r.parentId).map((r) => Number(r.categoryId)));
+    return all.filter((r) => !r.parentId || expandedCats.includes(Number(r.parentId)) || !mainIds.has(Number(r.parentId)));
   };
 
   const renderContent = () => {
@@ -256,12 +279,17 @@ export default function DefinitionsPage() {
         return (
           <div className="grid lg:grid-cols-3 gap-4">
             <div className="card lg:col-span-2">
-              <div className="card-title"><span>فئات الأصناف ({categories.length})</span></div>
+              <div className="card-title flex items-center justify-between">
+                <span>فئات الأصناف ({categories.length})</span>
+                <button type="button" className="btn-soft text-[11px] py-1" data-testid="cat-toggle-all"
+                  onClick={() => setExpandedCats((list) => list.length ? [] : categories.filter((c) => !c.parentId).map((c) => Number(c.categoryId)))}>
+                  {expandedCats.length ? 'طي الكل' : 'توسيع الكل'}
+                </button>
+              </div>
               <DataTable
                 columns={[['displayName', 'الاسم'], ['parentName', 'الفئة الرئيسية'], ['itemCount', 'عدد الأصناف'], ['isActive', 'نشط']]}
-                rows={categoryRows()} empty="لا توجد فئات"
+                rows={visibleCategoryRows()} empty="لا توجد فئات"
                 rowTestId={(r) => `cat-row-${r.categoryId}`}
-                rowHighlight={(r) => !r.parentId}
                 rowAction={{
                   screenKey: 'categories',
                   confirmText: (r) => `حذف الفئة «${r.name}» نهائيًا؟`,

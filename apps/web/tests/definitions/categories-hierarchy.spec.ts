@@ -31,25 +31,38 @@ async function mockCategories(page: Page, list: any[] = [parent, child]) {
 }
 
 test.beforeEach(async ({ page }) => {
-  delete captured.created; delete captured.updated;
+  delete captured.created; delete captured.updated; delete captured.deleted;
   await signIn(page);
   await mockCategories(page);
   await page.goto('/definitions');
   await page.getByRole('button', { name: 'تعريف فئات الأصناف' }).click();
 });
 
-test('parent and child categories render with hierarchy and item counts', async ({ page }) => {
+test('tree starts collapsed: only main categories show; chevron expands its children', async ({ page }) => {
   await expect(page.getByTestId('cat-row-1')).toContainText('إلكترونيات');
+  await expect(page.getByTestId('cat-row-2')).toHaveCount(0);
+  await expect(page.getByTestId('cat-toggle-1')).toHaveAttribute('aria-expanded', 'false');
+  await page.getByTestId('cat-toggle-1').click();
   await expect(page.getByTestId('cat-row-2')).toContainText('↳ شاشات');
   await expect(page.getByTestId('cat-row-2')).toContainText('إلكترونيات');
   await expect(page.getByTestId('cat-row-2')).toContainText('5');
+  await page.getByTestId('cat-toggle-1').click();
+  await expect(page.getByTestId('cat-row-2')).toHaveCount(0);
 });
 
-test('main categories are always highlighted and marked رئيسية', async ({ page }) => {
-  await expect(page.getByTestId('cat-main-badge-1')).toHaveText('رئيسية');
-  await expect(page.getByTestId('cat-row-1')).toHaveClass(/bg-brand-50/);
-  await expect(page.getByTestId('cat-row-2')).not.toHaveClass(/bg-brand-50/);
-  await expect(page.getByTestId('cat-main-badge-2')).toHaveCount(0);
+test('expand all / collapse all switches every branch at once', async ({ page }) => {
+  await expect(page.getByTestId('cat-toggle-all')).toHaveText('توسيع الكل');
+  await page.getByTestId('cat-toggle-all').click();
+  await expect(page.getByTestId('cat-row-2')).toBeVisible();
+  await expect(page.getByTestId('cat-toggle-all')).toHaveText('طي الكل');
+  await page.getByTestId('cat-toggle-all').click();
+  await expect(page.getByTestId('cat-row-2')).toHaveCount(0);
+});
+
+test('no tinted highlight or unreadable badge on parent rows', async ({ page }) => {
+  await expect(page.getByTestId('cat-row-1')).not.toHaveClass(/bg-brand-50/);
+  await expect(page.getByTestId('cat-row-1')).toContainText('1 فرعي');
+  await expect(page.locator('[data-testid^="cat-main-badge-"]')).toHaveCount(0);
 });
 
 test('creating a sub category sends parentId to the API and shows it in the list', async ({ page }) => {
@@ -59,10 +72,11 @@ test('creating a sub category sends parentId to the API and shows it in the list
   await page.getByTestId('cat-save').click();
   await expect.poll(() => captured.created, { timeout: 10_000 }).toBeTruthy();
   expect(captured.created).toMatchObject({ name: 'لابتوبات', parentId: 1 });
-  await expect(page.getByTestId('cat-row-3')).toContainText('↳ لابتوبات');
   await expect(page.getByTestId('definitions-message')).toContainText('تم الحفظ');
   // the screen must stay usable after saving, not collapse to a message
   await expect(page.getByTestId('cat-name')).toBeVisible();
+  await page.getByTestId('cat-toggle-1').click();
+  await expect(page.getByTestId('cat-row-3')).toContainText('↳ لابتوبات');
 });
 
 test('creating a top level category sends parentId null', async ({ page }) => {
@@ -73,6 +87,7 @@ test('creating a top level category sends parentId null', async ({ page }) => {
 });
 
 test('editing a child category pre-fills its parent and keeps it on update', async ({ page }) => {
+  await page.getByTestId('cat-toggle-1').click();
   await expect(page.getByTestId('edit-2')).toBeVisible();
   await expect(page.getByTestId('delete-2')).toBeVisible();
   await page.getByTestId('edit-2').click();
@@ -86,6 +101,7 @@ test('editing a child category pre-fills its parent and keeps it on update', asy
 
 test('delete action removes the category through the API after confirmation', async ({ page }) => {
   page.on('dialog', (d) => void d.accept());
+  await page.getByTestId('cat-toggle-1').click();
   await page.getByTestId('delete-2').click();
   await expect.poll(() => captured.deleted, { timeout: 10_000 }).toBe(true);
   await expect(page.getByTestId('definitions-message')).toContainText('تم حذف');
