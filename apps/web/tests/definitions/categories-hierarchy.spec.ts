@@ -45,6 +45,13 @@ test('parent and child categories render with hierarchy and item counts', async 
   await expect(page.getByTestId('cat-row-2')).toContainText('5');
 });
 
+test('main categories are always highlighted and marked رئيسية', async ({ page }) => {
+  await expect(page.getByTestId('cat-main-badge-1')).toHaveText('رئيسية');
+  await expect(page.getByTestId('cat-row-1')).toHaveClass(/bg-brand-50/);
+  await expect(page.getByTestId('cat-row-2')).not.toHaveClass(/bg-brand-50/);
+  await expect(page.getByTestId('cat-main-badge-2')).toHaveCount(0);
+});
+
 test('creating a sub category sends parentId to the API and shows it in the list', async ({ page }) => {
   await page.getByTestId('cat-code').fill('CAT-3');
   await page.getByTestId('cat-name').fill('لابتوبات');

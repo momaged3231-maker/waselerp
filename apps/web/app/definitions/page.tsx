@@ -57,14 +57,14 @@ function MissingCard({ title, reason, alt }: { title: string; reason: string; al
   );
 }
 
-function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void; onEdit?: (row: any) => void }; rowTestId?: (row: any) => string }) {
+function DataTable({ columns, rows, empty, rowAction, rowTestId, rowHighlight }: { columns: [string, string][]; rows: any[]; empty?: string; rowAction?: { screenKey: string; confirmText: (row: any) => string; onDelete: (row: any) => void; onEdit?: (row: any) => void }; rowTestId?: (row: any) => string; rowHighlight?: (row: any) => boolean }) {
   return (
     <div className="table-wrap">
       <table className="table">
         <thead><tr>{columns.map(([k, label]) => <th key={k}>{label}</th>)}{rowAction && <th>إجراءات</th>}</tr></thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={row.id ?? row._tmp ?? i} data-testid={rowTestId?.(row)}>
+            <tr key={row.id ?? row._tmp ?? i} data-testid={rowTestId?.(row)} className={rowHighlight?.(row) ? 'bg-brand-50/60' : ''}>
               {columns.map(([k]) => <td key={k}>{row[k] ?? '—'}</td>)}
               {rowAction && (
                 <td>
@@ -176,7 +176,13 @@ export default function DefinitionsPage() {
     const out: any[] = [];
     const walk = (parent: number | null, level: number) => {
       for (const c of children.get(parent) ?? []) {
-        out.push({ ...c, level, parentName: parent ? String(byId.get(parent)?.name ?? '—') : '—', displayName: level ? `↳ ${c.name}` : c.name });
+        out.push({
+          ...c, level,
+          parentName: parent ? String(byId.get(parent)?.name ?? '—') : '—',
+          displayName: level
+            ? <span className="text-slate-600">↳ {c.name}</span>
+            : <span className="inline-flex items-center gap-2"><span className="font-extrabold text-slate-900">{c.name}</span><span className="badge bg-brand-100 text-brand-800 text-[10px]" data-testid={`cat-main-badge-${c.categoryId}`}>رئيسية</span></span>,
+        });
         walk(Number(c.categoryId), level + 1);
       }
     };
@@ -255,6 +261,7 @@ export default function DefinitionsPage() {
                 columns={[['displayName', 'الاسم'], ['parentName', 'الفئة الرئيسية'], ['itemCount', 'عدد الأصناف'], ['isActive', 'نشط']]}
                 rows={categoryRows()} empty="لا توجد فئات"
                 rowTestId={(r) => `cat-row-${r.categoryId}`}
+                rowHighlight={(r) => !r.parentId}
                 rowAction={{
                   screenKey: 'categories',
                   confirmText: (r) => `حذف الفئة «${r.name}» نهائيًا؟`,
