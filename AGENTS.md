@@ -60,6 +60,9 @@ node tools/tenant-test.js   # عزل الشركات (multi-tenant) — 14 فحص
 node tools/platform-test.js # لوحة المنصة (super admin) — 24 فحصًا
 npm run test:register      # التسجيل الذاتي — 35 فحصًا
 npm run test:clone         # مطابقة نسخ مخطط الشركة — 22 فحصًا
+node tools/register-live.js # فحص حيّ على بيئة منشورة — 19 فحصًا (يسجّل شركة ويحذفها)
+node tools/pg/clone-timing.js # زمن نسخ المخطط مرحلةً مرحلة (WASEL_CLONE_TIMING=1)
+node tools/sync-env.js      # مزامنة apps/api/.env مع مشروع Vercel المنشور
 ```
 
 `smoke-test.js` يغطي: الدخول، الـ RBAC، كل endpoints القراءة، دورة الفاتورة الكاملة (شراء → بيع → إلغاء مع عكس المخزون)، الـ idempotency، وحدات متعددة، التقسيط، ZATCA، و SSE.
@@ -118,7 +121,8 @@ tools/              pg/ (تشغيل + فحص DB + pglite) · smoke-test.js · de
     - الـ JWT يحمل `tid` (رقم الشركة)؛ الـ guard يحلّ الشركة من السجلّ لكل طلب (فإيقاف الشركة يسري فورًا)، و`tid` مشروح = مدير منصة (`plat: true`).
     - تسجيل الدخول: `companyCode` اختياري — لو اتعبّط ← يبحث في كل الشركات عن المستخدم (لو أكتر من واحدة ← رسالة «أدخل كود الشركة»)، ولو فاضي ← مدير المنصة أولًا.
     - لوحة المنصة (`/platform`): endpoints معلَّمة `@Platform()` — مدير المنصة فقط. الفوترة حالتان فقط (`trial`/`paid`) + تاريخ نهاية التجربة (معلومة، لا قفل تلقائي). الحذف النهائي = `DROP SCHEMA CASCADE` + إزالة من السجلّ، ولا يُحذف `public` أبدًا.
-    - التسجيل الذاتي (`POST /auth/register`, `@Public()`): ينسخ قالب `tenant_template` إلى `tenant_<code>` (نسخ محمول من الكتالوج — `common/tenant/schema-clone.ts`، **لا** `CREATE SCHEMA … TEMPLATE` لأنه غير مدعوم في PGlite)، ينشئ المدير، يسجّل الشركة في `platform.tenants` (تجريبي + 14 يومًا)، ويهدي الزائر كود شركته. **ممنوع** نسخ بنية من `public` مباشرة (تسريب بيانات الشركة الافتراضية) — المصدر هو القالب فقط.
+    - التسجيل الذاتي (`POST /auth/register`, `@Public()`): ينسخ قالب `tenant_template` إلى `tenant_<code>` (نسخ محمول من الكتالوج — `common/tenant/schema-clone.ts`، **لا** `CREATE SCHEMA … TEMPLATE` لأنه **غير موجود في PostgreSQL أصلًا** — لا في PGlite ولا في PostgreSQL 17 على Supabase)، ينشئ المدير، يسجّل الشركة في `platform.tenants` (تجريبي + 14 يومًا)، ويهدي الزائر كود شركته. **ممنوع** نسخ بنية من `public` مباشرة (تسريب بيانات الشركة الافتراضية) — المصدر هو القالب فقط.
+    - **عدد الرحلات للقاعدة مهم:** خلف pooler مُدار كل رحلة ~200ms. تسلسلات الـ identity (125) تُحلّ **في استعلام واحد** لا استعلام لكل تسلسل (كان 9.6s من زمن التسجيل). أي استعلام كتالوج جديد في مسار التسجيل يُضاف **مجمّعًا** لا متكررًا. القياس: `WASEL_CLONE_TIMING=1 node tools/pg/clone-timing.js`.
     - بناء مخطط شركة جديد: `node tools/pg/migrate-all.js <db> --schema=<name>` ثم `node apps/api/dist/cli/seed.js --schema=<name>` (كل ملفات SQL schema-agnostic).
 
 ## 5) الحالة الحالية (منجزة ومتحقَّق منها)
