@@ -169,6 +169,9 @@ PGPORT=… PGDATABASE=… node tools/pg/clone-test.js
 
 # فحص حيّ على بيئة منشورة — 19 فحصًا (يسجّل شركة حقيقية ثم يحذفها من المنصة)
 API_BASE=… PLATFORM_USER=… PLATFORM_PASSWORD=… node tools/register-live.js
+
+# قياس زمن نسخ المخطط مرحلةً مرحلة (يلقي مخططًا مؤقتًا ويحذفه)
+DATABASE_URL=… WASEL_CLONE_TIMING=1 node tools/pg/clone-timing.js
 ```
 
 `platform-test.js` يثبت: أن مدير المنصة يدخل بلا كود شركة، أن مستخدم الشركة
@@ -259,18 +262,26 @@ API_BASE=… PLATFORM_USER=… PLATFORM_PASSWORD=… node tools/register-live.js
 
 ### 8.3 النسخ المحمول (`schema-clone.ts`)
 
-`CREATE SCHEMA … TEMPLATE` سطر واحد، لكنه **غير مدعوم في PGlite** (Postgres داخل
-WASM، قاعدة التطوير المحلية) — فلو استُخدم هنا لاختلف سلوك الإنتاج عن سلوك
-التطوير. لذلك النسخ مبني من الكتالوج نفسه، ويعمل بنفس الطريقة على كل Postgres:
+`CREATE DATABASE … TEMPLATE` هو ما يوفّره Postgres، **ولا يوجد** نظيره للمخططات:
+`CREATE SCHEMA … TEMPLATE` خطأ نحوي (syntax error) في **PGlite** (Postgres داخل
+WASM، قاعدة التطوير المحلية) **وفي PostgreSQL 17 على Supabase** (مُتحقَّق منه على
+الإنتاج: `ERROR: 42601: syntax error at or near "TEMPLATE"`). لذلك النسخ مبني
+من الكتالوج نفسه، ويعمل بنفس الطريقة على كل Postgres:
 
 | العنصر | كيف يُنسخ |
 |---|---|
 | الجداول (146) | `CREATE TABLE target.t (LIKE source.t INCLUDING ALL)` |
-| البيانات | `INSERT INTO target.t (cols) SELECT cols FROM source.t` — **الأعمدة المولَّدة** (`GENERATED ALWAYS AS … STORED`) تُستثنى |
-| الـ sequences (133) | الـ 8 `serial` تُنشأ صراحةً وتُربَط بـ `OWNED BY`، والـ 125 `identity` يتبعها `INCLUDING IDENTITY`؛ ثم `setval` من المصدر |
+| البيانات | `INSERT INTO target.t (cols) SELECT cols FROM source.t` — **الأعمدة المولَّدة** (`GENERATED ALWAYS AS … STORED`) تُستثنى — وكل الجداول في **رحلة واحدة** |
+| الـ sequences (133) | الـ 8 `serial` تُنشأ صراحةً وتُربَط بـ `OWNED BY`، والـ 125 `identity` يتبعها `INCLUDING IDENTITY`؛ ثم `setval` من المصدر — و**كل تسلسل الـ identity يُحلّ باستعلام واحد** |
 | الـ foreign keys (414) | `pg_get_constraintdef` — **بعد** نسخ البيانات، فتُتحقّق الصفوف المنسوخة مرة واحدة |
 | الـ views (4) | `pg_get_viewdef` + قائمة أعمدة صريحة |
 | الدالة + الـ trigger | `pg_get_functiondef` + `pg_get_triggerdef` |
+
+> **الأداء:** كل رحلة إلى قاعدة البيانات خلف pooler مُدار (Supabase في وضع
+> المعاملات) تكلّف ~200ms. حلّ الـ identity sequences باستعلام لكل تسلسل (133
+> رحلة) كان وحده **9.6 ثانية** من زمن التسجيل على الإنتاج؛ حلّها كلها في
+> استعلام واحد خفّض النسخة من **14.2s إلى 4.3s** (والتسجيل الحيّ من 18.6s
+> إلى ~9s). لقياس المراحل: `WASEL_CLONE_TIMING=1 node tools/pg/clone-timing.js`.
 
 > **فخّ مهم:** `pg_get_constraintdef` يطبع اسم الجدول **بدون** المخطط عندما يكون
 > الجدول مرئيًا في `search_path` — وقيمة `search_path` الافتراضية تحتوي `public`

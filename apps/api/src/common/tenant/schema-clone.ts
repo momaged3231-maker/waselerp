@@ -104,6 +104,17 @@ export async function cloneSchema(
     triggers: 0, foreignKeys: 0, rows: 0, empty: false,
   };
 
+  // Opt-in timing — `WASEL_CLONE_TIMING=1` prints how long every phase of the
+  // clone took. Useful when a registration feels slow on a managed database.
+  const timing = { last: Date.now() };
+  const mark = (label: string) => {
+    if (!process.env.WASEL_CLONE_TIMING) return;
+    const now = Date.now();
+    // eslint-disable-next-line no-console
+    console.log(`[clone] ${label}: ${now - timing.last}ms`);
+    timing.last = now;
+  };
+
   // The catalog prints a relation *unqualified* whenever it is visible in the
   // current `search_path` — and the default path contains `public`, the
   // default company. That would silently point every cloned foreign key at
@@ -122,7 +133,7 @@ export async function cloneSchema(
   }
   const restorePath = previousPath.rows[0]?.search_path ?? '"$user", public';
   try {
-    return await runClone(client, sourceSchema, targetSchema, copyData, report);
+    return await runClone(client, sourceSchema, targetSchema, copyData, report, mark);
   } finally {
     // `set_config(..., true)` is the parameterised form of `SET LOCAL` — the
     // value comes straight from `SHOW`, so it is never interpolated into SQL.
@@ -138,6 +149,7 @@ async function runClone(
   targetSchema: string,
   copyData: boolean,
   report: CloneReport,
+  mark: (label: string) => void,
 ): Promise<CloneReport> {
 
   // ------------------------------------------------------------------ //
@@ -248,6 +260,8 @@ async function runClone(
     [sourceSchema],
   );
 
+  mark('read the source structure');
+
   // ------------------------------------------------------------------ //
   // 2. Build the DDL script
   // ------------------------------------------------------------------ //
@@ -309,6 +323,7 @@ async function runClone(
   report.views = views.length;
 
   await client.query(script.join('\n'));
+  mark('create the structure');
 
   // ------------------------------------------------------------------ //
   // 3. Copy the data
@@ -344,6 +359,7 @@ async function runClone(
       await client.query(statements.join('\n'));
       report.rows = await countRows(client, targetSchema, tables);
     }
+    mark('copy the data');
   }
 
   // ------------------------------------------------------------------ //
@@ -362,6 +378,7 @@ async function runClone(
     );
   }
   report.foreignKeys = foreignKeys.length;
+  mark('add the foreign keys');
 
   // ------------------------------------------------------------------ //
   // 5. Put the sequences where the data left them
@@ -372,13 +389,18 @@ async function runClone(
   // source's `last_value` there would hand out ids that the new rows are
   // about to use (the template's first unit would get id 7, not id 1).
   if (copyData) {
+    // Every identity sequence of the target is resolved in **one** query:
+    // asking the catalog once per sequence meant 133 round trips, and behind
+    // a managed pooler (Supabase transaction mode) that alone cost ten
+    // seconds of the registration.
+    const identities = await resolveIdentitySequences(client, targetSchema);
     const sync: string[] = [];
     for (const seq of sequences) {
       if (!seq.table || !seq.column) continue;
       const source = `${quote(sourceSchema)}.${quote(seq.name)}`;
       const target = seq.ownership === 'a'
         ? `${quote(targetSchema)}.${quote(seq.name)}`
-        : await resolveIdentitySequence(client, targetSchema, seq.table, seq.column);
+        : identities.get(`${seq.table}.${seq.column}`);
       if (!target) continue;
       sync.push(
         `SELECT setval('${target}'::regclass, (SELECT last_value FROM ${source}), (SELECT is_called FROM ${source}));`,
@@ -386,6 +408,7 @@ async function runClone(
     }
     if (sync.length) await client.query(sync.join('\n'));
   }
+  mark('sync the sequences');
 
   return report;
 }
@@ -407,21 +430,20 @@ async function countRows(
 }
 
 /**
- * Finds the sequence an identity column owns in the target schema.
+ * Finds the sequence every identity column owns in the target schema.
  *
  * `LIKE … INCLUDING IDENTITY` creates a *new* sequence whose name follows the
  * new table, so the source name cannot be reused — the catalog is asked
- * instead. The bare sequence name comes back, so it can be quoted properly.
+ * instead. The whole schema is resolved in one query: the map is keyed by
+ * `table.column` and holds the quoted sequence name.
  */
-async function resolveIdentitySequence(
+async function resolveIdentitySequences(
   client: PoolClient,
   schema: string,
-  table: string,
-  column: string,
-): Promise<string | null> {
-  const result = await rows<{ name: string | null }>(
+): Promise<Map<string, string>> {
+  const result = await rows<{ table: string; column: string; name: string }>(
     client,
-    `SELECT s.relname AS name
+    `SELECT t.relname AS table, a.attname AS column, s.relname AS name
        FROM pg_class s
        JOIN pg_namespace sn ON sn.oid = s.relnamespace
        JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass
@@ -429,13 +451,14 @@ async function resolveIdentitySequence(
        JOIN pg_class t ON t.oid = d.refobjid
        JOIN pg_namespace tn ON tn.oid = t.relnamespace
        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
-      WHERE sn.nspname = $1::text AND tn.nspname = $1::text
-        AND t.relname = $2::text AND a.attname = $3::text
-      LIMIT 1`,
-    [schema, table, column],
+      WHERE sn.nspname = $1::text AND tn.nspname = $1::text`,
+    [schema],
   );
-  const name = result[0]?.name;
-  return name ? `${quote(schema)}.${quote(name)}` : null;
+  const map = new Map<string, string>();
+  for (const row of result) {
+    map.set(`${row.table}.${row.column}`, `${quote(schema)}.${quote(row.name)}`);
+  }
+  return map;
 }
 
 /** True when the schema exists in the database. */
