@@ -26,6 +26,7 @@
     "test:tenant": "node tools/tenant-test.js",
     "test:platform": "node tools/platform-test.js",
     "test:register": "node tools/register-test.js",
-    "test:clone": "node tools/pg/clone-test.js"
+    "test:clone": "node tools/pg/clone-test.js",
+    "test:ui-mirror": "cd apps/web && npx playwright test tests/mirror"
   }
 }
