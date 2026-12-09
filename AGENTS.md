@@ -63,6 +63,8 @@ npm run test:clone         # مطابقة نسخ مخطط الشركة — 22 ف
 node tools/register-live.js # فحص حيّ على بيئة منشورة — 19 فحصًا (يسجّل شركة ويحذفها)
 node tools/pg/clone-timing.js # زمن نسخ المخطط مرحلةً مرحلة (WASEL_CLONE_TIMING=1)
 node tools/sync-env.js      # مزامنة apps/api/.env مع مشروع Vercel المنشور
+node tools/demo-tenants.js  # 8 شركات تجريبية ببيانات ديمو لكل نشاط (عبر التسجيل الحقيقي)
+node tools/demo-verify.js   # إثبات بيانات الديمو + عزل الشركات عن بعضها
 ```
 
 `smoke-test.js` يغطي: الدخول، الـ RBAC، كل endpoints القراءة، دورة الفاتورة الكاملة (شراء → بيع → إلغاء مع عكس المخزون)، الـ idempotency، وحدات متعددة، التقسيط، ZATCA، و SSE.

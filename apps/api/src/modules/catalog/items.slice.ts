@@ -177,8 +177,8 @@ export class ItemsService {
       const row = await client.query(
         `INSERT INTO items (code, barcode, name, name_en, category_id, base_unit_id, cost_price, sell_price,
                             vat_pct, discount_pct, reorder_point, is_service, has_serial, is_grouped,
-                            track_expiry, expiry_warning_days, is_active, notes)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+                            track_expiry, expiry_warning_days, is_active, notes, track_quantity)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18, NOT $12)
          RETURNING item_id`,
         [
           code, dto.barcode ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,
@@ -207,7 +207,7 @@ export class ItemsService {
               cost_price=$8, sell_price=$9, vat_pct=$10, discount_pct=$11, reorder_point=$12,
               is_service=$13, has_serial=$14, is_grouped=COALESCE($15, is_grouped),
   track_expiry=COALESCE($16, track_expiry), expiry_warning_days=COALESCE($17, expiry_warning_days),
-  is_active=$18, notes=$19, version = version + 1
+  is_active=$18, notes=$19, track_quantity = NOT $13, version = version + 1
         WHERE item_id=$1`,
         [
           id, dto.code, dto.barcode ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,

@@ -19,6 +19,8 @@ apps/print-agent/agent.env
 apps/print-agent/agent-cloud.json
 apps/print-agent/*.bin
 smoke-out.txt
+# generated demo handover (contains the demo company codes)
+tools/demo-companies.json
 tools/pg/data/
 tools/pg/node_modules/
 tmp/
