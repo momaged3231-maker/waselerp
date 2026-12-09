@@ -181,7 +181,9 @@ export class PricingService {
          JOIN items i ON i.item_id = l.item_id
          LEFT JOIN units u ON u.unit_id = l.unit_id
         WHERE l.price_list_id = $1::int
-          AND ($2::text = '' OR i.code ILIKE $2 OR i.name ILIKE $2 OR i.barcode ILIKE $2)
+          AND ($2::text = '' OR i.code ILIKE $2 OR i.name ILIKE $2 OR i.barcode ILIKE $2
+               OR EXISTS (SELECT 1 FROM item_barcodes b
+                           WHERE b.item_id = i.item_id AND b.barcode ILIKE $2))
         ORDER BY i.code`,
       [priceListId, like],
     );

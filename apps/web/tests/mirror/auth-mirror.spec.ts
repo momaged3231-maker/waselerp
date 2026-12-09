@@ -72,7 +72,12 @@ test('mirror A7 — the API stays healthy when the UI loads (no silent failures)
   page.on('pageerror', (e) => errors.push(e.message));
   await loginViaUI(page);
   await page.reload();
-  await expect(page.getByText('لوحة المعلومات')).toBeVisible();
+  const picker = page.getByText('اختر الفرع الذي تريد العمل عليه');
+  await expect(picker.or(page.getByText('لوحة المعلومات'))).toBeVisible({ timeout: 20_000 });
+  if (await picker.isVisible()) {
+    await page.getByRole('button').filter({ hasText: /MAIN|الفرع الرئيسي/ }).first().click();
+  }
+  await expect(page.getByText('لوحة المعلومات')).toBeVisible({ timeout: 20_000 });
   expect(errors).toEqual([]);
   const dash = await api<any>('GET', '/reports/dashboard', undefined,
     JSON.parse(await page.evaluate(() => localStorage.getItem('wasel.session')!)).accessToken);

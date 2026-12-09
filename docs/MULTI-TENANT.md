@@ -273,6 +273,12 @@ WASM، قاعدة التطوير المحلية) **وفي PostgreSQL 17 على S
 | الجداول (146) | `CREATE TABLE target.t (LIKE source.t INCLUDING ALL)` |
 | البيانات | `INSERT INTO target.t (cols) SELECT cols FROM source.t` — **الأعمدة المولَّدة** (`GENERATED ALWAYS AS … STORED`) تُستثنى — وكل الجداول في **رحلة واحدة** |
 | الـ sequences (133) | الـ 8 `serial` تُنشأ صراحةً وتُربَط بـ `OWNED BY`، والـ 125 `identity` يتبعها `INCLUDING IDENTITY`؛ ثم `setval` من المصدر — و**كل تسلسل الـ identity يُحلّ باستعلام واحد** |
+
+> **فخّ الأرقام الكبيرة:** معاملات التسلسل (`seqmin/seqmax/…`) تُقرأ **كنص**
+> (`::text`) — تسلسل `bigserial` له `MAXVALUE = 2^63−1 = 9223372036854775807`،
+> وقراءته كرقم JS يفقده الدقة فيصير `…776000` فيُرفض كـ`bigint` خارج النطاق
+> (`value … is out of range for type bigint`) ويُسقط بناء القالب كله. أول
+> `bigserial` في المشروع كان `item_barcodes.barcode_id` (2026-12-09).
 | الـ foreign keys (414) | `pg_get_constraintdef` — **بعد** نسخ البيانات، فتُتحقّق الصفوف المنسوخة مرة واحدة |
 | الـ views (4) | `pg_get_viewdef` + قائمة أعمدة صريحة |
 | الدالة + الـ trigger | `pg_get_functiondef` + `pg_get_triggerdef` |

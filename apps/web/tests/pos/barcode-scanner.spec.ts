@@ -3,8 +3,10 @@ import { signIn } from '../helpers';
 
 const captured: Record<string, any> = {};
 const lookupRow = {
-  itemId: 11, code: 'ITM-11', name: 'صنف اختبار', barcode: 'BAR-1', baseUnitId: 1,
-  sellPrice: 100, costPrice: 80, vatPct: 14, discountPct: 0, unitName: 'قطعة', onHandQty: 5,
+  itemId: 11, code: 'ITM-11', name: 'صنف اختبار', barcode: 'BAR-1',
+  barcodes: ['BAR-1', 'BAR-2'],
+  baseUnitId: 1, sellPrice: 100, costPrice: 80, vatPct: 14, discountPct: 0,
+  unitName: 'قطعة', onHandQty: 5,
 };
 
 async function injectFakeCamera(page: Page) {
@@ -29,7 +31,7 @@ function mockScannerAPIs(page: Page) {
   page.route('**/api/items**', (r) => {
     if (r.request().url().includes('/lookup')) {
       captured.lookupCode = r.request().url().match(/code=([^&]+)/)?.[1] ?? '';
-      return r.fulfill({ json: captured.lookupCode === 'BAR-1' ? [lookupRow] : [] });
+      return r.fulfill({ json: ['BAR-1', 'BAR-2'].includes(captured.lookupCode) ? [lookupRow] : [] });
     }
     return r.fulfill({ json: { items: [], totals: null } });
   });
@@ -91,4 +93,13 @@ test('manual barcode entry adds the item', async ({ page }) => {
   await page.getByTestId('scanner-manual').press('Enter');
   await expect(page.getByTestId('scanner-msg')).toContainText('تمت الإضافة');
   await expect.poll(() => captured.lookupCode, { timeout: 10_000 }).toBe('BAR-1');
+});
+
+test('a secondary barcode resolves to the same item', async ({ page }) => {
+  await page.goto('/pos');
+  await page.getByTestId('pos-camera').click();
+  await page.evaluate(() => (window as any).__scanQueue.push('BAR-2'));
+  await expect(page.getByTestId('scanner-msg')).toContainText('تمت الإضافة');
+  await expect.poll(() => captured.lookupCode, { timeout: 10_000 }).toBe('BAR-2');
+  await expect(page.getByTestId('pos-complete')).toBeEnabled();
 });

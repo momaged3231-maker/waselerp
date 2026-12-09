@@ -14,6 +14,11 @@ interface Item {
   sellPrice?: number;
 }
 
+/** Print the primary barcode when the item has one; fall back to its code. */
+function labelCode(item: Item) {
+  return item.barcode || item.code;
+}
+
 function Barcode({ code }: { code: string }) {
   const digits = code.replace(/\D/g, '').padStart(12, '0');
   return (
@@ -140,11 +145,11 @@ export default function LabelsScreen() {
                 />
                 <span className="text-sm font-medium truncate block">{item.name}</span>
               </label>
-              <div className="text-xs text-gray-600 mt-1">{item.code}</div>
+              <div className="text-xs text-gray-600 mt-1">{labelCode(item)}</div>
               <div className="mt-2 flex items-center justify-center gap-1">
-                <Barcode code={item.code} />
+                <Barcode code={labelCode(item)} />
               </div>
-              <div className="text-xs text-center mt-1">{item.code}</div>
+              <div className="text-xs text-center mt-1">{labelCode(item)}</div>
               <div className="text-sm font-semibold mt-1">
                 {item.sellPrice != null ? item.sellPrice.toLocaleString() + ' ج.م' : '-'}
               </div>
@@ -162,9 +167,9 @@ export default function LabelsScreen() {
               <div key={`${item.itemId}-${index}`} className={`border border-black rounded p-2 text-center ${FORMAT_WIDTH[labelFormat]} break-inside-avoid`}>
                 {showName && <div className="text-[11px] font-bold leading-tight truncate">{item.name}</div>}
                 <div className="my-1 h-10 flex items-stretch justify-center gap-0.5">
-                  <Barcode code={item.code} />
+                  <Barcode code={labelCode(item)} />
                 </div>
-                {showCode && <div className="text-[10px] font-mono tracking-widest">{item.code}</div>}
+                {showCode && <div className="text-[10px] font-mono tracking-widest">{labelCode(item)}</div>}
                 {showPrice && item.sellPrice != null && <div className="text-xs font-extrabold mt-0.5">{Number(item.sellPrice).toLocaleString()} ج.م</div>}
               </div>
             )),

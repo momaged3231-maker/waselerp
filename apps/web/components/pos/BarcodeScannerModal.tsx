@@ -43,7 +43,8 @@ export default function BarcodeScannerModal({ onClose, onItem }: {
 
   async function lookup(code: string) {
     const rows = await apiFetch<any[]>(`/items/lookup?code=${encodeURIComponent(code)}`);
-    const row = (rows ?? []).find((r: any) => r.barcode === code) ?? (rows ?? [])[0];
+    const row = (rows ?? []).find((r: any) => r.code === code || r.barcode === code
+      || Array.isArray(r.barcodes) && r.barcodes.includes(code)) ?? (rows ?? [])[0];
     if (!row) { beep(220); setMsg({ kind: 'err', text: `لا يوجد صنف بالباركود: ${code}` }); return; }
     beep(880);
     onItem({

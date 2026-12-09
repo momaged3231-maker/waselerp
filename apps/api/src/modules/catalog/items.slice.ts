@@ -16,6 +16,8 @@ export interface ItemDto {
   itemId?: number;
   code: string;
   barcode?: string;
+  /** Additional barcodes. The first entry (or `barcode`) stays the primary one. */
+  barcodes?: string[];
   name: string;
   nameEn?: string;
   categoryId?: number;
@@ -38,6 +40,61 @@ export interface ItemDto {
 export class ItemsService {
   constructor(private readonly db: DatabaseService, private readonly live: LiveEventsService) {}
 
+  /**
+   * One list of barcodes per item. `barcode` (the legacy column) is always
+   * first so existing clients keep the same primary barcode; duplicates and
+   * empty values are dropped, over-long ones are rejected in Arabic.
+   */
+  static normalizeBarcodes(dto: { barcode?: string; barcodes?: string[] }): string[] {
+    const extra = Array.isArray(dto.barcodes) ? dto.barcodes : [];
+    const out: string[] = [];
+    for (const raw of [dto.barcode, ...extra]) {
+      const value = String(raw ?? '').trim();
+      if (!value || out.includes(value)) continue;
+      if (value.length > 60) {
+        throw new BadRequestException(`الباركود طويل جدًا (60 حرفًا كحد أقصى): ${value}`);
+      }
+      out.push(value);
+    }
+    return out;
+  }
+
+  /** A barcode belongs to exactly one item — refuse it everywhere else. */
+  private async assertBarcodesFree(
+    client: import('pg').PoolClient,
+    barcodes: string[],
+    exceptItemId?: number,
+  ) {
+    if (!barcodes.length) return;
+    const rows = await client.query<{ barcode: string }>(
+      `SELECT barcode FROM item_barcodes
+        WHERE barcode = ANY($1::text[])
+          AND ($2::int IS NULL OR item_id <> $2::int)
+        LIMIT 1`,
+      [barcodes, exceptItemId ?? null],
+    );
+    if (rows.rows[0]) {
+      throw new BadRequestException(`الباركود «${rows.rows[0].barcode}» مستخدم لصنف آخر`);
+    }
+  }
+
+  /** Replaces the whole barcode set of an item in the caller's transaction. */
+  private async replaceBarcodes(
+    client: import('pg').PoolClient,
+    itemId: number,
+    barcodes: string[],
+    exceptItemId?: number,
+  ) {
+    await this.assertBarcodesFree(client, barcodes, exceptItemId ?? itemId);
+    await client.query('DELETE FROM item_barcodes WHERE item_id = $1::int', [itemId]);
+    for (const barcode of barcodes) {
+      await client.query(
+        `INSERT INTO item_barcodes (item_id, barcode, is_primary) VALUES ($1::int,$2::text,$3::boolean)`,
+        [itemId, barcode, barcode === barcodes[0]],
+      );
+    }
+  }
+
   async search(params: {
     search?: string; categoryId?: number; warehouseId?: number; page: number; pageSize: number;
     includeInactive?: boolean; partyId?: number; branchId?: number;
@@ -47,7 +104,8 @@ export class ItemsService {
     const like = `%${search}%`;
 
     const where = `
-      WHERE ($1::text = '' OR i.name ILIKE $2 OR i.code ILIKE $2 OR COALESCE(i.barcode,'') ILIKE $2)
+      WHERE ($1::text = '' OR i.name ILIKE $2 OR i.code ILIKE $2 OR COALESCE(i.barcode,'') ILIKE $2
+             OR EXISTS (SELECT 1 FROM item_barcodes b WHERE b.item_id = i.item_id AND b.barcode ILIKE $2))
         AND ($3::int IS NULL OR i.category_id = $3)
         AND ($4::boolean = false OR i.is_active = true)
         AND ($5::int IS NULL OR EXISTS (
@@ -60,6 +118,8 @@ export class ItemsService {
 
     const items = await this.db.query(
       `SELECT i.item_id AS "itemId", i.code, i.name, i.name_en AS "nameEn", i.barcode,
+              COALESCE((SELECT json_agg(b.barcode ORDER BY b.is_primary DESC, b.barcode)
+                          FROM item_barcodes b WHERE b.item_id = i.item_id), '[]'::json) AS "barcodes",
               i.category_id AS "categoryId", c.name AS "categoryName",
               i.base_unit_id AS "baseUnitId", u.name AS "baseUnitName",
               i.cost_price AS "costPrice", i.sell_price AS "sellPrice",
@@ -116,6 +176,8 @@ export class ItemsService {
   async findOne(id: number, warehouseId?: number) {
     const row = await this.db.one(
       `SELECT i.item_id AS "itemId", i.code, i.name, i.name_en AS "nameEn", i.barcode,
+              COALESCE((SELECT json_agg(b.barcode ORDER BY b.is_primary DESC, b.barcode)
+                          FROM item_barcodes b WHERE b.item_id = i.item_id), '[]'::json) AS "barcodes",
               i.category_id AS "categoryId", c.name AS "categoryName",
               i.base_unit_id AS "baseUnitId", u.name AS "baseUnitName",
               i.cost_price AS "costPrice", i.sell_price AS "sellPrice",
@@ -131,6 +193,11 @@ export class ItemsService {
       [id],
     );
     if (!row) return null;
+    // The correlated list above already covers migrated items; keep a legacy
+    // fallback for a barcode written before the multi-barcode migration.
+    if (!Array.isArray((row as any).barcodes) || !(row as any).barcodes.length) {
+      (row as any).barcodes = row.barcode ? [row.barcode] : [];
+    }
     const units = await this.db.query(
       `SELECT iu.item_unit_id AS "itemUnitId", iu.unit_id AS "unitId", u.name AS "unitName",
               iu.factor, iu.sell_price AS "sellPrice", iu.buy_price AS "buyPrice", iu.is_default AS "isDefault"
@@ -145,6 +212,8 @@ export class ItemsService {
   async lookupByCode(code: string, warehouseId?: number) {
     const rows = await this.db.query(
       `SELECT i.item_id AS "itemId", i.code, i.name, i.barcode, i.base_unit_id AS "baseUnitId",
+              COALESCE((SELECT json_agg(b.barcode ORDER BY b.is_primary DESC, b.barcode)
+                          FROM item_barcodes b WHERE b.item_id = i.item_id), '[]'::json) AS "barcodes",
               i.sell_price AS "sellPrice", i.cost_price AS "costPrice", i.vat_pct AS "vatPct",
               i.discount_pct AS "discountPct", i.is_service AS "isService", i.has_serial AS "hasSerial",
               u.name AS "unitName",
@@ -152,7 +221,10 @@ export class ItemsService {
                          WHERE q.item_id = i.item_id AND q.unit_id = i.base_unit_id
                            AND ($2::int IS NULL OR q.warehouse_id = $2)), 0) AS "onHandQty"
          FROM items i LEFT JOIN units u ON u.unit_id = i.base_unit_id
-        WHERE i.is_active = true AND (i.barcode = $1 OR i.code = $1)
+        WHERE i.is_active = true
+         AND (i.barcode = $1 OR i.code = $1
+              OR EXISTS (SELECT 1 FROM item_barcodes b
+                          WHERE b.item_id = i.item_id AND b.barcode = $1))
         LIMIT 5`,
       [code, warehouseId ?? null],
     );
@@ -160,7 +232,9 @@ export class ItemsService {
   }
 
   async create(dto: ItemDto, user: AuthUser) {
+    const barcodes = ItemsService.normalizeBarcodes(dto);
     const result = await this.db.transaction(async (client) => {
+      await this.assertBarcodesFree(client, barcodes);
       let code = String(dto.code ?? '').trim();
       if (!code) {
         const settingRows = await client.query<{ setting_value: string | null }>(
@@ -181,12 +255,19 @@ export class ItemsService {
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18, NOT $12)
          RETURNING item_id`,
         [
-          code, dto.barcode ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,
+          code, barcodes[0] ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,
           dto.baseUnitId, dto.costPrice, dto.sellPrice, dto.vatPct ?? 0, dto.discountPct ?? 0,
           dto.reorderPoint ?? 0, dto.isService ?? false, dto.hasSerial ?? false, dto.isGrouped ?? false, dto.trackExpiry ?? false, dto.expiryWarningDays ?? 90, dto.isActive ?? true, dto.notes ?? null,
         ],
       );
-      return { itemId: Number(row.rows[0].item_id), code };
+      const itemId = Number(row.rows[0].item_id);
+      for (const barcode of barcodes) {
+        await client.query(
+          `INSERT INTO item_barcodes (item_id, barcode, is_primary) VALUES ($1::int,$2::text,$3::boolean)`,
+          [itemId, barcode, barcode === barcodes[0]],
+        );
+      }
+      return { itemId, code };
     });
     this.live.publish({ type: 'item.updated', itemIds: [result.itemId] });
     return result;
@@ -202,15 +283,17 @@ export class ItemsService {
         throw new BadRequestException('لا يمكن إلغاء خيار «صنف مجمع» بعد حفظه — كدليل البرنامج المرجعي');
       }
     }
-    await this.db.query(
-      `UPDATE items SET code=$2, barcode=$3, name=$4, name_en=$5, category_id=$6, base_unit_id=$7,
-              cost_price=$8, sell_price=$9, vat_pct=$10, discount_pct=$11, reorder_point=$12,
-              is_service=$13, has_serial=$14, is_grouped=COALESCE($15, is_grouped),
-  track_expiry=COALESCE($16, track_expiry), expiry_warning_days=COALESCE($17, expiry_warning_days),
-  is_active=$18, notes=$19, track_quantity = NOT $13, version = version + 1
-        WHERE item_id=$1`,
+    const barcodes = ItemsService.normalizeBarcodes(dto);
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `UPDATE items SET code=$2, barcode=$3, name=$4, name_en=$5, category_id=$6, base_unit_id=$7,
+                cost_price=$8, sell_price=$9, vat_pct=$10, discount_pct=$11, reorder_point=$12,
+                is_service=$13, has_serial=$14, is_grouped=COALESCE($15, is_grouped),
+    track_expiry=COALESCE($16, track_expiry), expiry_warning_days=COALESCE($17, expiry_warning_days),
+    is_active=$18, notes=$19, track_quantity = NOT $13, version = version + 1
+          WHERE item_id=$1`,
         [
-          id, dto.code, dto.barcode ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,
+          id, dto.code, barcodes[0] ?? null, dto.name, dto.nameEn ?? null, dto.categoryId ?? null,
           dto.baseUnitId, dto.costPrice, dto.sellPrice, dto.vatPct ?? 0, dto.discountPct ?? 0,
           dto.reorderPoint ?? 0, dto.isService ?? false, dto.hasSerial ?? false,
           dto.isGrouped === undefined || dto.isGrouped === null ? null : Boolean(dto.isGrouped),
@@ -218,7 +301,9 @@ export class ItemsService {
           dto.expiryWarningDays === undefined || dto.expiryWarningDays === null ? null : Number(dto.expiryWarningDays),
           dto.isActive ?? true, dto.notes ?? null,
         ],
-    );
+      );
+      await this.replaceBarcodes(client, id, barcodes, id);
+    });
     this.live.publish({ type: 'item.updated', itemIds: [id] });
     return { itemId: id };
   }
@@ -344,7 +429,8 @@ export class ItemsService {
   // ------------------------------------------------------------------ //
 
   private static readonly IMPORT_HEADER = ['code', 'barcode', 'name', 'category', 'unit', 'cost_price', 'sell_price', 'vat_pct', 'reorder_point'];
-  private static readonly IMPORT_EXAMPLE: (string | number)[] = ['ITM-000001', '6221000000011', 'صنف مثال', 'فئة عامة', 'PCS', 10, 15, 0, 5];
+  // Several barcodes are separated by ';' inside the same cell.
+  private static readonly IMPORT_EXAMPLE: (string | number)[] = ['ITM-000001', '6221000000011;6221000000012', 'صنف مثال', 'فئة عامة', 'PCS', 10, 15, 0, 5];
 
   template(format: string) {
     if (format === 'xlsx') {
@@ -412,8 +498,15 @@ export class ItemsService {
       if (costPrice < 0 || sellPrice < 0 || vatPct < 0 || reorderPoint < 0) {
         errors.push({ row: line, message: 'الأسعار/الضريبة/حد الطلب يجب أن تكون ≥ 0' }); return;
       }
+      const barcodes = ItemsService.normalizeBarcodes({
+        // Several barcodes in one cell are separated by ';'. Additional
+        // columns are accepted as well for spreadsheets that prefer them.
+        barcodes: [rawRow.barcode, rawRow.barcode_2, rawRow.barcode_3]
+          .flatMap((value) => String(value ?? '').split(';').map((part) => part.trim()).filter(Boolean)),
+      });
       rows.push({
-        line, code: String(rawRow.code ?? '').trim(), barcode: String(rawRow.barcode ?? '').trim() || null,
+        line, code: String(rawRow.code ?? '').trim(),
+        barcode: barcodes[0] ?? null, barcodes,
         name, categoryId: categoryRef && /^\d+$/.test(categoryRef) ? Number(categoryRef) : categoryId,
         baseUnitId: unitRef && /^\d+$/.test(unitRef) ? Number(unitRef) : unitId,
         costPrice, sellPrice, vatPct, reorderPoint,
@@ -455,6 +548,7 @@ export class ItemsService {
               [existing.id, row.barcode, row.name, row.categoryId, row.baseUnitId,
                 row.costPrice, row.sellPrice, row.vatPct, row.reorderPoint],
             );
+            await this.replaceBarcodes(client, existing.id, row.barcodes, existing.id);
             updated += 1;
           } else {
             let code = row.code;
@@ -469,13 +563,16 @@ export class ItemsService {
               const seq = await this.db.nextNumber(client, 'ITEM');
               code = `ITM-${String(seq).padStart(6, '0')}`;
             }
-            await client.query(
+            const inserted = await client.query<{ item_id: number }>(
               `INSERT INTO items (code, barcode, name, category_id, base_unit_id,
                       cost_price, sell_price, vat_pct, reorder_point, is_service, has_serial, is_active)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,false,true)`,
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,false,true)
+               RETURNING item_id`,
               [code, row.barcode, row.name, row.categoryId, row.baseUnitId,
                 row.costPrice, row.sellPrice, row.vatPct, row.reorderPoint],
             );
+            const newId = Number(inserted.rows[0].item_id);
+            await this.replaceBarcodes(client, newId, row.barcodes, newId);
             created += 1;
           }
         } catch (error: any) {

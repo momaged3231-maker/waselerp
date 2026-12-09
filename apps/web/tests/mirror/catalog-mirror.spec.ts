@@ -59,11 +59,15 @@ test('mirror C3 — a duplicate item code is refused by the API and the Arabic e
   const form = page.locator('form.card');
   await form.locator('input').nth(0).fill(code); // الكود
   await form.locator('input').nth(2).fill('صنف مكرر'); // الاسم
-  const before = await page.locator('tbody tr').filter({ hasText: code }).count();
+  // Wait for the list to render the item first — otherwise the "before"
+  // count races the async load and the assertion compares 0 to 1.
+  const row = page.locator('tbody tr').filter({ hasText: code });
+  await expect(row).toBeVisible({ timeout: 15_000 });
+  const before = await row.count();
   await form.getByRole('button', { name: 'حفظ' }).click();
   // ItemsScreen renders its own inline error (not the definitions hub's one).
   await expect(form.locator('.text-rose-600').first()).toBeVisible({ timeout: 15_000 });
-  expect(await page.locator('tbody tr').filter({ hasText: code }).count()).toBe(before);
+  await expect(page.locator('tbody tr').filter({ hasText: code })).toHaveCount(before);
 });
 
 test('mirror C4 — searching for a missing item shows the explicit empty state', async ({ page }) => {

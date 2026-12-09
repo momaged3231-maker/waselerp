@@ -27,6 +27,7 @@
     "test:platform": "node tools/platform-test.js",
     "test:register": "node tools/register-test.js",
     "test:clone": "node tools/pg/clone-test.js",
+    "test:barcode": "node tools/barcode-test.js",
     "test:ui-mirror": "cd apps/web && npx playwright test tests/mirror"
   }
 }

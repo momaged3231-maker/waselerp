@@ -60,7 +60,12 @@ export default function MobileStocktakePage() {
     if (!countId) { setError('أنشئ سند جرد أولًا'); return; }
     const code = scanCode.trim();
     if (!code) return;
-    const item = items.find((i) => i.code === code || i.barcode === code);
+    // The server resolves every barcode alias (primary + extras), so the
+    // stocktake does not need to keep a second copy of the mapping in memory.
+    const matches = await apiFetch<any[]>(`/items/lookup?code=${encodeURIComponent(code)}`)
+      .catch(() => [] as any[]);
+    const item = matches.find((i) => i.code === code || i.barcode === code
+      || Array.isArray(i.barcodes) && i.barcodes.includes(code)) ?? matches[0];
     if (!item) { setError(`لا يوجد صنف بالكود/الباركود: ${code}`); return; }
     const qty = Number(countedQty) || 1;
     try {

@@ -6,7 +6,7 @@ import { apiFetch, formatMoney } from '@/lib/api';
 import { useSession } from '@/lib/session';
 
 const empty = {
-  code: '', name: '', nameEn: '', barcode: '', categoryId: 0, baseUnitId: 1,
+  code: '', name: '', nameEn: '', barcodes: [] as string[], categoryId: 0, baseUnitId: 1,
   costPrice: 0, sellPrice: 0, vatPct: 0, discountPct: 0, reorderPoint: 0,
   isService: false, hasSerial: false, isActive: true, notes: '',
 };
@@ -18,6 +18,7 @@ export default function ItemsScreen() {
   const [categories, setCategories] = useState<any[]>([]);
   const [units, setUnits] = useState<any[]>([]);
   const [search, setSearch] = useState('');
+  const [newBarcode, setNewBarcode] = useState('');
   const [form, setForm] = useState<any>(empty);
   const [itemUnits, setItemUnits] = useState<any[]>([]);
   const [error, setError] = useState('');
@@ -45,9 +46,16 @@ export default function ItemsScreen() {
     event.preventDefault();
     setError('');
     try {
+      // The legacy `barcode` column stays the primary; the full list travels
+      // as `barcodes` so the API stores every alias atomically.
+      const payload = {
+        ...form,
+        barcode: (form.barcodes ?? [])[0] ?? null,
+        barcodes: form.barcodes ?? [],
+      };
       const saved = form.itemId
-        ? await apiFetch<any>(`/items/${form.itemId}`, { method: 'PUT', body: form })
-        : await apiFetch<any>('/items', { method: 'POST', body: form });
+        ? await apiFetch<any>(`/items/${form.itemId}`, { method: 'PUT', body: payload })
+        : await apiFetch<any>('/items', { method: 'POST', body: payload });
 
       const itemId = saved.itemId ?? form.itemId;
       if (itemId && itemUnits.length) {
@@ -64,6 +72,7 @@ export default function ItemsScreen() {
         });
       }
       setForm(empty);
+      setNewBarcode('');
       setItemUnits([]);
       load({ nextPage: page });
     } catch (err: any) {
@@ -74,7 +83,8 @@ export default function ItemsScreen() {
   function edit(item: any) {
     setForm({
       itemId: item.itemId, code: item.code, name: item.name, nameEn: item.nameEn ?? '',
-      barcode: item.barcode ?? '', categoryId: item.categoryId ?? 0, baseUnitId: item.baseUnitId,
+      barcodes: [...new Set([item.barcode, ...(item.barcodes ?? [])].filter(Boolean))],
+      categoryId: item.categoryId ?? 0, baseUnitId: item.baseUnitId,
       costPrice: Number(item.costPrice), sellPrice: Number(item.sellPrice), vatPct: Number(item.vatPct),
       discountPct: Number(item.discountPct), reorderPoint: Number(item.reorderPoint),
       isService: item.isService, hasSerial: item.hasSerial, isActive: item.isActive, notes: '',
@@ -158,8 +168,30 @@ export default function ItemsScreen() {
               <input className="input" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} dir="ltr" placeholder="ITM-000001" />
             </div>
             <div>
-              <label className="label">الباركود</label>
-              <input className="input" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} dir="ltr" />
+              <label className="label">الباركودات <span className="font-normal text-[10px] text-slate-400">(الأول رئيسي)</span></label>
+              <div className="flex flex-wrap gap-1 mb-1.5">
+                {(form.barcodes ?? []).map((barcode: string, index: number) => (
+                  <span key={barcode} className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-mono ${index === 0 ? 'bg-brand-50 text-brand-700 ring-1 ring-brand-200' : 'bg-slate-100 text-slate-600'}`}>
+                    <span dir="ltr">{barcode}</span>
+                    {index === 0 && <span className="font-sans text-[9px]">رئيسي</span>}
+                    <button type="button" className="text-rose-500 font-bold" title="حذف الباركود"
+                      onClick={() => setForm({ ...form, barcodes: (form.barcodes ?? []).filter((_: string, n: number) => n !== index) })}>×</button>
+                  </span>
+                ))}
+                {!(form.barcodes ?? []).length && <span className="text-xs text-slate-400">لا توجد باركودات</span>}
+              </div>
+              <div className="flex gap-1.5">
+                <input className="input flex-1 min-w-0" dir="ltr" placeholder="باركود جديد" value={newBarcode}
+                  onChange={(e) => setNewBarcode(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+                <button type="button" className="btn-soft whitespace-nowrap" onClick={() => {
+                  const value = newBarcode.trim();
+                  if (value && !(form.barcodes ?? []).includes(value)) {
+                    setForm({ ...form, barcodes: [...(form.barcodes ?? []), value] });
+                  }
+                  setNewBarcode('');
+                }}>إضافة</button>
+              </div>
             </div>
           </div>
 

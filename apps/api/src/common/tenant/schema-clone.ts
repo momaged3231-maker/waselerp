@@ -44,12 +44,14 @@ interface SequenceInfo {
   ownership: string | null;
   table: string | null;
   column: string | null;
-  start: number;
-  increment: number;
-  min: number;
-  max: number;
+  // Read as text: a bigint sequence's MAXVALUE (2^63−1) loses precision as a
+  // JS number and would be written back rounded, out of range for bigint.
+  start: string;
+  increment: string;
+  min: string;
+  max: string;
   cycle: boolean;
-  cache: number;
+  cache: string;
 }
 
 /** Quotes an identifier for SQL. The names come from the catalog, but they are
@@ -198,8 +200,9 @@ async function runClone(
             d.deptype AS ownership,
             t.relname AS table,
             a.attname AS column,
-            s.seqstart AS "start", s.seqincrement AS "increment",
-            s.seqmin AS "min", s.seqmax AS "max", s.seqcycle AS cycle, s.seqcache AS cache
+            s.seqstart::text AS "start", s.seqincrement::text AS "increment",
+            s.seqmin::text AS "min", s.seqmax::text AS "max",
+            s.seqcycle AS cycle, s.seqcache::text AS cache
        FROM pg_class c
        JOIN pg_namespace n ON n.oid = c.relnamespace
        LEFT JOIN pg_depend d
