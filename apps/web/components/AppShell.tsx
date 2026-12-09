@@ -130,7 +130,7 @@ export default function AppShell({ children, title }: { children: React.ReactNod
   const [lowStockCount, setLowStockCount] = useState(0);
   const canStock = can('stock.view');
   useEffect(() => {
-    if (!session || !canStock) return;
+    if (!session || !canStock || session.user?.isPlatformAdmin) return;
     let alive = true;
     apiFetch<any>('/inventory/reorder-alerts')
       .then((r) => { if (alive) setLowStockCount(Array.isArray(r) ? r.length : (r?.items?.length ?? 0)); })
@@ -158,10 +158,11 @@ export default function AppShell({ children, title }: { children: React.ReactNod
   }
 
   useEffect(() => {
+    if (!session || session.user?.isPlatformAdmin) return;
     apiFetch<any>('/settings/features')
       .then((features) => setRestaurantsEnabled(features?.restaurantsEnabled !== false))
       .catch(() => { /* offline — keep current state */ });
-  }, []);
+  }, [session]);
 
   function toggleSidebar() {
     setCollapsed((value) => {
@@ -177,6 +178,8 @@ export default function AppShell({ children, title }: { children: React.ReactNod
 
   useEffect(() => {
     if (!loading && !session) router.replace('/login/');
+    // A platform administrator has no company data — their console is /platform.
+    else if (!loading && session?.user?.isPlatformAdmin) router.replace('/platform');
   }, [loading, session, router]);
 
   // Ctrl+R — quick navigation to «الأوراق المالية والبنوك» (Ezees reference binding).

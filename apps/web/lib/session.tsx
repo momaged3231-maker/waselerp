@@ -56,7 +56,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       };
       saveSession(next);
       setSession(next);
-      router.push('/');
+      // A platform administrator has no company — their home is the console.
+      router.push(next.user?.isPlatformAdmin ? '/platform' : '/');
     },
     logout: () => {
       saveSession(null);

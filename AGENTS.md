@@ -57,13 +57,15 @@ export DATABASE_URL='postgresql://...pooler.supabase.com:6543/postgres'  # بد�
 npm test          # tools/smoke-test.js — 395 فحص end-to-end
 npm run test:print   # tools/print-agent-test.js — توليد ESC/POS بدون طابعة
 node tools/tenant-test.js   # عزل الشركات (multi-tenant) — 14 فحصًا
+node tools/platform-test.js # لوحة المنصة (super admin) — 24 فحصًا
 ```
 
 `smoke-test.js` يغطي: الدخول، الـ RBAC، كل endpoints القراءة، دورة الفاتورة الكاملة (شراء → بيع → إلغاء مع عكس المخزون)، الـ idempotency، وحدات متعددة، التقسيط، ZATCA، و SSE.
+`platform-test.js` يغطي لوحة المنصة: الفوترة، الإيقاف الفوري، سجل التدقيق، والحذف النهائي (إسقاط المخطط).
 **أي تعديل في الـ API لازم يعدّي `npm test` قبل الـ commit.**
 
-> `smoke-test.js` و `tenant-test.js` يعملان على **قاعدة نظيفة** (قاعدة ثانية لكل تشغيل).
-> إعادة تشغيلهما على نفس القاعدة تتراكم فيها الفترات المقفلة والقواعد المولَّدة، فيفشل فحص E3
+> `smoke-test.js` و `tenant-test.js` و `platform-test.js` يعملان على **قاعدة نظيفة** (قاعدة ثانية لكل تشغيل).
+> إعادة تشغيلها على نفس القاعدة تتراكم فيها الفترات المقفلة والقواعد المولَّدة، فيفشل فحص E3
 > لأن الفترة مغلقة — هذا ليس bug في الكود، بل حالة بيانات. ابدأ بقاعدة جديدة.
 > تسجيل الدخول في السكربتات يمرّر `companyCode` (افتراضيًا `MAIN`) — اضبطه بـ `COMPANY_CODE`.
 
@@ -112,6 +114,7 @@ tools/              pg/ (تشغيل + فحص DB + pglite) · smoke-test.js · de
     - استعلامات السجلّ المركزي تكتب `platform.` صراحةً (`platform.tenants`, `platform.platform_users`).
     - الـ JWT يحمل `tid` (رقم الشركة)؛ الـ guard يحلّ الشركة من السجلّ لكل طلب (فإيقاف الشركة يسري فورًا)، و`tid` مشروح = مدير منصة (`plat: true`).
     - تسجيل الدخول: `companyCode` اختياري — لو اتعبّط ← يبحث في كل الشركات عن المستخدم (لو أكتر من واحدة ← رسالة «أدخل كود الشركة»)، ولو فاضي ← مدير المنصة أولًا.
+    - لوحة المنصة (`/platform`): endpoints معلَّمة `@Platform()` — مدير المنصة فقط. الفوترة حالتان فقط (`trial`/`paid`) + تاريخ نهاية التجربة (معلومة، لا قفل تلقائي). الحذف النهائي = `DROP SCHEMA CASCADE` + إزالة من السجلّ، ولا يُحذف `public` أبدًا.
     - بناء مخطط شركة جديد: `node tools/pg/migrate-all.js <db> --schema=<name>` ثم `node apps/api/dist/cli/seed.js --schema=<name>` (كل ملفات SQL schema-agnostic).
 
 ## 5) الحالة الحالية (منجزة ومتحقَّق منها)

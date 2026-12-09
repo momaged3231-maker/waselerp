@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service';
 import { hashPassword, verifyPassword } from '../password';
 import { assertSafeSchemaName } from './tenant-context';
@@ -235,29 +236,42 @@ export class TenantRegistryService implements OnModuleInit {
     );
   }
 
-  /** Records a platform-level action in the platform audit trail. */
-  async logPlatformAction(params: {
-    platformUserId: number | null;
-    action: string;
-    entity: string;
-    entityId?: string | number | null;
-    details?: string | null;
-    ip?: string | null;
-  }): Promise<void> {
+  /**
+   * Records a platform-level action in the platform audit trail.
+   *
+   * When `client` is given the entry is written inside that transaction, so
+   * an action that also changes data (e.g. deleting a company) leaves either
+   * both or neither.
+   */
+  async logPlatformAction(
+    params: {
+      platformUserId: number | null;
+      action: string;
+      entity: string;
+      entityId?: string | number | null;
+      details?: string | null;
+      ip?: string | null;
+    },
+    client?: PoolClient,
+  ): Promise<void> {
     await this.ensureRegistry();
-    await this.db.query(
+    const sql =
       `INSERT INTO platform.platform_audit_log
          (platform_user_id, action, entity, entity_id, details, ip)
-       VALUES ($1::int, $2::text, $3::text, $4::text, $5::text, $6::text)`,
-      [
-        params.platformUserId,
-        params.action,
-        params.entity,
-        params.entityId === null || params.entityId === undefined ? null : String(params.entityId),
-        params.details ?? null,
-        params.ip ?? null,
-      ],
-    );
+       VALUES ($1::int, $2::text, $3::text, $4::text, $5::text, $6::text)`;
+    const values = [
+      params.platformUserId,
+      params.action,
+      params.entity,
+      params.entityId === null || params.entityId === undefined ? null : String(params.entityId),
+      params.details ?? null,
+      params.ip ?? null,
+    ];
+    if (client) {
+      await client.query(sql, values);
+      return;
+    }
+    await this.db.query(sql, values);
   }
 
   /** Validates + normalises a company code (used at login and registration). */

@@ -22,6 +22,8 @@
     "web:dev": "cd apps/web && npx next dev -p 3000",
     "agent:start": "cd apps/print-agent && node server.js",
     "test": "node tools/smoke-test.js",
-    "test:print": "node tools/print-agent-test.js"
+    "test:print": "node tools/print-agent-test.js",
+    "test:tenant": "node tools/tenant-test.js",
+    "test:platform": "node tools/platform-test.js"
   }
 }

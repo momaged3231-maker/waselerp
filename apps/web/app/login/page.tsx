@@ -30,7 +30,8 @@ export default function LoginPage() {
         setStep('branch');
       } else {
         adopt(result, result.activeBranchId);
-        router.push('/');
+        // The platform administrator lands on the console, not on a company.
+        router.push(result.user?.isPlatformAdmin ? '/platform' : '/');
       }
     } catch (err: any) {
       setError(err?.message ?? 'تعذر تسجيل الدخول');

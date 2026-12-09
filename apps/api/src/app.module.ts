@@ -44,6 +44,7 @@ import { SupplierCreditNotesModule } from './modules/purchases/supplier-credit-n
 import { SupplierClaimsModule } from './modules/purchases/supplier-claims.slice';
 import { TaxCategoriesModule } from './modules/catalog/tax-categories.slice';
 import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice';
+import { PlatformModule } from './modules/platform/platform.slice';
 
 @Module({
   imports: [
@@ -97,6 +98,7 @@ import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice'
     SupplierClaimsModule,
     TaxCategoriesModule,
     CustomerAdvancesModule,
+    PlatformModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
