@@ -1,15 +1,19 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
   Get,
+  HttpException,
   Injectable,
   Module,
   Post,
+  Req,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
+import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import {
   AuthUser,
@@ -18,6 +22,7 @@ import {
   verifyPassword,
 } from '../../common/security';
 import { TenantRegistryService, TenantRecord } from '../../common/tenant/tenant.registry';
+import { TenantProvisioner } from '../../common/tenant/tenant-provisioner';
 
 export interface LoginDto {
   userName: string;
@@ -27,6 +32,15 @@ export interface LoginDto {
   branchId?: number;
 }
 
+export interface RegisterDto {
+  companyName: string;
+  ownerName: string;
+  userName: string;
+  password: string;
+  phone?: string;
+  email?: string;
+}
+
 /**
  * How many companies may be searched for a user name when the login carries
  * no company code. Above this the code becomes mandatory (single-company
@@ -34,14 +48,134 @@ export interface LoginDto {
  */
 const MAX_CODE_FREE_SEARCH = 20;
 
+/**
+ * How many companies one visitor may create per hour.
+ *
+ * Registration is a public door that provisions a whole database schema, so
+ * it needs a brake: without one, a single script could fill the database
+ * with empty schemas. The limit is generous enough for a shared office
+ * connection and still stops the abuse.
+ */
+const REGISTER_LIMIT_PER_HOUR = Number.parseInt(
+  process.env.REGISTER_LIMIT_PER_HOUR ?? '10',
+  10,
+) || 10;
+const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+
 @Injectable()
 export class AuthService {
+  /** Registration attempts per IP — a sliding one-hour window. */
+  private readonly registerHits = new Map<string, number[]>();
+
   constructor(
     private readonly db: DatabaseService,
     private readonly config: ConfigService,
     private readonly jwt: JwtService,
     private readonly tenants: TenantRegistryService,
+    private readonly provisioner: TenantProvisioner,
   ) {}
+
+  /**
+   * Self-registration — a visitor creates their own company.
+   *
+   * The company gets its own Postgres schema (a clone of the tenant
+   * template), its own administrator, and a registry row; the new
+   * administrator is signed in immediately, so the visitor lands inside their
+   * own ERP without typing anything again.
+   */
+  async register(dto: RegisterDto, ip: string) {
+    // The attempt is counted before it is validated: a script that floods the
+    // endpoint with invalid forms must not get a free pass.
+    this.assertRegistrationAllowed(ip);
+    const input = this.validateRegistration(dto);
+
+    const { tenant } = await this.provisioner.provisionCompany(input);
+
+    await this.tenants.logPlatformAction({
+      platformUserId: null,
+      action: 'tenant.register',
+      entity: 'tenant',
+      entityId: tenant.tenant_id,
+      details: `تسجيل جديد: ${tenant.tenant_code} — ${tenant.company_name} (المستخدم ${input.userName})`,
+      ip,
+    });
+
+    const session = await this.loginTenant(tenant, {
+      userName: input.userName,
+      password: input.password,
+    });
+
+    return {
+      ...session,
+      /** The code the visitor needs to sign in again — shown once, in big letters. */
+      companyCode: tenant.tenant_code,
+      companyName: tenant.company_name,
+      trialEndsAt: tenant.trial_ends_at,
+    };
+  }
+
+  /**
+   * The registration brake — at most `REGISTER_LIMIT_PER_HOUR` attempts per
+   * IP per hour.
+   */
+  private assertRegistrationAllowed(ip: string): void {
+    const key = ip || 'unknown';
+    const now = Date.now();
+    const hits = (this.registerHits.get(key) ?? []).filter(
+      (stamp) => now - stamp < REGISTER_WINDOW_MS,
+    );
+    if (hits.length >= REGISTER_LIMIT_PER_HOUR) {
+      throw new HttpException(
+        'تم تجاوز عدد التسجيلات المسموح بها من هذا الجهاز — حاول مرة أخرى بعد ساعة',
+        429,
+      );
+    }
+    hits.push(now);
+    this.registerHits.set(key, hits);
+
+    // The map must not grow without bound — drop the windows that expired.
+    if (this.registerHits.size > 2000) {
+      for (const [ipKey, stamps] of this.registerHits) {
+        const alive = stamps.filter((stamp) => now - stamp < REGISTER_WINDOW_MS);
+        if (alive.length === 0) this.registerHits.delete(ipKey);
+        else this.registerHits.set(ipKey, alive);
+      }
+    }
+  }
+
+  /** Validates the registration form — every message is in Arabic. */
+  private validateRegistration(dto: RegisterDto) {
+    const companyName = (dto.companyName ?? '').trim();
+    const ownerName = (dto.ownerName ?? '').trim();
+    const userName = (dto.userName ?? '').trim();
+    const password = dto.password ?? '';
+    const phone = (dto.phone ?? '').trim() || null;
+    const email = (dto.email ?? '').trim() || null;
+
+    if (companyName.length < 2 || companyName.length > 200) {
+      throw new BadRequestException('اسم الشركة يجب أن يكون بين حرفين و200 حرف');
+    }
+    if (ownerName.length < 2 || ownerName.length > 200) {
+      throw new BadRequestException('اسم المالك يجب أن يكون بين حرفين و200 حرف');
+    }
+    if (!/^[A-Za-z0-9._-]{3,64}$/.test(userName)) {
+      throw new BadRequestException('اسم المستخدم يجب أن يكون 3 إلى 64 حرفًا إنجليزيًا أو رقمًا (بدون مسافات)');
+    }
+    if (password.length < 8) {
+      throw new BadRequestException('كلمة المرور يجب أن تكون 8 أحرف على الأقل');
+    }
+    if (password.length > 200) {
+      throw new BadRequestException('كلمة المرور طويلة جدًا');
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      throw new BadRequestException('البريد الإلكتروني غير صحيح');
+    }
+    if (phone && phone.length > 40) {
+      throw new BadRequestException('رقم الهاتف طويل جدًا');
+    }
+
+    return { companyName, ownerName, userName, password, phone, email };
+  }
 
   /**
    * Login.
@@ -95,7 +229,7 @@ export class AuthService {
   }
 
   /** Signs a company user in against their own schema. */
-  private async loginTenant(tenant: TenantRecord, dto: LoginDto) {
+  async loginTenant(tenant: TenantRecord, dto: LoginDto) {
     if (!tenant.is_active || tenant.status === 'suspended') {
       throw new ForbiddenException('حساب الشركة موقوف — راجع مدير المنصة');
     }
@@ -317,6 +451,16 @@ export class AuthController {
   @Post('login')
   login(@Body() dto: LoginDto) {
     return this.auth.login(dto);
+  }
+
+  /**
+   * Self-registration — creates a company and signs its administrator in.
+   * Public by design: this is the door a visitor comes through.
+   */
+  @Public()
+  @Post('register')
+  register(@Body() dto: RegisterDto, @Req() request: Request) {
+    return this.auth.register(dto, request.ip ?? '');
   }
 
   @Public()

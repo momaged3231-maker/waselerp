@@ -128,6 +128,24 @@ export default function LoginPage() {
           )}
         </div>
 
+        <div className="text-center mt-5 space-y-2">
+          <p className="text-sm text-slate-400">
+            ليس لديك حساب؟{' '}
+            <a
+              href="/register/"
+              className="text-brand-300 hover:text-brand-200 font-semibold"
+              data-testid="register-link"
+            >
+              أنشئ شركتك الآن
+            </a>
+          </p>
+          <p className="text-xs text-slate-500">
+            <a href="/landing/" className="hover:text-slate-300" data-testid="landing-link">
+              تعرّف على واصل ERP
+            </a>
+          </p>
+        </div>
+
         <p className="text-center text-xs text-slate-500 mt-5">
           © {new Date().getFullYear()} WaselERP — جميع الحقوق محفوظة
         </p>
