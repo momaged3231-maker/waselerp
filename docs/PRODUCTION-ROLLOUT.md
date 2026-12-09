@@ -140,3 +140,17 @@ pm2 start ecosystem.config.cjs && pm2 save && pm2 startup
 - **قاعدة النشر:** على Vercel serverless استخدموا **transaction pooler (6543)** دائمًا، مش session mode (5432). الـsession mode مكانه التهيئة المحلية/الـmigrations فقط.
 
 > ⚠️ أمنيًا: كلمة سر القاعدة والـVercel token اكتبوا في سجل المحادثة — بعد الاستقرار لازم يعملوا **Rotate** من لوحتي Supabase وVercel، ويُحدَّث `DATABASE_URL` في مشروع `waselerp`.
+
+### مزامنة `apps/api/.env` مع الإنتاج
+
+كلمة سر القاعدة تغيّرت على Supabase (الProduction يستعمل كلمة السر الجديدة، بينما
+ملف `apps/api/.env` المحلي كان على القديمة — فأي تشغيل محلي بدون تجاوز
+`DATABASE_URL` كان يفشل بـ `password authentication failed`). الأداة:
+
+```bash
+node tools/sync-env.js     # ينسخ DATABASE_URL من مشروع Vercel إلى apps/api/.env
+```
+
+> بعد أي **Rotate** لكلمة سر القاعدة: شغّل الأداة ← `node tools/pg/migrate-all.js postgres`
+> للتأكد من الاتصال ← أعد نشر الـAPI (أو `vercel redeploy`).
+
