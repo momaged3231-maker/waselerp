@@ -1,9 +1,11 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { DatabaseModule } from './common/database/database.module';
 import { JwtAuthGuard, PermissionsGuard } from './common/security';
+import { TenantModule } from './common/tenant/tenant.module';
+import { TenantContextInterceptor } from './common/tenant/tenant.interceptor';
 import { BankExpensesModule } from './modules/bank-expenses/bank-expenses.slice';
 import { FixedAssetsModule } from './modules/fixed-assets/fixed-assets.slice';
 import { BankReconModule } from './modules/bank-recon/bank-recon.slice';
@@ -56,6 +58,7 @@ import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice'
       }),
     }),
     DatabaseModule,
+    TenantModule,
     AuthModule,
     BankReconModule,
     FixedAssetsModule,
@@ -98,6 +101,7 @@ import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice'
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
+    { provide: APP_INTERCEPTOR, useClass: TenantContextInterceptor },
   ],
 })
 export class AppModule {}

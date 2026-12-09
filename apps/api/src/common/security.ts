@@ -10,23 +10,15 @@ import {
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DatabaseService } from './database/database.service';
+import { hashPassword, verifyPassword } from './password';
+import { TenantRegistryService } from './tenant/tenant.registry';
+import { TenantScope } from './tenant/tenant-context';
 
 // --------------------------------------------------------------------- //
 // Password hashing (scrypt — no native dependency, salted per user)
 // --------------------------------------------------------------------- //
-export function hashPassword(password: string): { hash: string; salt: string } {
-  const salt = randomBytes(16).toString('hex');
-  const hash = scryptSync(password, salt, 64).toString('hex');
-  return { hash, salt };
-}
-
-export function verifyPassword(password: string, hash: string, salt: string): boolean {
-  const expected = Buffer.from(hash, 'hex');
-  const actual = scryptSync(password, salt, 64);
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
-}
+export { hashPassword, verifyPassword };
 
 // --------------------------------------------------------------------- //
 // Current user model
@@ -41,10 +33,23 @@ export interface AuthUser {
   isCashier: boolean;
   isSalesRep: boolean;
   maxDiscountPct: number;
+  /** Company that owns this session (null for platform administrators). */
+  tenantId: number | null;
+  tenantCode: string | null;
+  companyName: string | null;
+  isPlatformAdmin: boolean;
 }
 
 export const IS_PUBLIC = 'wasel:public';
 export const Public = () => SetMetadata(IS_PUBLIC, true);
+
+/**
+ * Marks a platform-only endpoint (the super-administrator console).
+ * Platform administrators can never reach a company's endpoints, and company
+ * users can never reach the platform console.
+ */
+export const IS_PLATFORM = 'wasel:platform';
+export const Platform = () => SetMetadata(IS_PLATFORM, true);
 
 export const PERMISSIONS = 'wasel:permissions';
 export const RequirePermissions = (...codes: string[]) => SetMetadata(PERMISSIONS, codes);
@@ -77,16 +82,24 @@ export const CurrentBranch = createParamDecorator((_data: unknown, ctx: Executio
 // --------------------------------------------------------------------- //
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  constructor(private readonly reflector: Reflector, private readonly jwt: JwtService, private readonly db: DatabaseService) {}
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly jwt: JwtService,
+    private readonly db: DatabaseService,
+    private readonly tenants: TenantRegistryService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, [
-      context.getHandler(),
-      context.getClass(),
-    ]);
+    const targets = [context.getHandler(), context.getClass()];
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, targets);
     if (isPublic) return true;
 
-    const request = context.switchToHttp().getRequest<Request & { user?: AuthUser }>();
+    const isPlatformEndpoint = this.reflector.getAllAndOverride<boolean>(IS_PLATFORM, targets) ?? false;
+
+    const request = context.switchToHttp().getRequest<Request & {
+      user?: AuthUser;
+      tenantScope?: TenantScope;
+    }>();
     const header = request.headers.authorization;
     // EventSource cannot send headers, so SSE passes the token as a query param.
     const queryToken = (request.query as any)?.access_token;
@@ -100,13 +113,76 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('انتهت الجلسة، سجل دخول من جديد');
     }
 
-    const user = await this.loadUser(payload.sub);
+    // ---- Platform administrator (super admin) -------------------------- //
+    if (payload.plat) {
+      if (!isPlatformEndpoint) {
+        throw new ForbiddenException('هذه العملية متاحة لمستخدمين الشركة فقط');
+      }
+      const platformUser = await this.tenants.platformUserById(Number(payload.sub));
+      if (!platformUser || !platformUser.is_active) {
+        throw new UnauthorizedException('المستخدم غير موجود أو موقوف');
+      }
+      request.user = {
+        userId: platformUser.platform_user_id,
+        userName: platformUser.user_name,
+        fullName: platformUser.full_name,
+        defaultBranchId: null,
+        permissions: [],
+        branchIds: [],
+        isCashier: false,
+        isSalesRep: false,
+        maxDiscountPct: 0,
+        tenantId: null,
+        tenantCode: null,
+        companyName: null,
+        isPlatformAdmin: true,
+      };
+      request.tenantScope = null;
+      return true;
+    }
+
+    // ---- Company user -------------------------------------------------- //
+    if (isPlatformEndpoint) {
+      throw new ForbiddenException('هذه العملية متاحة لمدير المنصة فقط');
+    }
+
+    const tenant = await this.tenants.findById(Number(payload.tid));
+    if (!tenant) throw new UnauthorizedException('انتهت الجلسة، سجل دخول من جديد');
+    if (!tenant.is_active || tenant.status === 'suspended') {
+      throw new ForbiddenException('حساب الشركة موقوف — راجع مدير المنصة');
+    }
+
+    const scope: TenantScope = {
+      schemaName: tenant.schema_name,
+      tenantId: tenant.tenant_id,
+      isPlatform: false,
+    };
+    request.tenantScope = scope;
+
+    let user: Awaited<ReturnType<typeof this.loadUser>> = null;
+    try {
+      user = await this.db.runInTenant(scope, () => this.loadUser(payload.sub));
+    } catch (error: any) {
+      // A registered company whose schema is missing on the server — say so
+      // instead of leaking a raw Postgres error.
+      const message = String(error?.message ?? '');
+      if (/schema "[^"]+" does not exist|relation "[^"]+" does not exist/i.test(message)) {
+        throw new ForbiddenException('بيانات الشركة غير موجودة على الخادم — راجع مدير المنصة');
+      }
+      throw error;
+    }
     if (!user) throw new UnauthorizedException('المستخدم غير موجود أو موقوف');
-    request.user = user;
+    request.user = {
+      ...user,
+      tenantId: tenant.tenant_id,
+      tenantCode: tenant.tenant_code,
+      companyName: tenant.company_name,
+      isPlatformAdmin: false,
+    };
     return true;
   }
 
-  private async loadUser(userId: number): Promise<AuthUser | null> {
+  private async loadUser(userId: number): Promise<Omit<AuthUser, 'tenantId' | 'tenantCode' | 'companyName' | 'isPlatformAdmin'> | null> {
     const row = await this.db.one(
       `SELECT u.user_id, u.user_name, u.full_name, u.default_branch_id, u.is_cashier, u.is_sales_rep,
               u.max_discount_pct

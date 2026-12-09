@@ -66,6 +66,16 @@ pm2 start ecosystem.config.cjs && pm2 save && pm2 startup
 | `DATABASE_URL` | رابط Supabase pooler | **بدون `?sslmode=`** |
 | `FRONTEND_URL` | رابط Vercel | يضبط CORS (بدونه CORS يفتح للجميع `origin:true`) |
 | `PORT` | 4000 | افتراضي |
+| `DB_POOL_MAX` | `2` | pooler وضع المعاملات — لا ترفعه (كل اتصال ياخد اتصال pooler حقيقي) |
+| `JWT_SECRET` | سر طويل عشوائي | **لازم** — التوكنات موقّعة بيه |
+| `PLATFORM_ADMIN_USERNAME` | `superadmin` | مدير المنصة (اختياري — افتراضي `superadmin`) |
+| `PLATFORM_ADMIN_PASSWORD` | كلمة مرور قوية | **ينشئ مدير المنصة عند أول إقلاع** لو `platform_users` كانت فاضية — غيّرها بعد أول دخول |
+
+> **Multi-tenancy (2026-12-09):** الـAPI ينشئ مخطط `platform` (السجلّ المركزي) عند الإقلاع
+> تلقائيًا ويسجّل `public` كالشركة الافتراضية (كود الدخول `MAIN`). لا يحتاج أي إعداد إضافي.
+> لو الـDB user لا يملك صلاحية `CREATE SCHEMA` (بعض الخطط المدفوعة) يشتغل الـAPI لكن
+> تسجيل الدخول بالشركة يفشل — سجّل الدخول كـ `superadmin` بعد ضبط الصلاحيات.
+> التفاصيل: `docs/MULTI-TENANT.md`.
 
 ---
 

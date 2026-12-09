@@ -4,14 +4,26 @@
  * Tracks applied files in schema_migrations so re-runs skip known-good files
  * instead of relying on every file being written idempotently.
  *
- *   node tools/pg/migrate-all.js <database> [--force]
+ *   node tools/pg/migrate-all.js <database> [--force] [--schema=<name>]
  *
  * --force runs every file even when recorded (for debugging single files).
+ * --schema=<name> builds the schema inside <name> instead of `public` — this
+ * is how a company schema (or the tenant template) is provisioned: every
+ * statement is schema-agnostic, so the same files run against any schema.
+ * The applied-file ledger lives inside that schema as well.
  * Connection comes from PGHOST/PGPORT/PGUSER/PGPASSWORD like run-sql.js.
  */
 const fs = require('fs');
 const path = require('path');
 const { Client } = require(path.join(__dirname, '..', '..', 'apps', 'api', 'node_modules', 'pg'));
+
+/** Postgres identifiers are validated before they are interpolated. */
+function safeSchema(name) {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) {
+    throw new Error(`--schema must be a valid identifier (got "${name}")`);
+  }
+  return name;
+}
 
 function clientConfig(database) {
   const url = process.env.DATABASE_URL;
@@ -38,6 +50,8 @@ function sortKey(file) {
 async function main() {
   const database = process.argv[2] ?? 'wasel';
   const force = process.argv.includes('--force');
+  const schemaArg = process.argv.find((a) => a.startsWith('--schema='));
+  const schema = safeSchema(schemaArg ? schemaArg.slice('--schema='.length) : 'public');
   const root = path.join(__dirname, '..', '..', 'db');
   const files = [];
   const schemaPath = path.join(root, 'schema.postgres.sql');
@@ -63,10 +77,17 @@ async function main() {
 
   const client = new Client(clientConfig(database));
   await client.connect();
+  if (schema !== 'public') {
+    await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+    console.log(`[migrate] schema=${schema}`);
+  }
+  // Every statement in the schema files is schema-agnostic, so the target
+  // schema is selected through the session's search_path.
+  await client.query(`SET search_path TO "${schema}"`);
   await client.query(
-    'CREATE TABLE IF NOT EXISTS schema_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())'
+    `CREATE TABLE IF NOT EXISTS "${schema}".schema_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`
   );
-  const { rows } = await client.query('SELECT filename FROM schema_migrations');
+  const { rows } = await client.query(`SELECT filename FROM "${schema}".schema_migrations`);
   const applied = new Set(rows.map((r) => r.filename));
 
   for (const { file, sql } of files) {
@@ -78,7 +99,7 @@ async function main() {
     try {
       await client.query(sql);
       await client.query(
-        'INSERT INTO schema_migrations (filename) VALUES ($1) ON CONFLICT (filename) DO NOTHING',
+        `INSERT INTO "${schema}".schema_migrations (filename) VALUES ($1) ON CONFLICT (filename) DO NOTHING`,
         [file]
       );
       console.log('OK');

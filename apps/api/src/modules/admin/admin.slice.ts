@@ -324,7 +324,7 @@ export class AdminService {
       `SELECT pg_database_size(current_database()) AS size`,
     );
     const tables = await this.db.one<any>(
-      `SELECT count(*)::int AS c FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'`,
+      `SELECT count(*)::int AS c FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'`,
     );
     const counts: any = await this.db.one<any>(
       `SELECT (SELECT count(*)::int FROM users) AS users,

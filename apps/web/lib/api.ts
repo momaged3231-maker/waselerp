@@ -12,7 +12,11 @@ export type BranchInfo = { branchId: number; code: string; name: string };
 export type UserInfo = {
   userId: number; userName: string; fullName: string;
   defaultBranchId: number | null; isCashier: boolean; isSalesRep: boolean; maxDiscountPct: number;
+  isPlatformAdmin?: boolean;
 };
+
+/** The company a session belongs to (null for the platform super admin). */
+export type TenantInfo = { id: number; code: string; name: string; status: string };
 
 export type Session = {
   accessToken: string;
@@ -22,6 +26,7 @@ export type Session = {
   permissions: string[];
   branches: BranchInfo[];
   activeBranchId: number | null;
+  tenant?: TenantInfo | null;
 };
 
 const STORAGE_KEY = 'wasel.session';

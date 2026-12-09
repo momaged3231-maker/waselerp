@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Pool, PoolClient, QueryResultRow, types } from 'pg';
+import { TENANT_STORAGE, TenantScope, assertSafeSchemaName } from '../tenant/tenant-context';
 
 // `bigint` columns (document ids) come back as strings by default, which
 // makes ids inconsistent with the `integer` ones. Every id in this project
@@ -43,9 +44,46 @@ export class DatabaseService implements OnModuleDestroy {
     });
   }
 
+  /**
+   * The company scope of the current async flow (null → the default schema).
+   * Every query issued while a scope is active is redirected to that
+   * company's own Postgres schema.
+   */
+  currentTenant(): TenantScope | null {
+    return TENANT_STORAGE.getStore() ?? null;
+  }
+
+  /** Runs `work` with `scope` active — the whole async subtree sees it. */
+  runInTenant<T>(scope: TenantScope, work: () => T): T {
+    return TENANT_STORAGE.run(scope, work);
+  }
+
   async query<T extends QueryResultRow = any>(sql: string, params: QueryParam[] = []): Promise<T[]> {
-    const result = await this.pool.query<T>(sql, params as any[]);
-    return result.rows;
+    const scope = this.currentTenant();
+    // No company scope (platform work) → the pool's default search_path.
+    if (!scope || scope.isPlatform) {
+      const result = await this.pool.query<T>(sql, params as any[]);
+      return result.rows;
+    }
+
+    // A company scope must never leak into the next borrower of this pooled
+    // connection, so the search path is set with `SET LOCAL` — it lives and
+    // dies with the transaction below. (Session-level `SET search_path` is
+    // unsafe behind a transaction-mode pooler such as Supabase's.)
+    // `BEGIN` + `SET LOCAL` travel together in one round trip.
+    const schema = assertSafeSchemaName(scope.schemaName);
+    const client = await this.pool.connect();
+    try {
+      await client.query(`BEGIN; SET LOCAL search_path TO "${schema}"`);
+      const result = await client.query<T>(sql, params as any[]);
+      await client.query('COMMIT');
+      return result.rows;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async one<T extends QueryResultRow = any>(sql: string, params: QueryParam[] = []): Promise<T | null> {
@@ -61,13 +99,19 @@ export class DatabaseService implements OnModuleDestroy {
   /** Runs `work` inside a single transaction; rolls back on any error. */
   async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
+    const scope = this.currentTenant();
     try {
-      await client.query('BEGIN');
+      if (scope && !scope.isPlatform) {
+        const schema = assertSafeSchemaName(scope.schemaName);
+        await client.query(`BEGIN; SET LOCAL search_path TO "${schema}"`);
+      } else {
+        await client.query('BEGIN');
+      }
       const result = await work(client);
       await client.query('COMMIT');
       return result;
     } catch (error) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => undefined);
       throw error;
     } finally {
       client.release();

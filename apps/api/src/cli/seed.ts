@@ -345,8 +345,22 @@ async function seedChartOfAccounts(client: Client) {
 }
 
 (async () => {
+  // `--schema=<name>` seeds a company schema (or the tenant template) instead
+  // of `public`. Every statement here is schema-agnostic.
+  const schemaArg = process.argv.find((a) => a.startsWith('--schema='));
+  const schema = schemaArg ? schemaArg.slice('--schema='.length) : 'public';
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) {
+    console.error('[seed] invalid --schema value:', schema);
+    process.exit(1);
+  }
+
   const client = new Client(CONFIG);
   await client.connect();
+  if (schema !== 'public') {
+    await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+    console.log(`[seed] schema=${schema}`);
+  }
+  await client.query(`SET search_path TO "${schema}"`);
 
   for (const [code, module, name] of PERMISSIONS) {
     await client.query(

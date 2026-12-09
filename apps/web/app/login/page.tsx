@@ -10,6 +10,7 @@ export default function LoginPage() {
   const { adopt } = useSession();
   const [userName, setUserName] = useState('admin');
   const [password, setPassword] = useState('');
+  const [companyCode, setCompanyCode] = useState('');
   const [step, setStep] = useState<'credentials' | 'branch'>('credentials');
   const [auth, setAuth] = useState<any>(null);
   const [error, setError] = useState('');
@@ -22,7 +23,7 @@ export default function LoginPage() {
     try {
       const result = await apiFetch<any>('/auth/login', {
         method: 'POST',
-        body: { userName, password },
+        body: { userName, password, companyCode: companyCode.trim() },
       });
       if ((result.branches?.length ?? 0) > 1) {
         setAuth(result);
@@ -55,8 +56,26 @@ export default function LoginPage() {
           {step === 'credentials' ? (
             <form onSubmit={submitCredentials} className="space-y-4">
               <div>
-                <label className="label">اسم المستخدم</label>
+                <label className="label" htmlFor="companyCode">كود الشركة</label>
                 <input
+                  id="companyCode"
+                  name="companyCode"
+                  className="input"
+                  value={companyCode}
+                  onChange={(e) => setCompanyCode(e.target.value)}
+                  placeholder="مثال: MAIN"
+                  autoComplete="organization"
+                  dir="ltr"
+                />
+                <p className="text-xs text-slate-500 mt-1">
+                  كود الشركة الذي أعطاك إياه مدير النظام — اتركه فارغًا للشركة الافتراضية.
+                </p>
+              </div>
+              <div>
+                <label className="label" htmlFor="userName">اسم المستخدم</label>
+                <input
+                  id="userName"
+                  name="userName"
                   className="input"
                   value={userName}
                   onChange={(e) => setUserName(e.target.value)}
@@ -66,8 +85,10 @@ export default function LoginPage() {
                 />
               </div>
               <div>
-                <label className="label">كلمة المرور</label>
+                <label className="label" htmlFor="password">كلمة المرور</label>
                 <input
+                  id="password"
+                  name="password"
                   className="input"
                   type="password"
                   value={password}

@@ -48,7 +48,7 @@ export class BackupService {
       const tableRows = await client.query<any>(
         `SELECT table_name
            FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+          WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'
           ORDER BY table_name`,
       );
       const tables: Record<string, any[]> = {};
@@ -87,7 +87,7 @@ export class BackupService {
       const dbTables = await client.query<any>(
         `SELECT table_name
            FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`,
+          WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`,
       );
       const tableNames = dbTables.rows.map((r: any) => String(r.table_name));
       for (const tableName of tableNames) {
@@ -106,7 +106,7 @@ export class BackupService {
         const columns = await client.query<any>(
           `SELECT column_name, data_type, is_generated
              FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = $1
+            WHERE table_schema = current_schema() AND table_name = $1
             ORDER BY ordinal_position`,
           [tableName],
         );
@@ -174,7 +174,7 @@ export class BackupService {
     return this.db.transaction(async (client) => {
       // Load DB tables and FKs
       const dbTablesRes = await client.query<any>(
-        `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`,
+        `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`,
       );
       const dbTableSet = new Set(dbTablesRes.rows.map((r: any) => String(r.table_name)));
 
@@ -211,7 +211,7 @@ export class BackupService {
         const columns = await client.query<any>(
           `SELECT column_name, data_type, is_generated
              FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = $1
+            WHERE table_schema = current_schema() AND table_name = $1
             ORDER BY ordinal_position`,
           [tableName],
         );
@@ -281,7 +281,7 @@ export class BackupService {
           ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
         JOIN information_schema.constraint_column_usage ccu
           ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
-        WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = 'public'
+        WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema()
         ORDER BY tc.constraint_name, kcu.ordinal_position`,
     );
     const map = new Map<string, FkDef>();
@@ -386,7 +386,7 @@ export class BackupService {
   private async resetSequences(client: PoolClient, tableNames: string[]) {
     for (const tableName of tableNames) {
       const columns = await client.query<any>(
-        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1`,
         [tableName],
       );
       for (const col of columns.rows) {

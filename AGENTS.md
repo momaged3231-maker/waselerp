@@ -56,10 +56,16 @@ export DATABASE_URL='postgresql://...pooler.supabase.com:6543/postgres'  # بد�
 ```bash
 npm test          # tools/smoke-test.js — 395 فحص end-to-end
 npm run test:print   # tools/print-agent-test.js — توليد ESC/POS بدون طابعة
+node tools/tenant-test.js   # عزل الشركات (multi-tenant) — 14 فحصًا
 ```
 
 `smoke-test.js` يغطي: الدخول، الـ RBAC، كل endpoints القراءة، دورة الفاتورة الكاملة (شراء → بيع → إلغاء مع عكس المخزون)، الـ idempotency، وحدات متعددة، التقسيط، ZATCA، و SSE.
 **أي تعديل في الـ API لازم يعدّي `npm test` قبل الـ commit.**
+
+> `smoke-test.js` و `tenant-test.js` يعملان على **قاعدة نظيفة** (قاعدة ثانية لكل تشغيل).
+> إعادة تشغيلهما على نفس القاعدة تتراكم فيها الفترات المقفلة والقواعد المولَّدة، فيفشل فحص E3
+> لأن الفترة مغلقة — هذا ليس bug في الكود، بل حالة بيانات. ابدأ بقاعدة جديدة.
+> تسجيل الدخول في السكربتات يمرّر `companyCode` (افتراضيًا `MAIN`) — اضبطه بـ `COMPANY_CODE`.
 
 ## 3) بنية المشروع
 
@@ -100,6 +106,13 @@ tools/              pg/ (تشغيل + فحص DB + pglite) · smoke-test.js · de
 9. **الصلاحيات**: endpoints عليها `@RequirePermissions('...')`، والصلاحيات في `common/security.ts` + `src/cli/seed.ts` (لازم تتحدّث في الاتنين). `RequireAnyPermission` = OR، `RequirePermissions` = AND.
 10. **الواجهة**: عربي RTL. `apiFetch` في `lib/api.ts` بيضيف التوكن + الفرع تلقائيًا — ممنوع `fetch` مباشر لـ API.
 11. **الـ offline queue**: أي عملية لازم تكون قابلة للإعادة = `clientRequestId` كـ idempotency key.
+12. **Multi-tenancy = مخطط لكل شركة (schema-per-company)**: كل شركة تملك مخطط Postgres مستقل (`tenant_<code>`)، والسجلّ المركزي في مخطط `platform` (خارج أي شركة). `public` = الشركة الافتراضية (كود الدخول `MAIN`).
+    - `DatabaseService` ينفّذ كل استعلام/transaction داخل `SET LOCAL search_path` على مخطط الشركة النشطة (عبر `AsyncLocalStorage` + `TenantContextInterceptor`). **ممنوع** `SET search_path` على مستوى الجلسة (غير آمن خلف pooler وضع المعاملات).
+    - استعلامات `information_schema` تستخدم `current_schema()` — ممنوع تثبيت `table_schema='public'`.
+    - استعلامات السجلّ المركزي تكتب `platform.` صراحةً (`platform.tenants`, `platform.platform_users`).
+    - الـ JWT يحمل `tid` (رقم الشركة)؛ الـ guard يحلّ الشركة من السجلّ لكل طلب (فإيقاف الشركة يسري فورًا)، و`tid` مشروح = مدير منصة (`plat: true`).
+    - تسجيل الدخول: `companyCode` اختياري — لو اتعبّط ← يبحث في كل الشركات عن المستخدم (لو أكتر من واحدة ← رسالة «أدخل كود الشركة»)، ولو فاضي ← مدير المنصة أولًا.
+    - بناء مخطط شركة جديد: `node tools/pg/migrate-all.js <db> --schema=<name>` ثم `node apps/api/dist/cli/seed.js --schema=<name>` (كل ملفات SQL schema-agnostic).
 
 ## 5) الحالة الحالية (منجزة ومتحقَّق منها)
 

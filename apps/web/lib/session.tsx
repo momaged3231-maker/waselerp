@@ -7,7 +7,7 @@ import { Session, loadSession, saveSession, apiFetch, hasPermission } from './ap
 type SessionContextValue = {
   session: Session | null;
   loading: boolean;
-  login: (userName: string, password: string, branchId?: number | null) => Promise<void>;
+  login: (userName: string, password: string, branchId?: number | null, companyCode?: string) => Promise<void>;
   adopt: (result: any, branchId?: number | null) => void;
   logout: () => void;
   switchBranch: (branchId: number) => void;
@@ -39,10 +39,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     session,
     loading,
     can: (code: string) => hasPermission(session?.permissions, code),
-    login: async (userName: string, password: string, branchId?: number | null) => {
+    login: async (userName: string, password: string, branchId?: number | null, companyCode?: string) => {
       const result = await apiFetch<any>('/auth/login', {
         method: 'POST',
-        body: { userName, password, branchId: branchId ?? null },
+        body: { userName, password, branchId: branchId ?? null, companyCode: companyCode ?? '' },
       });
       const next: Session = {
         accessToken: result.accessToken,
@@ -52,6 +52,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         permissions: result.permissions ?? [],
         branches: result.branches ?? [],
         activeBranchId: result.activeBranchId ?? result.user?.defaultBranchId ?? null,
+        tenant: result.tenant ?? null,
       };
       saveSession(next);
       setSession(next);
@@ -71,6 +72,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         permissions: result.permissions ?? [],
         branches: result.branches ?? [],
         activeBranchId: branchId ?? result.activeBranchId ?? result.user?.defaultBranchId ?? null,
+        tenant: result.tenant ?? null,
       };
       saveSession(next);
       setSession(next);

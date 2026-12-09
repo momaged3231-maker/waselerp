@@ -1,5 +1,7 @@
 /* End-to-end smoke test against the running API. */
 const BASE = process.env.API_BASE ?? 'http://localhost:4000/api';
+// Multi-tenant: every login targets one company schema (code `MAIN` by default).
+const COMPANY_CODE = process.env.COMPANY_CODE ?? 'MAIN';
 
 let token = null;
 let branchId = null;
@@ -78,7 +80,7 @@ async function ensurePeriod(name, startDate, endDate) {
 async function loginAs(userName, password) {  const response = await fetch(`${BASE}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userName, password }),
+    body: JSON.stringify({ userName, password, companyCode: COMPANY_CODE }),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(`login ${userName} -> ${response.status} ${JSON.stringify(data)}`);
@@ -88,12 +90,13 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
 (async () => {
   // TD-45 — close any shift left open by an earlier run before the invoice flow.
   // 1. login
-  const login = await call('POST', '/auth/login', { userName: 'admin', password: 'admin123' });
+  const login = await call('POST', '/auth/login', { userName: 'admin', password: 'admin123', companyCode: COMPANY_CODE });
   token = login.accessToken;
   branchId = login.activeBranchId;
   check('login returns token', !!token);
   check('admin has 23 permissions', login.permissions.length >= 23, `${login.permissions.length}`);
   check('branch resolved', !!branchId, String(branchId));
+  check('login resolves the company', login.tenant?.code === COMPANY_CODE.toUpperCase(), login.tenant?.code);
 
   // 2. create customer
   const party = await call('POST', '/parties', {

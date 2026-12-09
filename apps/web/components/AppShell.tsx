@@ -364,6 +364,17 @@ export default function AppShell({ children, title }: { children: React.ReactNod
 
           <h1 className="font-extrabold text-slate-800 text-[15px] hidden sm:block truncate">{title ?? 'لوحة المعلومات'}</h1>
 
+          {session.tenant && (
+            <span
+              className="badge bg-slate-100 text-slate-700 gap-1.5 border border-slate-200 max-w-[220px] truncate"
+              data-testid="tenant-badge"
+              title={`الشركة: ${session.tenant.name} — كود الدخول: ${session.tenant.code}`}
+            >
+              <IconBuilding className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{session.tenant.name}</span>
+            </span>
+          )}
+
           <div className="flex-1" />
 
           {!queue.online && (
