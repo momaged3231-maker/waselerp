@@ -405,7 +405,19 @@ export class AccountingService {
         [id],
       );
       if (!header.rows.length) throw new BadRequestException('القيد غير موجود');
-      if (Number(header.rows[0].status) === 3) throw new BadRequestException('القيد ملغى بالفعل');
+      const status = Number(header.rows[0].status);
+      if (status === 3) throw new BadRequestException('القيد ملغى بالفعل');
+      // Voiding is for DRAFTS only. A posted journal is part of the accounting
+      // history: flipping it to 3 would erase it from every status=2 report
+      // while its source document (party ledger, cash, stock) stays behind —
+      // a silent GL/sub-ledger divergence. Correct a posted entry with a
+      // reversing/compensating journal or by cancelling its source document.
+      // (The internal voidJournal helper used by maintenance to REPLACE a
+      // journal inside its own transaction is deliberately untouched.)
+      if (status === 2) {
+        throw new BadRequestException('لا يمكن إبطال قيد مرحّل — سجّل قيدًا عكسيًا أو ألغِ المستند المصدر');
+      }
+      if (status !== 1) throw new BadRequestException('حالة القيد لا تسمح بالإبطال');
       await voidJournal(client, id);
       await logActivity(client, { userId: user.userId, branchId: Number(header.rows[0].branch_id),
         action: 'gl.journal.void', entity: 'gl_journal', entityId: String(id), details: 'إلغاء قيد', ip });
