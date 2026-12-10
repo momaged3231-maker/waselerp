@@ -143,6 +143,34 @@ const sections = {
       const repeatDraft = await call('POST', `/accounting/journals/${draft.data.journalId}/void`, {}, token, branchId);
       check('DAA-27: إبطال مسودة للمرة الثانية مرفوض', repeatDraft.status === 400, String(repeatDraft.status));
     }
+
+    // Closed period: assertPeriodOpen runs even for post:false, so no draft can
+    // be created inside a closed period; a posted journal from one is still
+    // blocked by the status guard — the fix opens no period-related side hole.
+    const periods = await call('GET', '/accounting/periods', undefined, token, branchId);
+    const periodRows = Array.isArray(periods.data) ? periods.data
+      : (periods.data?.periods ?? periods.data?.items ?? []);
+    const closed = periodRows.find((p) => p.isClosed === true || Number(p.isClosed) === 1);
+    if (closed) {
+      const draftInClosed = await call('POST', '/accounting/journals', {
+        post: false, journalDate: String(closed.startDate ?? '').slice(0, 10),
+        description: 'DAA-27 فترة مقفولة',
+        lines: [
+          { accountId: accA.accountId, debit: 10, credit: 0 },
+          { accountId: accB.accountId, debit: 0, credit: 10 },
+        ],
+      }, token, branchId);
+      check('DAA-27: مسودة في فترة مقفولة مرفوضة', draftInClosed.status === 400,
+        `${draftInClosed.status} — ${String(draftInClosed.data?.message ?? '').slice(0, 70)}`);
+      const allJournals = await call('GET', '/accounting/journals?status=2&limit=300', undefined, token, branchId);
+      const fromClosed = (allJournals.data ?? []).find((j) => String(j.journalDate ?? '').slice(0, 7)
+        === String(closed.startDate ?? '').slice(0, 7));
+      if (fromClosed) {
+        const voidClosed = await call('POST', `/accounting/journals/${fromClosed.journalId}/void`, {}, token, branchId);
+        check('DAA-27: قيد مرحّل في فترة مقفولة لا يُبطل', voidClosed.status === 400,
+          `${voidClosed.status} — ${String(voidClosed.data?.message ?? '').slice(0, 70)}`);
+      }
+    }
   },
 
   // ------------------------------------------------------------------ //
