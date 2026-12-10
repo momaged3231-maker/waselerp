@@ -386,6 +386,20 @@ export class PurchaseReceiptService {
       if (Number(receipt.posting_status) !== 2) throw new BadRequestException('يمكن عكس محضر مُرحَّل فقط');
       if (!receipt.gl_journal_id) throw new BadRequestException('لا يوجد قيد مرتبط بمحضر الاستلام');
 
+      // An invoiced receipt has already been debited to GRNI by the purchase
+      // invoice. Reversing it would debit GRNI a second time and credit stock
+      // that may already have been sold. The approved way back is to cancel
+      // the invoice first — that voids its links and reopens GRNI via a mirror
+      // journal — and only then reverse the receipt.
+      const linked = await client.query<{ link_id: string }>(
+        `SELECT link_id FROM purchase_invoice_links
+          WHERE receipt_id = $1::bigint AND voided_at IS NULL LIMIT 1`,
+        [id],
+      );
+      if (linked.rows.length) {
+        throw new BadRequestException('لا يمكن عكس محضر استلام مرتبط بفاتورة شراء — ألغِ الفاتورة أولًا');
+      }
+
       // Reverse the journal (mirror).
       await reverseJournal(client, Number(receipt.gl_journal_id), {
         userId: user.userId,

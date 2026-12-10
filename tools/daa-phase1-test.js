@@ -35,6 +35,99 @@ async function call(method, path, body, token, branchId) {
 
 const sections = {
   // ------------------------------------------------------------------ //
+  // DAA-06 — reversing a GRN that already has a purchase invoice.
+  // The approved alternative is: cancel the invoice first (voids links),
+  // then reverse the receipt.
+  // ------------------------------------------------------------------ //
+  'DAA-06': async () => {
+    const admin = await call('POST', '/auth/login', { userName: 'admin', password: PASSWORD, companyCode: CODE });
+    const token = admin.data?.accessToken;
+    const branchId = admin.data?.activeBranchId;
+    check('DAA-06: دخول المدير', admin.ok, String(admin.status));
+    if (!admin.ok) return;
+
+    const stamp = Date.now().toString().slice(-6);
+    const units = await call('GET', '/catalog/units', undefined, token, branchId);
+    const pcs = (units.data ?? []).find((u) => u.code === 'PCS') ?? units.data?.[0];
+    const item = await call('POST', '/items', {
+      code: `DAA06-${stamp}`, name: `صنف DAA-06 ${stamp}`, baseUnitId: pcs.unitId,
+      costPrice: 100, sellPrice: 150, vatPct: 14,
+    }, token, branchId);
+    const party = await call('POST', '/parties', {
+      name: `مورد DAA-06 ${stamp}`, partyType: 2,
+    }, token, branchId);
+    const warehouses = await call('GET', '/catalog/warehouses', undefined, token, branchId);
+    const wh = warehouses.data?.[0];
+    check('DAA-06: تجهيز صنف/مورد/مخزن', item.ok && party.ok && !!wh,
+      `${item.status}/${party.status}`);
+
+    async function newReceipt(label) {
+      const order = await call('POST', '/orders', {
+        orderType: 2, partyId: party.data.partyId, warehouseId: wh.warehouseId,
+        expectedDate: new Date().toISOString().slice(0, 10),
+        lines: [{ itemId: item.data.itemId, unitId: pcs.unitId, quantity: 20, unitPrice: 100, taxPct: 14 }],
+      }, token, branchId);
+      await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+      const detail = await call('GET', `/orders/${order.data.orderId}`, undefined, token, branchId);
+      const receipt = await call('POST', '/purchases/receipts', {
+        orderId: order.data.orderId, warehouseId: wh.warehouseId,
+        receivedBy: admin.data.user.userId, inspectedBy: admin.data.user.userId,
+        receiptDate: new Date().toISOString().slice(0, 10),
+        lines: (detail.data.lines ?? []).map((l) => ({ orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 20 })),
+        clientRequestId: `daa06-${label}-${stamp}`,
+      }, token, branchId);
+      const rd = await call('GET', `/purchases/receipts/${receipt.data.receiptId}`, undefined, token, branchId);
+      return { receiptId: receipt.data.receiptId, lines: rd.data?.lines ?? [] };
+    }
+
+    const a = await newReceipt('a');
+    check('DAA-06: محضر استلام مُرحّل', !!a.receiptId && a.lines.length > 0,
+      `${a.receiptId} · ${a.lines.length} سطر`);
+
+    // Link it to a purchase invoice (FIFO path).
+    const invoice = await call('POST', '/sales/invoices', {
+      invoiceType: 2, branchId, warehouseId: wh.warehouseId, partyId: party.data.partyId,
+      paymentType: 2, paidAmount: 0, invoiceDate: new Date().toISOString().slice(0, 10),
+      lines: [{ itemId: item.data.itemId, unitId: pcs.unitId, quantity: 10, unitPrice: 100, taxPct: 14 }],
+    }, token, branchId);
+    check('DAA-06: فاتورة شراء مرتبطة بالمحضر', invoice.ok, String(invoice.status));
+
+    const balances = async () => {
+      const tb = await call('GET', '/accounting/reports/trial-balance', undefined, token, branchId);
+      const rows = tb.data?.lines ?? tb.data?.rows ?? tb.data ?? [];
+      const pickBalance = (code) => Number((rows.find((r) => String(r.code) === code) ?? {}).balance ?? 0);
+      return { grni: pickBalance('2107'), stock: pickBalance('1104') };
+    };
+    const before = await balances();
+    const beforeQty = await call('GET', '/inventory/balances', undefined, token, branchId);
+    const qtyBefore = Number((beforeQty.data ?? []).find((r) => Number(r.itemId) === Number(item.data.itemId))?.onHandQty ?? 0);
+
+    // AFTER the fix: the reversal is refused with no state change.
+    const reversed = await call('POST', `/purchases/receipts/${a.receiptId}/reverse`, {}, token, branchId);
+    const after = await balances();
+    const afterQty = await call('GET', '/inventory/balances', undefined, token, branchId);
+    const qtyAfter = Number((afterQty.data ?? []).find((r) => Number(r.itemId) === Number(item.data.itemId))?.onHandQty ?? 0);
+    check('DAA-06: عكس محضر مُفوتر مرفوض', reversed.status === 400,
+      `${reversed.status} — ${String(reversed.data?.message ?? '').slice(0, 80)}`);
+    check('DAA-06: GRNI/المخزون لم يتحركا (ذرّية الرفض)',
+      after.grni === before.grni && after.stock === before.stock && qtyAfter === qtyBefore,
+      `GRNI ${before.grni}→${after.grni} · 1104 ${before.stock}→${after.stock} · qty ${qtyBefore}→${qtyAfter}`);
+
+    // The approved alternative: cancel the invoice (voids links), then reverse.
+    const cancelled = await call('POST', `/purchases/invoices/${invoice.data.invoiceId}/cancel`, {}, token, branchId);
+    check('DAA-06: إلغاء فاتورة الشراء معتمد', cancelled.ok, String(cancelled.status));
+    const afterCancel = await call('POST', `/purchases/receipts/${a.receiptId}/reverse`, {}, token, branchId);
+    check('DAA-06: عكس المحضر متاح بعد إلغاء الفاتورة', afterCancel.ok, String(afterCancel.status));
+    const repeat = await call('POST', `/purchases/receipts/${a.receiptId}/reverse`, {}, token, branchId);
+    check('DAA-06: عكس المحضر للمرة الثانية مرفوض', repeat.status === 400, String(repeat.status));
+
+    // A receipt with NO invoice must still be reversible (legitimate path).
+    const b = await newReceipt('b');
+    const plain = await call('POST', `/purchases/receipts/${b.receiptId}/reverse`, {}, token, branchId);
+    check('DAA-06: عكس محضر غير مُفوتر مسموح', plain.ok, String(plain.status));
+  },
+
+  // ------------------------------------------------------------------ //
   // DAA-27 — avoiding a POSTED journal must not erase it silently.
   // Repro BEFORE the fix: void returns 200, the journal leaves every
   // status=2 report, and the party ledger entry stays behind.
