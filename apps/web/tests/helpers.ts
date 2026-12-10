@@ -18,7 +18,17 @@ export const SESSION = {
 };
 
 export async function signIn(page: Page) {
-  await page.addInitScript((s) => window.localStorage.setItem('wasel.session', JSON.stringify(s)), SESSION);
+  // Fresh expiry at sign-in time — a long-lived Playwright worker would
+  // otherwise inject a session that apiFetch considers already expired.
+  const session = { ...SESSION, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+  await page.addInitScript((s) => window.localStorage.setItem('wasel.session', JSON.stringify(s)), session);
+  // Any endpoint the spec does not mock explicitly must not answer 401 —
+  // apiFetch would clear the injected session and redirect to /login.
+  // Routes registered later by each spec take precedence over this fallback.
+  await page.route('**/api/**', (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify(route.request().method() === 'GET' ? [] : {}),
+  }));
 }
 
 export async function failRoute(page: Page, pattern: string, message = 'فشل متعمّد') {

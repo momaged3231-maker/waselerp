@@ -1246,10 +1246,11 @@ export class SalesService {
             if (!receiptLineId || !(qty > 0)) throw new BadRequestException('بيانات ربط الاستلام غير صحيحة');
             const rl = await client.query<any>(
               `SELECT prl.receipt_id, prl.item_id, prl.accepted_qty, prl.unit_cost,
-                      pr.branch_id, pr.party_id, pr.status
+                      pr.branch_id, pr.party_id, pr.status, pr.posting_status
                  FROM purchase_receipt_lines prl
                  JOIN purchase_receipts pr ON pr.receipt_id = prl.receipt_id
-                WHERE prl.line_id = $1::bigint FOR UPDATE`,
+                WHERE prl.line_id = $1::bigint
+                FOR UPDATE OF prl, pr`,
               [receiptLineId],
             );
             if (!rl.rows.length) throw new BadRequestException('سطر محضر الاستلام غير موجود');
@@ -1258,6 +1259,12 @@ export class SalesService {
               throw new BadRequestException('سطر الاستلام يخص فرعًا آخر');
             }
             if (Number(row.status) === 5) throw new BadRequestException('محضر الاستلام ملغي');
+            // Lock + recheck the receipt header: reversal holds the SAME row
+            // lock, so either the link commits first (reversal then refuses)
+            // or the reversal commits first (this path refuses here).
+            if (Number(row.posting_status) !== 2) {
+              throw new BadRequestException('محضر الاستلام معكوس أو غير مرحّل — لا يمكن ربط فاتورة به');
+            }
             const already = await client.query<{ used: number }>(
               `SELECT COALESCE(SUM(invoiced_qty), 0) AS used
                  FROM purchase_invoice_links
@@ -1289,15 +1296,16 @@ export class SalesService {
           // FIFO: oldest open GRN line per invoice item, same branch + supplier.
           for (const line of computed) {
             const open = await client.query<any>(
-              `SELECT prl.line_id, prl.receipt_id, prl.item_id, prl.unit_cost,
+              `SELECT prl.line_id, prl.receipt_id, prl.item_id, prl.unit_cost, pr.posting_status,
                       prl.accepted_qty - COALESCE((SELECT SUM(pil.invoiced_qty) FROM purchase_invoice_links pil
                         WHERE pil.receipt_line_id = prl.line_id AND pil.voided_at IS NULL), 0) AS open_qty
                  FROM purchase_receipt_lines prl
                  JOIN purchase_receipts pr ON pr.receipt_id = prl.receipt_id
                 WHERE prl.item_id = $1::int AND pr.branch_id = $2::int
                   AND ($3::int = 0 OR pr.party_id = $3::int)
-                  AND pr.status <> 5 AND prl.accepted_qty > 0
-                ORDER BY pr.receipt_date, prl.receipt_id, prl.line_no`,
+                  AND pr.status <> 5 AND pr.posting_status = 2 AND prl.accepted_qty > 0
+                ORDER BY pr.receipt_date, prl.receipt_id, prl.line_no
+                FOR UPDATE OF prl, pr`,
               [line.itemId, effectiveBranch, partyId ?? 0],
             );
             let need = round6(line.baseQty);

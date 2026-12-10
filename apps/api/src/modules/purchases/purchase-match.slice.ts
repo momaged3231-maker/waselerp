@@ -165,16 +165,23 @@ export class PurchaseMatchService {
         const qty = round6(Number(link.qty ?? 0));
         if (!rlId || !(qty > 0)) throw new BadRequestException('بيانات ربط الاستثناء غير صحيحة');
         const rl = await client.query<any>(
-          `SELECT prl.receipt_id, prl.item_id, prl.accepted_qty, pr.order_id, pr.branch_id
+          `SELECT prl.receipt_id, prl.item_id, prl.accepted_qty, pr.order_id, pr.branch_id,
+                  pr.status, pr.posting_status
              FROM purchase_receipt_lines prl
              JOIN purchase_receipts pr ON pr.receipt_id = prl.receipt_id
-            WHERE prl.line_id = $1::bigint`,
+            WHERE prl.line_id = $1::bigint
+            FOR UPDATE OF prl, pr`,
           [rlId],
         );
         if (!rl.rows.length) throw new NotFoundException('سطر محضر الاستلام غير موجود');
         const row = rl.rows[0];
         if (branchId && Number(row.branch_id) !== Number(branchId)) {
           throw new ForbiddenException('سطر الاستلام يخص فرعًا آخر');
+        }
+        // Same lock/recheck as the invoice link paths: a reversed or draft
+        // receipt must never become the target of a matching exception.
+        if (Number(row.status) === 5 || Number(row.posting_status) !== 2) {
+          throw new BadRequestException('محضر الاستلام معكوس أو ملغي — لا يمكن تطبيق استثناء مطابقة عليه');
         }
         receiptId = receiptId ?? Number(row.receipt_id);
         orderId = orderId ?? (row.order_id == null ? null : Number(row.order_id));
