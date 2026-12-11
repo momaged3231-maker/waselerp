@@ -1006,6 +1006,7 @@ export class SalesService {
 
       // ---- coupon ------------------------------------------------------
       let couponDiscount = 0;
+      let couponVatAdjustment = 0;
       let couponRow: any = null;
       if (dto.couponCode && invoiceType === 1) {
         couponRow = await this.resolveCoupon(client, String(dto.couponCode), effectiveBranch);
@@ -1023,6 +1024,19 @@ export class SalesService {
         }
         couponDiscount = Math.min(couponDiscount, netBeforeCoupon);
         couponDiscount = Math.round(couponDiscount * 100) / 100;
+        // DAA-03 — the coupon is computed on the VAT-EXCLUSIVE net, so it is a
+        // price reduction: output VAT must be charged on the net actually
+        // collected. Redistribute the coupon across lines proportionally and
+        // recompute VAT per line (mixed 14%/0% invoices stay exact).
+        if (couponDiscount > 0 && netBeforeCoupon > 0) {
+          const discountedTaxTotal = round2(computed.reduce((sum, line) => {
+            const lineNet = round2(Number(line.lineTotal) - Number(line.taxAmount));
+            const discountedNet = lineNet - couponDiscount * (lineNet / netBeforeCoupon);
+            return round2(sum + discountedNet * (Number(line.taxPct ?? 0) / 100));
+          }, 0));
+          couponVatAdjustment = round2(taxTotal - discountedTaxTotal);
+          taxTotal = discountedTaxTotal;
+        }
       }
       headerDiscount += couponDiscount;
 
@@ -1093,7 +1107,10 @@ export class SalesService {
 
       const deliveryFee = invoiceType === 1 ? Math.max(0, round2(Number(dto.deliveryFee ?? 0))) : 0;
       const serviceCharge = invoiceType === 1 ? Math.max(0, round2(Number(dto.serviceCharge ?? 0))) : 0;
-      const totalAmount = round2(lineTotalSum - headerDiscount + deliveryFee + serviceCharge);
+      // The VAT saving belongs to the customer: AR falls by the coupon AND by
+      // the VAT no longer due on it, otherwise the invoice stays VAT-inclusive
+      // while the declared VAT (and the GL) assume the discounted net.
+      const totalAmount = round2(lineTotalSum - headerDiscount - couponVatAdjustment + deliveryFee + serviceCharge);
       const paymentTotal = paymentRows.reduce((sum, payment) => sum + payment.amount, 0);
       let paidAmount = paymentRows.length
         ? round2(paymentTotal)

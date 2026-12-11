@@ -424,6 +424,157 @@ const sections = {
   },
 
   // ------------------------------------------------------------------ //
+  // DAA-03 — a coupon is a VAT-exclusive price reduction: output VAT must
+  // be recalculated on the net after the coupon, and the invoice total
+  // must fall by the VAT saving as well (otherwise AR ≠ VAT-inclusive price).
+  // ------------------------------------------------------------------ //
+  'DAA-03': async () => {
+    const login = await call('POST', '/auth/login', {
+      userName: 'admin', password: PASSWORD, companyCode: CODE,
+    });
+    const token = login.data?.accessToken;
+    const branchId = login.data?.activeBranchId;
+    check('DAA-03: دخول المدير', login.ok, String(login.status));
+    if (!login.ok) return;
+    const stamp = Date.now().toString().slice(-6);
+    const date = new Date().toISOString().slice(0, 10);
+
+    const partyRes = await call('POST', '/parties', {
+      name: `عميل كوبون ${stamp}`, partyType: 1, creditLimit: 100000,
+    }, token, branchId);
+    const partyId = partyRes.data?.partyId;
+    check('DAA-03: عميل الفحص', partyRes.ok && !!partyId, String(partyId));
+
+    const coupon = await call('POST', '/pricing/coupons', {
+      code: `DAA03${stamp}`, name: `كوبون DAA-03 ${stamp}`,
+      discountType: 1, discountValue: 10, minInvoiceAmount: 0, isActive: true,
+    }, token, branchId);
+    check('DAA-03: كوبون 10%', coupon.ok, String(coupon.status));
+    if (!coupon.ok) return;
+
+    async function stockedItem(label, price, vat) {
+      const created = await call('POST', '/items', {
+        code: `D03-${label}-${stamp}`, name: `صنف ${label} ${stamp}`,
+        baseUnitId: 1, costPrice: price * 0.6, sellPrice: price, vatPct: vat,
+      }, token, branchId);
+      const itemId = created.data?.itemId;
+      const supplier = await call('POST', '/parties', {
+        name: `مورد DAA-03 ${label} ${stamp}`, partyType: 2,
+      }, token, branchId);
+      const order = await call('POST', '/orders', {
+        orderType: 2, partyId: supplier.data.partyId, warehouseId: 1, expectedDate: date,
+        lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: price * 0.6, taxPct: vat }],
+      }, token, branchId);
+      await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+      const detail = await call('GET', `/orders/${order.data.orderId}`, null, token, branchId);
+      const grn = await call('POST', '/purchases/receipts', {
+        orderId: order.data.orderId, warehouseId: 1,
+        receivedBy: login.data.user.userId, inspectedBy: login.data.user.userId,
+        receiptDate: date,
+        lines: (detail.data.lines ?? []).map((l) => ({ orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 5 })),
+        clientRequestId: `daa03-grn-${label}-${stamp}`,
+      }, token, branchId);
+      check(`DAA-03: توريد الصنف ${label}`, grn.ok, String(grn.status));
+      return itemId;
+    }
+    const itemId = await stockedItem('ضريبة', 1000, 14);
+    const zeroItem = await stockedItem('بلاضريبة', 500, 0);
+
+    const pg = require(path.join(__dirname, '..', 'apps', 'api', 'node_modules', 'pg'));
+    const client = new pg.Client({
+      host: process.env.PGHOST ?? 'localhost',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'postgres',
+      password: process.env.PGPASSWORD ?? 'postgres',
+      database: process.env.PGDATABASE ?? 'wasel',
+    });
+    await client.connect();
+    try {
+      const vatOf = async (journalId) => Number((await client.query(
+        `SELECT COALESCE(SUM(e.credit),0)::numeric AS vat
+           FROM gl_entries e JOIN gl_accounts a ON a.account_id=e.account_id
+          WHERE e.journal_id=$1::bigint AND a.code='2102'`, [journalId],
+      )).rows[0]?.vat ?? 0);
+
+      // A) single 14% line: net 1000, coupon 100, VAT 126, total 1026.
+      const invKey = `daa03-inv-${stamp}`;
+      const inv = await call('POST', '/sales/invoices', {
+        invoiceType: 1, branchId, warehouseId: 1, partyId, paymentType: 2,
+        paidAmount: 0, couponCode: coupon.data.code, invoiceDate: date,
+        lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+        clientRequestId: invKey,
+      }, token, branchId);
+      check('DAA-03: إنشاء فاتورة بالكوبون', inv.ok,
+        `${inv.status} — ${String(inv.data?.message ?? '')}`);
+      if (inv.ok) {
+        const detail = await call('GET', `/sales/invoices/${inv.data.invoiceId}`, null, token, branchId);
+        const h = detail.data.header ?? {};
+        const journalId = Number(h.glJournalId ?? 0);
+        check('DAA-03: الفاتورة مرحّلة', journalId > 0, String(journalId));
+        check('DAA-03: [العيب] ضريبة المخارج = 14% من 900 = 126',
+          Math.abs(Number(h.taxAmount) - 126) < 0.01, String(h.taxAmount));
+        check('DAA-03: [العيب] الإجمالي = 1000 + 126 - 100 = 1026',
+          Math.abs(Number(h.totalAmount) - 1026) < 0.01, String(h.totalAmount));
+        check('DAA-03: [العيب] قيد VAT_OUTPUT = 126',
+          Math.abs(await vatOf(journalId) - 126) < 0.01, String(await vatOf(journalId)));
+        const bal = await client.query(
+          `SELECT (SELECT COALESCE(SUM(debit),0) FROM gl_entries WHERE journal_id=$1::bigint) AS d,
+                  (SELECT COALESCE(SUM(credit),0) FROM gl_entries WHERE journal_id=$1::bigint) AS c`,
+          [journalId],
+        );
+        check('DAA-03: القيد متوازن',
+          journalId > 0 && Math.abs(Number(bal.rows[0].d) - Number(bal.rows[0].c)) < 0.005,
+          `${bal.rows[0].d} / ${bal.rows[0].c}`);
+        const arGl = await client.query(
+          `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+             JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='1103' AND e.party_id=$1::int`, [partyId],
+        );
+        check('DAA-03: GL AR = إجمالي الفاتورة 1026',
+          Math.abs(Number(arGl.rows[0].b) - 1026) < 0.01, String(arGl.rows[0].b));
+
+        // Duplicate request must not create a second invoice or consume the coupon twice.
+        const dup = await call('POST', '/sales/invoices', {
+          invoiceType: 1, branchId, warehouseId: 1, partyId, paymentType: 2,
+          paidAmount: 0, couponCode: coupon.data.code, invoiceDate: date,
+          lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+          clientRequestId: invKey,
+        }, token, branchId);
+        check('DAA-03: تكرار الفاتورة يرجع duplicate', dup.data?.duplicate === true,
+          String(dup.data?.duplicate));
+        const usage = await client.query(
+          'SELECT used_count::int AS n FROM coupons WHERE code=$1::text', [coupon.data.code],
+        );
+        check('DAA-03: الكوبون محسوب مرة واحدة', Number(usage.rows[0]?.n) === 1,
+          String(usage.rows[0]?.n));
+      }
+
+      // B) mixed rates — only the taxed line contributes to the VAT saving.
+      const mixed = await call('POST', '/sales/invoices', {
+        invoiceType: 1, branchId, warehouseId: 1, partyId, paymentType: 2,
+        paidAmount: 0, couponCode: coupon.data.code, invoiceDate: date,
+        lines: [
+          { itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 },
+          { itemId: zeroItem, unitId: 1, quantity: 1, unitPrice: 500, discountPct: 0, taxPct: 0 },
+        ],
+      }, token, branchId);
+      check('DAA-03: فاتورة بمعدلات ضريبة مختلطة', mixed.ok,
+        `${mixed.status} — ${String(mixed.data?.message ?? '')}`);
+      if (mixed.ok) {
+        const md = await call('GET', `/sales/invoices/${mixed.data.invoiceId}`, null, token, branchId);
+        const mh = md.data.header ?? {};
+        check('DAA-03: ضريبة مختلطة = 126 (المعفى لا يولّد ضريبة)',
+          Math.abs(Number(mh.taxAmount) - 126) < 0.01, String(mh.taxAmount));
+        check('DAA-03: إجمالي مختلط = 1500 + 126 - 150 = 1476',
+          Math.abs(Number(mh.totalAmount) - 1476) < 0.01, String(mh.totalAmount));
+      }
+    } finally {
+      await client.end();
+    }
+  },
+
+  // ------------------------------------------------------------------ //
   // DAA-06 — reversing a GRN that already has a purchase invoice.
   // The approved alternative is: cancel the invoice first (voids links),
   // then reverse the receipt.
