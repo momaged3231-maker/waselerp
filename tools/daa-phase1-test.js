@@ -1148,9 +1148,10 @@ const sections = {
       user: process.env.PGUSER ?? 'postgres',
       password: process.env.PGPASSWORD ?? 'postgres',
       database: process.env.PGDATABASE ?? 'wasel',
+      ssl: process.env.PGHOST?.includes('supabase') || process.env.PGHOST?.includes('pooler') ? { rejectUnauthorized: false } : undefined,
     });
     await client.connect();
-    await client.query('SET search_path TO "tenant_MAIN"');
+    await client.query('SET search_path TO "tenant_main"');
     try {
       // Helper: get supplier statement via API
       const getStatement = async () => {

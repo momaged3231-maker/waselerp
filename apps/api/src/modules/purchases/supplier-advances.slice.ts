@@ -87,8 +87,8 @@ export class SupplierAdvancesService {
         description: `سلفة لمورد ${advanceNo}`,
         sourceType: 'supplier_advance_received', sourceId: id, userId: user.userId,
         lines: [
-          { accountId: cashGl, debit: amount, credit: 0 },
-          { accountId: supAdv.accountId, debit: 0, credit: amount, partyId },
+          { accountId: cashGl, debit: 0, credit: amount },
+          { accountId: supAdv.accountId, debit: amount, credit: 0, partyId },
         ],
       });
       await client.query('UPDATE supplier_advances SET journal_id=$2 WHERE advance_id=$1', [id, journalId]);
