@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { signIn } from '../helpers';
+import { signIn, injectSession, SESSION } from '../helpers';
 
 const GROUPS = ['nav-group-home', 'nav-group-sales-ops', 'nav-group-supply', 'nav-group-finance', 'nav-group-relations', 'nav-group-admin'];
 const nav = (page: Page) => page.getByRole('navigation', { name: 'التنقل الرئيسي' });
@@ -52,10 +52,9 @@ test('all items are present across the 6 groups (nothing lost)', async ({ page }
 });
 
 test('permission filtering still applies inside groups', async ({ page }) => {
-  await page.addInitScript((s) => {
-    const session = { ...s, permissions: s.permissions.filter((p: string) => p !== 'users.manage') };
-    window.localStorage.setItem('wasel.session', JSON.stringify(session));
-  }, (await import('../helpers')).SESSION);
+  await injectSession(page, {
+    permissions: SESSION.permissions.filter((p: string) => p !== 'users.manage'),
+  });
   await page.goto('/');
   await page.getByTestId('nav-group-admin').click();
   await expect(navLink(page, 'البيانات الأساسية')).toBeVisible();

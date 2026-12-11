@@ -17,18 +17,32 @@ export const SESSION = {
   activeBranchId: 1,
 };
 
+/** A fresh real token keeps the SPA from clearing the session on an unmocked 401. */
+export async function realTokens() {
+  const base = process.env.E2E_API_BASE ?? 'http://127.0.0.1:4000/api';
+  const response = await fetch(`${base}/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userName: 'admin', password: 'admin123', companyCode: 'MAIN' }),
+  });
+  if (!response.ok) throw new Error(`test login failed: ${response.status}`);
+  const data = await response.json();
+  return {
+    accessToken: data.accessToken, refreshToken: data.refreshToken,
+    expiresAt: data.expiresAt,
+  };
+}
+
+/** Injects a session — with a REAL token — before the app loads. */
+export async function injectSession(page: Page, patch: Record<string, any> = {}) {
+  const session = { ...SESSION, ...patch, ...await realTokens() };
+  await page.addInitScript(
+    (s) => window.localStorage.setItem('wasel.session', JSON.stringify(s)),
+    session,
+  );
+}
+
 export async function signIn(page: Page) {
-  // Fresh expiry at sign-in time — a long-lived Playwright worker would
-  // otherwise inject a session that apiFetch considers already expired.
-  const session = { ...SESSION, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
-  await page.addInitScript((s) => window.localStorage.setItem('wasel.session', JSON.stringify(s)), session);
-  // Any endpoint the spec does not mock explicitly must not answer 401 —
-  // apiFetch would clear the injected session and redirect to /login.
-  // Routes registered later by each spec take precedence over this fallback.
-  await page.route('**/api/**', (route) => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify(route.request().method() === 'GET' ? [] : {}),
-  }));
+  await injectSession(page);
 }
 
 export async function failRoute(page: Page, pattern: string, message = 'فشل متعمّد') {

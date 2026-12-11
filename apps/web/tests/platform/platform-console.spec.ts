@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { injectSession } from '../helpers';
 
 test.setTimeout(60_000);
 
@@ -43,10 +44,7 @@ const AUDIT = [
 ];
 
 async function signInAsPlatform(page: Page) {
-  await page.addInitScript(
-    (s) => window.localStorage.setItem('wasel.session', JSON.stringify(s)),
-    PLATFORM_SESSION,
-  );
+  await injectSession(page, PLATFORM_SESSION);
 }
 
 /** Mocks the platform API and records every request that reaches it. */
@@ -158,6 +156,11 @@ test('negative: a wrong confirmation code is refused before the API is called', 
 });
 
 test('negative: the API error is visible on the screen', async ({ page }) => {
+  // Last-registered route wins in Playwright: the fallback goes first so the
+  // specific 500 below is the one the assertion sees. Other platform endpoints
+  // would answer 403 with the company token used by the test helper.
+  await page.route('**/api/platform/**', (route) =>
+    route.fulfill({ status: 200, json: {} }));
   await page.route('**/api/platform/tenants**', (route) =>
     route.fulfill({ status: 500, json: { message: 'تعذر تحميل قائمة الشركات' } }));
   await page.goto('/platform');

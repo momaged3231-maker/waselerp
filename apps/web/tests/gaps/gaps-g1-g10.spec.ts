@@ -34,11 +34,11 @@ function mockAll(page: Page) {
     ['orders', '**/api/orders', 'POST'],
     ['shipmentConvert', '**/api/shipments/1/convert', 'POST'],
     ['creditNote', '**/api/sales/credit-notes', 'POST'],
-    ['exception', '**/api/purchases/invoices/9/exception', 'POST'],
+    ['exception', '**/api/purchases/invoices/9/exception**', 'POST'],
     ['version', '**/api/pricing/versions', 'POST'],
     ['versionApprove', '**/api/pricing/versions/8/approve', 'POST'],
     ['voucherImport', '**/api/stock-vouchers/import-csv', 'POST'],
-    ['method', '**/api/shipping/methods', 'POST'],
+    ['method', '**/api/shipping/methods**', 'POST'],
     ['rate', '**/api/shipping/rates', 'POST'],
     ['transfer', '**/api/treasury/transfer', 'POST'],
     ['reminderUpdate', '**/api/reminders/4', 'PUT'],
@@ -54,7 +54,7 @@ function mockAll(page: Page) {
   }
 }
 
-test.beforeEach(async ({ page }) => { signIn(page); await mockAll(page); });
+test.beforeEach(async ({ page }) => { await signIn(page); await mockAll(page); });
 
 test('G1: create quotation from /documents', async ({ page }) => {
   await page.goto('/documents');
@@ -101,6 +101,7 @@ test('G7: purchase match exception', async ({ page }) => {
   await page.getByTestId('new-exception').click();
   await page.getByTestId('ex-reason').fill('فرق سعر');
   await page.getByTestId('ex-save').click();
+  await expect.poll(() => captured.exception).toBeTruthy();
   expect(captured.exception.reason).toBe('فرق سعر');
 });
 
@@ -134,6 +135,7 @@ test('G5: shipping method + rate', async ({ page }) => {
   await page.getByRole('button', { name: 'طرق وأسعار الشحن' }).click();
   await page.getByPlaceholder('الاسم').fill('سريع');
   await page.getByTestId('ship-method-save').click();
+  await expect.poll(() => captured.method).toBeTruthy();
   expect(captured.method.name).toBe('سريع');
   await page.getByTestId('ship-rate-save').click();
   expect(captured.rate).toBeTruthy();

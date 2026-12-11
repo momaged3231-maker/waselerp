@@ -1,14 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
-import { SESSION } from '../helpers';
+import { injectSession, SESSION } from '../helpers';
 
 test.setTimeout(60_000);
 
 /** Signs in with a session that belongs to a company. */
 async function signInAsCompany(page: Page, tenant: any) {
-  await page.addInitScript(
-    (s) => window.localStorage.setItem('wasel.session', JSON.stringify(s)),
-    { ...SESSION, tenant },
-  );
+  await injectSession(page, { tenant });
 }
 
 test('the top bar shows which company the session belongs to', async ({ page }) => {
@@ -22,10 +19,7 @@ test('the top bar shows which company the session belongs to', async ({ page }) 
 });
 
 test('no company badge for a platform administrator', async ({ page }) => {
-  await page.addInitScript(
-    (s) => window.localStorage.setItem('wasel.session', JSON.stringify(s)),
-    { ...SESSION, tenant: null, user: { ...SESSION.user, isPlatformAdmin: true } },
-  );
+  await injectSession(page, { tenant: null, user: { ...SESSION.user, isPlatformAdmin: true } });
   await page.goto('/');
 
   await expect(page.getByTestId('tenant-badge')).toHaveCount(0);
