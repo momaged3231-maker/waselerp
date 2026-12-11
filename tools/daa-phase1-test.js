@@ -977,26 +977,26 @@ const sections = {
     });
     await client.connect();
     try {
-      const getBalances = async () => {
+      const getBalances = async (forPartyId) => {
         // Correct account codes: INVENTORY=1104, GRNI=2107, AP=2101, VAT_INPUT=1105
-        // VAT entries don't carry party_id, so query without party filter
+        // VAT entries don't carry party_id in GL, so query without party filter
         const inv = await client.query(
           `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
              JOIN gl_accounts a ON a.account_id=e.account_id
              JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
-            WHERE a.code='1104' AND e.party_id=$1::int`, [partyId],
+            WHERE a.code='1104' AND e.party_id=$1::int`, [forPartyId],
         );
         const grni = await client.query(
           `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
              JOIN gl_accounts a ON a.account_id=e.account_id
              JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
-            WHERE a.code='2107' AND e.party_id=$1::int`, [partyId],
+            WHERE a.code='2107' AND e.party_id=$1::int`, [forPartyId],
         );
         const ap = await client.query(
           `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
              JOIN gl_accounts a ON a.account_id=e.account_id
              JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
-            WHERE a.code='2101' AND e.party_id=$1::int`, [partyId],
+            WHERE a.code='2101' AND e.party_id=$1::int`, [forPartyId],
         );
         const vatIn = await client.query(
           `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
@@ -1007,13 +1007,13 @@ const sections = {
         return { inv: Number(inv.rows[0].b), grni: Number(grni.rows[0].b), ap: Number(ap.rows[0].b), vatIn: Number(vatIn.rows[0].b) };
       };
 
-      const before = await getBalances();
+      const before = await getBalances(partyId);
       // Purchase invoice (invoice-first): Dr GRNI 3000, Dr VAT_IN 420, Cr AP 3420
       check('DAA-07: الأساس قبل المرتجع — GRNI 3000, VAT_IN 420, AP -3420',
         before.inv === 0 && before.grni === 3000 && before.vatIn === 420 && before.ap === -3420,
         JSON.stringify(before));
 
-      const after = await getBalances();
+      const after = await getBalances(partyId);
       // Return (2 units at 600 = 1200 cost, VAT 168, total 1368):
       // Dr AP 1368, Cr GRNI 1200, Cr VAT_IN 168
       check('DAA-07: بعد المرتجع — GRNI 1800 (3000-1200), VAT_IN 252 (420-168), AP -2052 (-3420+1368)',
@@ -1108,6 +1108,187 @@ const sections = {
       );
       check('DAA-07: كل قيود المشتريات والمرتجعات متوازنة', Number(unbalanced.rowCount ?? unbalanced.rows.length) === 0,
         `${unbalanced.rows.length} قيد غير متوازن`);
+    } finally {
+      await client.end();
+    }
+  },
+
+  // ------------------------------------------------------------------ //
+  // DAA-08 — supplier statement must reflect ALL settlement documents:
+  // credit notes, claims, advances, purchase returns, cancellations.
+  // Current code only reads purchase invoices (type 2) from v_invoice_overdue.
+  // ------------------------------------------------------------------ //
+  'DAA-08': async () => {
+    const login = await call('POST', '/auth/login', {
+      userName: 'admin', password: PASSWORD, companyCode: CODE,
+    });
+    const token = login.data?.accessToken;
+    const branchId = login.data?.activeBranchId;
+    check('DAA-08: دخول المدير', login.ok, String(login.status));
+    if (!login.ok) return;
+    const stamp = Date.now().toString().slice(-6);
+    const date = new Date().toISOString().slice(0, 10);
+
+    const supplierRes = await call('POST', '/parties', {
+      name: `مورد كشف حساب ${stamp}`, partyType: 2,
+    }, token, branchId);
+    const supplierId = supplierRes.data?.partyId;
+    check('DAA-08: مورد الفحص', supplierRes.ok && !!supplierId, String(supplierId));
+    const itemRes = await call('POST', '/items', {
+      code: `D08-${stamp}`, name: `صنف كشف حساب ${stamp}`,
+      baseUnitId: 1, costPrice: 600, sellPrice: 1000, vatPct: 14,
+    }, token, branchId);
+    const itemId = itemRes.data?.itemId;
+    check('DAA-08: صنف الفحص', itemRes.ok && !!itemId, String(itemId));
+
+    const pg = require(path.join(__dirname, '..', 'apps', 'api', 'node_modules', 'pg'));
+    const client = new pg.Client({
+      host: process.env.PGHOST ?? 'localhost',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'postgres',
+      password: process.env.PGPASSWORD ?? 'postgres',
+      database: process.env.PGDATABASE ?? 'wasel',
+    });
+    await client.connect();
+    try {
+      // Helper: get supplier statement via API
+      const getStatement = async () => {
+        const r = await call('GET', `/purchases/suppliers/${supplierId}/statement`, null, token, branchId);
+        return r.data;
+      };
+
+      // Helper: get GL AP balance for this supplier
+      const getGlAp = async () => {
+        const r = await client.query(
+          `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+             JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='2101' AND e.party_id=$1::int`, [supplierId],
+        );
+        return Number(r.rows[0].b);
+      };
+
+      // 1) Create purchase invoice 3420 (5*600 + 14% VAT)
+      const order = await call('POST', '/orders', {
+        orderType: 2, partyId: supplierId, warehouseId: 1, expectedDate: date,
+        lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: 600, taxPct: 14 }],
+      }, token, branchId);
+      await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+      const od = await call('GET', `/orders/${order.data.orderId}`, null, token, branchId);
+      const grn = await call('POST', '/purchases/receipts', {
+        orderId: order.data.orderId, warehouseId: 1,
+        receivedBy: login.data.user.userId, inspectedBy: login.data.user.userId,
+        receiptDate: date,
+        lines: (od.data.lines ?? []).map((l) => ({ orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 5 })),
+        clientRequestId: `daa08-grn-${stamp}`,
+      }, token, branchId);
+      check('DAA-08: توريد', grn.ok, String(grn.status));
+      // Get GRN detail to get the actual GRN line ID (not order line ID)
+      const grnDetail = await call('GET', `/purchases/receipts/${grn.data.receiptId}`, null, token, branchId);
+      const grnLineId = grnDetail.data.lines[0].lineId;
+      const inv = await call('POST', '/sales/invoices', {
+        invoiceType: 2, branchId, warehouseId: 1, partyId: supplierId, paymentType: 2,
+        paidAmount: 0, invoiceDate: date,
+        lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: 600, discountPct: 0, taxPct: 14 }],
+        receiptLinks: [{ receiptLineId: grnLineId, qty: 5 }],
+      }, token, branchId);
+      check('DAA-08: فاتورة شراء 3420', inv.ok, String(inv.status));
+      if (!inv.ok) return;
+
+      let stmt = await getStatement();
+      check('DAA-08: [العيب] الفاتورة تظهر في AP items', stmt.ap_items.some(i => i.invoice_no === inv.data.invoiceNo), String(stmt.ap_items.length));
+      check('DAA-08: [العيب] الرصيد الصافي = 3420', Math.abs(stmt.net_position - 3420) < 0.01, String(stmt.net_position));
+      const gl1 = await getGlAp();
+      // GL AP is negative (credit balance for supplier), statement net_position is positive
+      check('DAA-08: [العيب] كشف المورد = |GL AP|', Math.abs(stmt.net_position - Math.abs(gl1)) < 0.01, `stmt=${stmt.net_position} gl=${gl1}`);
+
+      // 2) Purchase return 1368 (2 units * 600 + VAT) should REDUCE balance
+      const ret = await call('POST', '/sales/invoices', {
+        invoiceType: 4, branchId, warehouseId: 1, partyId: supplierId, paymentType: 2,
+        paidAmount: 0, invoiceDate: date, parentInvoiceId: inv.data.invoiceId,
+        lines: [{ itemId, unitId: 1, quantity: 2, unitPrice: 600, discountPct: 0, taxPct: 14 }],
+      }, token, branchId);
+      check('DAA-08: مرتجع شراء 1368', ret.ok, String(ret.status));
+      stmt = await getStatement();
+      check('DAA-08: [العيب] المرتجع يخفض الرصيد إلى 2052 (3420-1368)', Math.abs(stmt.net_position - 2052) < 0.01, `net=${stmt.net_position}`);
+      const gl2 = await getGlAp();
+      check('DAA-08: [العيب] كشف المورد = |GL AP| بعد المرتجع', Math.abs(stmt.net_position - Math.abs(gl2)) < 0.01, `stmt=${stmt.net_position} gl=${gl2}`);
+
+      // 3) Supplier credit note 500 should REDUCE balance further
+      const cn = await call('POST', '/purchases/credit-notes', {
+        partyId: supplierId, originalInvoiceId: inv.data.invoiceId,
+        cnDate: date, subtotal: 500, taxAmount: 70,
+        reason: 'اختلاف سعر DAA-08', clientRequestId: `daa08-cn-${stamp}`,
+      }, token, branchId);
+      check('DAA-08: إشعار دائن مورد 570', cn.ok, String(cn.status));
+      stmt = await getStatement();
+      check('DAA-08: [العيب] الإشعار الدائن يخفض الرصيد إلى 1482 (2052-570)', Math.abs(stmt.net_position - 1482) < 0.01, `net=${stmt.net_position}`);
+      const gl3 = await getGlAp();
+      check('DAA-08: [العيب] كشف المورد = |GL AP| بعد الإشعار', Math.abs(stmt.net_position - Math.abs(gl3)) < 0.01, `stmt=${stmt.net_position} gl=${gl3}`);
+
+      // 4) Supplier advance 1000 (debit balance for supplier) should appear separately
+      const adv = await call('POST', '/purchases/supplier-advances', {
+        partyId: supplierId, orderId: order.data.orderId,
+        amount: 1000, advanceDate: date, notes: 'سلفة DAA-08',
+        clientRequestId: `daa08-adv-${stamp}`,
+      }, token, branchId);
+      check('DAA-08: سلفة مورد 1000', adv.ok, String(adv.status));
+      stmt = await getStatement();
+      check('DAA-08: [العيب] السلفة تظهر في قسم السلف', stmt.advances.items.some(a => a.amount === 1000), String(stmt.advances.items.length));
+      check('DAA-08: [العيب] المركز الصافي = AP - Advances = 1482 - 1000 = 482', Math.abs(stmt.net_position - 482) < 0.01, `net=${stmt.net_position} adv=${stmt.advances.available}`);
+      const gl4 = await getGlAp();
+      // GL AP unchanged by advance (advance hits different GL accounts)
+      check('DAA-08: GL AP = 1482 بعد السلفة', Math.abs(Math.abs(gl4) - 1482) < 0.01, String(gl4));
+
+      // 5) Apply advance 1000 to invoice → reduces AP
+      const apply = await call('POST', `/purchases/supplier-advances/${adv.data.advanceId}/apply`, {
+        invoiceId: inv.data.invoiceId, amount: 1000,
+        clientRequestId: `daa08-apply-${stamp}`,
+      }, token, branchId);
+      check('DAA-08: تخصيص السلفة 1000', apply.ok, String(apply.status));
+      stmt = await getStatement();
+      check('DAA-08: [العيب] بعد التخصيص: AP = 482 (1482-1000)، advances=0، net=482', Math.abs(stmt.net_position - 482) < 0.01, `net=${stmt.net_position} ap=${stmt.ap_aging.total} adv=${stmt.advances.available}`);
+      const gl5 = await getGlAp();
+      check('DAA-08: GL AP = 482 بعد التخصيص', Math.abs(Math.abs(gl5) - 482) < 0.01, String(gl5));
+
+      // 6) Supplier claim - credit received 200 should reduce AP
+      const claim = await call('POST', '/purchases/supplier-claims', {
+        partyId: supplierId, claimAmount: 200, claimType: 1,
+        receiptId: grn.data.receiptId, notes: 'نقص DAA-08',
+        clientRequestId: `daa08-claim-${stamp}`,
+      }, token, branchId);
+      check('DAA-08: مطالبة مورد 200', claim.ok, String(claim.status));
+      // Settle claim as credit received
+      const settle = await call('POST', `/purchases/supplier-claims/${claim.data.claimId}/settle`, {
+        settlementMode: 3, // credit received
+        notes: 'تسوية DAA-08',
+      }, token, branchId);
+      check('DAA-08: تسوية المطالبة كإشعار دائن', settle.ok, String(settle.status));
+      stmt = await getStatement();
+      check('DAA-08: [العيب] مطالبة مسواة تخفض الرصيد إلى 282 (482-200)', Math.abs(stmt.net_position - 282) < 0.01, `net=${stmt.net_position}`);
+      const gl6 = await getGlAp();
+      check('DAA-08: [العيب] كشف المورد = |GL AP| بعد المطالبة', Math.abs(stmt.net_position - Math.abs(gl6)) < 0.01, `stmt=${stmt.net_position} gl=${gl6}`);
+
+      // 7) Cancellation of credit note should REVERSE its effect
+      const cancelCn = await call('POST', `/purchases/credit-notes/${cn.data.creditNoteId}/cancel`, {
+        reason: 'إلغاء DAA-08',
+      }, token, branchId);
+      check('DAA-08: إلغاء الإشعار الدائن', cancelCn.ok, String(cancelCn.status));
+      stmt = await getStatement();
+      check('DAA-08: [العيب] بعد إلغاء الإشعار: الرصيد يعود 282+570=852', Math.abs(stmt.net_position - 852) < 0.01, `net=${stmt.net_position}`);
+      const gl7 = await getGlAp();
+      check('DAA-08: [العيب] كشف المورد = |GL AP| بعد إلغاء الإشعار', Math.abs(stmt.net_position - Math.abs(gl7)) < 0.01, `stmt=${stmt.net_position} gl=${gl7}`);
+
+      // 8) Verify running balance integrity - every movement changes net_position by correct amount
+      const finalStmt = await getStatement();
+      const finalGl = await getGlAp();
+      check('DAA-08: مطابقة نهائية كشف المورد = |GL AP|', Math.abs(finalStmt.net_position - Math.abs(finalGl)) < 0.01, `stmt=${finalStmt.net_position} gl=${finalGl}`);
+
+      // 9) Document type separation: AP items vs advances vs credit notes
+      check('DAA-08: فصل أنواع المستندات - AP items لا تشمل المرتجعات/الإشعارات', 
+        finalStmt.ap_items.every(i => !['RETURN','CREDIT_NOTE'].includes(i.doc_type ?? '')) &&
+        finalStmt.advances.items.every(a => a.amount > 0), 'types separated');
+
     } finally {
       await client.end();
     }

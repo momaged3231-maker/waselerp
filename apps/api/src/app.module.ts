@@ -42,6 +42,7 @@ import { PurchaseMatchModule } from './modules/purchases/purchase-match.slice';
 import { SupplierStatementModule } from './modules/purchases/supplier-statement.slice';
 import { SupplierCreditNotesModule } from './modules/purchases/supplier-credit-notes.slice';
 import { SupplierClaimsModule } from './modules/purchases/supplier-claims.slice';
+import { SupplierAdvancesModule } from './modules/purchases/supplier-advances.slice';
 import { TaxCategoriesModule } from './modules/catalog/tax-categories.slice';
 import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice';
 import { PlatformModule } from './modules/platform/platform.slice';
@@ -96,6 +97,7 @@ import { PlatformModule } from './modules/platform/platform.slice';
     SupplierStatementModule,
     SupplierCreditNotesModule,
     SupplierClaimsModule,
+    SupplierAdvancesModule,
     TaxCategoriesModule,
     CustomerAdvancesModule,
     PlatformModule,
