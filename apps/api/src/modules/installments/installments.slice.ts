@@ -75,6 +75,24 @@ export class InstallmentsService {
     if (financed <= 0) throw new BadRequestException('المبلغ financed يجب أن يكون أكبر من الدفعة المقدمة');
 
     return this.db.transaction(async (client) => {
+      // DAA-05 — an invoice-backed plan is a payment SCHEDULE over an
+      // already-posted receivable. Validate the link before writing anything.
+      let invoiceId: number | null = null;
+      if (dto.invoiceId) {
+        const inv = await client.query<any>(
+          'SELECT invoice_id, invoice_type, party_id, total_amount, paid_amount, status FROM invoices WHERE invoice_id=$1::bigint FOR UPDATE',
+          [Number(dto.invoiceId)],
+        );
+        if (!inv.rows.length) throw new BadRequestException('الفاتورة المحددة غير موجودة');
+        const linked = inv.rows[0];
+        if (Number(linked.invoice_type) !== 1) throw new BadRequestException('التقسيط على فواتير المبيعات فقط');
+        if (Number(linked.party_id) !== Number(dto.partyId)) throw new BadRequestException('الفاتورة تخص عميلًا آخر');
+        if (Number(linked.status) === 3) throw new BadRequestException('الفاتورة ملغاة');
+        if (financed > Number(linked.total_amount) - Number(linked.paid_amount) + 0.005) {
+          throw new BadRequestException('مبلغ التقسيط أكبر من متبقي الفاتورة');
+        }
+        invoiceId = Number(linked.invoice_id);
+      }
       const serial = await this.db.nextNumber(client, `installment:${branchId}`);
       const planNo = `INS-${new Date().getFullYear()}-${String(serial).padStart(6, '0')}`;
 
@@ -84,7 +102,7 @@ export class InstallmentsService {
             start_date, invoice_id, notes, created_by, guarantor_party_id, guarantor_name, guarantor_phone, guarantor_id_number)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15,$16) RETURNING installment_plan_id`,
         [planNo, branchId, dto.partyId, dto.title ?? `تقسيط فاتورة`, Number(dto.totalAmount), downPayment,
-          dto.installmentCount, dto.frequency ?? 1, dto.startDate, dto.invoiceId ?? null, dto.notes ?? null, user.userId,
+          dto.installmentCount, dto.frequency ?? 1, dto.startDate, invoiceId, dto.notes ?? null, user.userId,
           dto.guarantorPartyId ?? null, dto.guarantorName ?? null, dto.guarantorPhone ?? null, dto.guarantorIdNumber ?? null],
       );
       const planId = Number(plan.rows[0].installment_plan_id);
@@ -105,14 +123,11 @@ export class InstallmentsService {
         );
       }
 
-      if (financed > 0) {
-        await client.query(
-          `INSERT INTO ledger_entries (branch_id, party_id, direction, entry_type, amount, reference_no, notes, created_by)
-           VALUES ($1,$2,1,1,$3,$4,$5,$6)`,
-          [branchId, dto.partyId, financed, planNo, 'تمويل التقسيط', user.userId],
-        );
-      }
-
+      // DAA-05 — DO NOT post a ledger debit here. A plan is a schedule:
+      // its invoice (when linked) already debited AR in BOTH the customer
+      // ledger and GL; a standalone plan has no GL receivable either. Posting
+      // `financed` here doubled the customer balance (TD-38) and made
+      // v_customer_exposure overstate the debt. Payments are the only posting.
       return { planId, planNo, financed, installments: count };
     });
   }
@@ -124,7 +139,7 @@ export class InstallmentsService {
 
     return this.db.transaction(async (client) => {
       const row = await client.query<any>(
-        `SELECT s.*, p.party_id, p.plan_no, p.branch_id
+        `SELECT s.*, p.party_id, p.plan_no, p.branch_id, p.invoice_id AS "invoiceId"
            FROM installment_schedule s JOIN installment_plans p ON p.installment_plan_id = s.installment_plan_id
           WHERE s.installment_schedule_id = $1 FOR UPDATE`,
         [scheduleId],
@@ -150,6 +165,26 @@ export class InstallmentsService {
         [branchId, schedule.party_id, amount, body.cashAccountId ?? null, schedule.plan_no,
           body.notes ?? 'سداد قسط', user.userId],
       );
+
+      // DAA-05 — a linked installment settles the underlying invoice, so the
+      // operational paid amount must move with the sub-ledger and the GL.
+      // FOR UPDATE on the invoice serialises concurrent payments of the plan.
+      if (schedule.invoiceId) {
+        const inv = await client.query<any>(
+          'SELECT total_amount, paid_amount, status FROM invoices WHERE invoice_id=$1::bigint FOR UPDATE',
+          [Number(schedule.invoiceId)],
+        );
+        if (inv.rows.length && Number(inv.rows[0].status) !== 3) {
+          const total = Number(inv.rows[0].total_amount);
+          const newPaid = Math.round((Math.min(total, Number(inv.rows[0].paid_amount) + amount)) * 100) / 100;
+          await client.query(
+            `UPDATE invoices SET paid_amount=$2::numeric,
+                    payment_type = CASE WHEN $2::numeric<=0 THEN 2 WHEN $3::numeric<=0 THEN 1 ELSE 3 END
+              WHERE invoice_id=$1::bigint`,
+            [Number(schedule.invoiceId), newPaid, Math.round((total - newPaid) * 100) / 100],
+          );
+        }
+      }
 
       if (body.cashAccountId) {
         await client.query(

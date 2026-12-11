@@ -735,6 +735,191 @@ const sections = {
   },
 
   // ------------------------------------------------------------------ //
+  // DAA-05 — an installment plan is a SCHEDULE over a receivable, not a
+  // new debt. The old code debited the party ledger at plan creation with
+  // no GL entry, doubling the customer balance, and installment payments
+  // never moved invoices.paid_amount.
+  // ------------------------------------------------------------------ //
+  'DAA-05': async () => {
+    const login = await call('POST', '/auth/login', {
+      userName: 'admin', password: PASSWORD, companyCode: CODE,
+    });
+    const token = login.data?.accessToken;
+    const branchId = login.data?.activeBranchId;
+    check('DAA-05: دخول المدير', login.ok, String(login.status));
+    if (!login.ok) return;
+    const stamp = Date.now().toString().slice(-6);
+    const date = new Date().toISOString().slice(0, 10);
+
+    const partyRes = await call('POST', '/parties', {
+      name: `عميل تقسيط ${stamp}`, partyType: 1, creditLimit: 100000,
+    }, token, branchId);
+    const partyId = partyRes.data?.partyId;
+    check('DAA-05: عميل الفحص', partyRes.ok && !!partyId, String(partyId));
+    const other = await call('POST', '/parties', {
+      name: `عميل آخر تقسيط ${stamp}`, partyType: 1, creditLimit: 100000,
+    }, token, branchId);
+    const itemRes = await call('POST', '/items', {
+      code: `D05-${stamp}`, name: `صنف تقسيط ${stamp}`,
+      baseUnitId: 1, costPrice: 600, sellPrice: 1000, vatPct: 14,
+    }, token, branchId);
+    const itemId = itemRes.data?.itemId;
+    const supplier = await call('POST', '/parties', {
+      name: `مورد DAA-05 ${stamp}`, partyType: 2,
+    }, token, branchId);
+    const order = await call('POST', '/orders', {
+      orderType: 2, partyId: supplier.data.partyId, warehouseId: 1, expectedDate: date,
+      lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: 600, taxPct: 14 }],
+    }, token, branchId);
+    await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+    const od = await call('GET', `/orders/${order.data.orderId}`, null, token, branchId);
+    const grn = await call('POST', '/purchases/receipts', {
+      orderId: order.data.orderId, warehouseId: 1,
+      receivedBy: login.data.user.userId, inspectedBy: login.data.user.userId,
+      receiptDate: date,
+      lines: (od.data.lines ?? []).map((l) => ({ orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 5 })),
+      clientRequestId: `daa05-grn-${stamp}`,
+    }, token, branchId);
+    check('DAA-05: توريد الصنف', grn.ok, String(grn.status));
+    const invoice = await call('POST', '/sales/invoices', {
+      invoiceType: 1, branchId, warehouseId: 1, partyId, paymentType: 2,
+      paidAmount: 0, invoiceDate: date,
+      lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+    }, token, branchId);
+    check('DAA-05: فاتورة آجلة 1140', invoice.ok, String(invoice.status));
+    if (!invoice.ok) return;
+    const invoiceId = invoice.data.invoiceId;
+
+    const pg = require(path.join(__dirname, '..', 'apps', 'api', 'node_modules', 'pg'));
+    const client = new pg.Client({
+      host: process.env.PGHOST ?? 'localhost',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'postgres',
+      password: process.env.PGPASSWORD ?? 'postgres',
+      database: process.env.PGDATABASE ?? 'wasel',
+    });
+    await client.connect();
+    try {
+      const balances = async () => {
+        const l = await client.query(
+          `SELECT COALESCE(SUM(CASE WHEN direction=1 THEN amount ELSE -amount END),0)::numeric AS b
+             FROM ledger_entries WHERE party_id=$1::int`, [partyId],
+        );
+        const g = await client.query(
+          `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+             JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='1103' AND e.party_id=$1::int`, [partyId],
+        );
+        return { ledger: Number(l.rows[0].b), gl: Number(g.rows[0].b) };
+      };
+      const before = await balances();
+      check('DAA-05: الأساس دفتر = GL = 1140',
+        Math.abs(before.ledger - 1140) < 0.01 && Math.abs(before.gl - 1140) < 0.01,
+        JSON.stringify(before));
+
+      const plan = await call('POST', '/installments/plans', {
+        partyId, invoiceId, title: `خطة DAA-05 ${stamp}`, totalAmount: 1140,
+        downPayment: 0, installmentCount: 3, startDate: date,
+      }, token, branchId);
+      check('DAA-05: إنشاء خطة على فاتورة مرحّلة', plan.ok,
+        `${plan.status} — ${String(plan.data?.message ?? '')}`);
+      if (plan.ok) {
+        const afterPlan = await balances();
+        check('DAA-05: [العيب] الخطة لا تُدين العميل مرتين',
+          Math.abs(afterPlan.ledger - before.ledger) < 0.01,
+          `ledger ${before.ledger} → ${afterPlan.ledger}`);
+        check('DAA-05: GL لم يتغير بإنشاء الخطة',
+          Math.abs(afterPlan.gl - before.gl) < 0.01, String(afterPlan.gl));
+
+        const detail = await call('GET', `/installments/plans/${plan.data.planId}`, null, token, branchId);
+        const schedule = detail.data.schedule ?? [];
+        check('DAA-05: جدول من 3 أقساط 380', schedule.length === 3
+          && Math.abs(Number(schedule[0]?.amount) - 380) < 0.01,
+        `${schedule.length} / ${schedule[0]?.amount}`);
+
+        const paid = await call('POST', `/installments/schedule/${schedule[0].scheduleId}/pay`, {
+          amount: 380, paidDate: date, cashAccountId: 1, notes: `DAA-05 ${stamp}`,
+        }, token, branchId);
+        check('DAA-05: سداد أول قسط', paid.ok, `${paid.status} — ${String(paid.data?.message ?? '')}`);
+        if (paid.ok) {
+          const inv = await call('GET', `/sales/invoices/${invoiceId}`, null, token, branchId);
+          check('DAA-05: [العيب] سداد القسط يحرّك paid_amount',
+            Math.abs(Number(inv.data?.header?.paidAmount ?? 0) - 380) < 0.01,
+            String(inv.data?.header?.paidAmount));
+          const afterPay = await balances();
+          check('DAA-05: دفتر العميل = GL AR بعد السداد (760)',
+            Math.abs(afterPay.ledger - 760) < 0.01 && Math.abs(afterPay.gl - 760) < 0.01,
+            JSON.stringify(afterPay));
+          const j = await client.query(
+            `SELECT (SELECT COALESCE(SUM(debit),0) FROM gl_entries WHERE journal_id=j.journal_id) AS d,
+                    (SELECT COALESCE(SUM(credit),0) FROM gl_entries WHERE journal_id=j.journal_id) AS c
+               FROM gl_journals j WHERE j.source_type='installment'
+              ORDER BY j.journal_id DESC LIMIT 1`,
+          );
+          check('DAA-05: قيد السداد متوازن',
+            j.rows.length > 0 && Math.abs(Number(j.rows[0].d) - Number(j.rows[0].c)) < 0.005,
+            j.rows.length ? `${j.rows[0].d}/${j.rows[0].c}` : 'لا قيد');
+        }
+
+        // Over-payment is capped to the schedule line, never spills over.
+        const over = await call('POST', `/installments/schedule/${schedule[1].scheduleId}/pay`, {
+          amount: 999, paidDate: date, cashAccountId: 1,
+        }, token, branchId);
+        check('DAA-05: السداد الزائد محدود برصيد القسط',
+          over.ok && Math.abs(Number(over.data?.paid) - 380) < 0.01,
+          String(over.data?.paid));
+
+        // Concurrency on the last line: total applied must equal its amount.
+        const [p1, p2] = await Promise.all([300, 300].map((amount) =>
+          call('POST', `/installments/schedule/${schedule[2].scheduleId}/pay`, {
+            amount, paidDate: date, cashAccountId: 1,
+          }, token, branchId)));
+        check('DAA-05: سباق السداد — كلا الطلبين مقبولان بلا تجاوز',
+          p1.ok && p2.ok
+            && Math.abs(Number(p1.data?.paid) + Number(p2.data?.paid) - 380) < 0.01,
+          `${p1.data?.paid}+${p2.data?.paid}`);
+        const final = await balances();
+        check('DAA-05: التسوية الكاملة لا تترك قيدًا يتيمًا',
+          Math.abs(final.ledger) < 0.01 && Math.abs(final.gl) < 0.01, JSON.stringify(final));
+        const fullInv = await call('GET', `/sales/invoices/${invoiceId}`, null, token, branchId);
+        check('DAA-05: الفاتورة مسددة بالكامل 1140',
+          Math.abs(Number(fullInv.data?.header?.paidAmount ?? 0) - 1140) < 0.01,
+          String(fullInv.data?.header?.paidAmount));
+      }
+
+      // A plan pointing at another customer's invoice must be refused.
+      const otherInv = await call('POST', '/sales/invoices', {
+        invoiceType: 1, branchId, warehouseId: 1, partyId: other.data.partyId, paymentType: 2,
+        paidAmount: 0, invoiceDate: date,
+        lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+      }, token, branchId);
+      if (otherInv.ok) {
+        const wrong = await call('POST', '/installments/plans', {
+          partyId, invoiceId: otherInv.data.invoiceId, totalAmount: 1140,
+          downPayment: 0, installmentCount: 2, startDate: date,
+        }, token, branchId);
+        check('DAA-05: [العيب] خطة على فاتورة عميل آخر مرفوضة', wrong.status === 400,
+          String(wrong.status));
+      }
+
+      // Standalone plan must not create a phantom debtor either.
+      const standaloneBefore = await balances();
+      const stand = await call('POST', '/installments/plans', {
+        partyId, title: `خطة مستقلة ${stamp}`, totalAmount: 300,
+        downPayment: 0, installmentCount: 2, startDate: date,
+      }, token, branchId);
+      check('DAA-05: خطة مستقلة', stand.ok, String(stand.status));
+      const standaloneAfter = await balances();
+      check('DAA-05: [العيب] الخطة المستقلة لا تضيف دينًا بلا GL',
+        Math.abs(standaloneAfter.ledger - standaloneBefore.ledger) < 0.01,
+        `${standaloneBefore.ledger} → ${standaloneAfter.ledger}`);
+    } finally {
+      await client.end();
+    }
+  },
+
+  // ------------------------------------------------------------------ //
   // DAA-06 — reversing a GRN that already has a purchase invoice.
   // The approved alternative is: cancel the invoice first (voids links),
   // then reverse the receipt.
