@@ -575,6 +575,166 @@ const sections = {
   },
 
   // ------------------------------------------------------------------ //
+  // DAA-04 — an invoice already settled by a voucher must not be cancelled:
+  // the voucher would keep its allocation to a dead invoice and leave an
+  // orphan credit in the customer ledger.
+  // ------------------------------------------------------------------ //
+  'DAA-04': async () => {
+    const login = await call('POST', '/auth/login', {
+      userName: 'admin', password: PASSWORD, companyCode: CODE,
+    });
+    const token = login.data?.accessToken;
+    const branchId = login.data?.activeBranchId;
+    check('DAA-04: دخول المدير', login.ok, String(login.status));
+    if (!login.ok) return;
+    const stamp = Date.now().toString().slice(-6);
+    const date = new Date().toISOString().slice(0, 10);
+
+    const partyRes = await call('POST', '/parties', {
+      name: `عميل إلغاء محسوم ${stamp}`, partyType: 1, creditLimit: 100000,
+    }, token, branchId);
+    const partyId = partyRes.data?.partyId;
+    check('DAA-04: عميل الفحص', partyRes.ok && !!partyId, String(partyId));
+    const itemRes = await call('POST', '/items', {
+      code: `D04-${stamp}`, name: `صنف إلغاء محسوم ${stamp}`,
+      baseUnitId: 1, costPrice: 600, sellPrice: 1000, vatPct: 14,
+    }, token, branchId);
+    const itemId = itemRes.data?.itemId;
+    const supplier = await call('POST', '/parties', {
+      name: `مورد DAA-04 ${stamp}`, partyType: 2,
+    }, token, branchId);
+    const order = await call('POST', '/orders', {
+      orderType: 2, partyId: supplier.data.partyId, warehouseId: 1, expectedDate: date,
+      lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: 600, taxPct: 14 }],
+    }, token, branchId);
+    await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+    const od = await call('GET', `/orders/${order.data.orderId}`, null, token, branchId);
+    const grn = await call('POST', '/purchases/receipts', {
+      orderId: order.data.orderId, warehouseId: 1,
+      receivedBy: login.data.user.userId, inspectedBy: login.data.user.userId,
+      receiptDate: date,
+      lines: (od.data.lines ?? []).map((l) => ({ orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 5 })),
+      clientRequestId: `daa04-grn-${stamp}`,
+    }, token, branchId);
+    check('DAA-04: توريد الصنف', grn.ok, String(grn.status));
+
+    const invoice = await call('POST', '/sales/invoices', {
+      invoiceType: 1, branchId, warehouseId: 1, partyId, paymentType: 2,
+      paidAmount: 0, invoiceDate: date,
+      lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+    }, token, branchId);
+    check('DAA-04: فاتورة آجلة 1140', invoice.ok, String(invoice.status));
+    if (!invoice.ok) return;
+    const invoiceId = invoice.data.invoiceId;
+
+    const voucher = await call('POST', '/accounting/vouchers', {
+      voucherType: 1, partyId, cashAccountId: 1, amount: 1140, paymentMethod: 1,
+      voucherDate: date,
+      allocations: [{ invoiceId, amount: 1140 }],
+      clientRequestId: `daa04-voucher-${stamp}`,
+    }, token, branchId);
+    check('DAA-04: سند قبض يسوّي الفاتورة كليًا', voucher.ok,
+      `${voucher.status} — ${String(voucher.data?.message ?? '')}`);
+    if (!voucher.ok) return;
+    const settled = await call('GET', `/sales/invoices/${invoiceId}`, null, token, branchId);
+    check('DAA-04: الفاتورة مسددة بالكامل',
+      Math.abs(Number(settled.data?.header?.paidAmount ?? 0) - 1140) < 0.01,
+      String(settled.data?.header?.paidAmount));
+
+    const pg = require(path.join(__dirname, '..', 'apps', 'api', 'node_modules', 'pg'));
+    const client = new pg.Client({
+      host: process.env.PGHOST ?? 'localhost',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'postgres',
+      password: process.env.PGPASSWORD ?? 'postgres',
+      database: process.env.PGDATABASE ?? 'wasel',
+    });
+    await client.connect();
+    try {
+      // THE BUG: cancellation goes through despite the live allocation.
+      const refused = await call('POST', `/sales/invoices/${invoiceId}/cancel`,
+        { reason: `DAA-04 ${stamp}` }, token, branchId);
+      check('DAA-04: [العيب] إلغاء فاتورة مسوّاة مرفوض', refused.status === 400,
+        `${refused.status} — ${String(refused.data?.message ?? '')}`);
+      check('DAA-04: [العيب] رسالة عربية واضحة',
+        String(refused.data?.message ?? '').includes('سند')
+          && String(refused.data?.message ?? '').includes('ألغ'),
+        String(refused.data?.message ?? ''));
+      const afterRefuse = await client.query(
+        'SELECT status::int AS s, paid_amount::numeric AS p, gl_journal_id::bigint AS j FROM invoices WHERE invoice_id=$1::bigint',
+        [invoiceId],
+      );
+      check('DAA-04: الفاتورة بقيت سارية بعد الرفض',
+        Number(afterRefuse.rows[0].s) === 2 && Math.abs(Number(afterRefuse.rows[0].p) - 1140) < 0.01,
+        `status=${afterRefuse.rows[0].s} paid=${afterRefuse.rows[0].p}`);
+      const orphan = await client.query(
+        'SELECT count(*)::int AS n FROM invoice_allocations WHERE invoice_id=$1::bigint', [invoiceId],
+      );
+      check('DAA-04: الرابط ما زال قائمًا بلا فاتورة ميتة', Number(orphan.rows[0].n) === 1,
+        String(orphan.rows[0].n));
+
+      // Concurrent cancels must all be refused without side effects.
+      const [r1, r2] = await Promise.all([1, 2].map(() =>
+        call('POST', `/sales/invoices/${invoiceId}/cancel`, { reason: 'DAA-04 race' }, token, branchId)));
+      check('DAA-04: سباق الإلغاء — كلاهما مرفوض',
+        [r1, r2].every((r) => r.status === 400), `${r1.status}/${r2.status}`);
+
+      // Positive path: cancel the voucher first, then the invoice is cancellable.
+      const cancelledVoucher = await call('POST', `/accounting/vouchers/${voucher.data.voucherId}/cancel`,
+        {}, token, branchId);
+      check('DAA-04: إلغاء السند يحرر الفاتورة', cancelledVoucher.ok, String(cancelledVoucher.status));
+      const freed = await client.query(
+        `SELECT (SELECT count(*)::int FROM invoice_allocations WHERE invoice_id=$1::bigint) AS links,
+                (SELECT paid_amount::numeric FROM invoices WHERE invoice_id=$1::bigint) AS paid`,
+        [invoiceId],
+      );
+      check('DAA-04: لا روابط بعد إلغاء السند والفاتورة غير مدفوعة',
+        Number(freed.rows[0].links) === 0 && Math.abs(Number(freed.rows[0].paid)) < 0.01,
+        JSON.stringify(freed.rows[0]));
+      const cancelledInvoice = await call('POST', `/sales/invoices/${invoiceId}/cancel`,
+        { reason: `DAA-04 positive ${stamp}` }, token, branchId);
+      check('DAA-04: إلغاء الفاتورة بعد تحريرها', cancelledInvoice.ok,
+        `${cancelledInvoice.status} — ${String(cancelledInvoice.data?.message ?? '')}`);
+      const finalState = await client.query(
+        'SELECT status::int AS s, gl_journal_id::bigint AS j FROM invoices WHERE invoice_id=$1::bigint',
+        [invoiceId],
+      );
+      check('DAA-04: الفاتورة ملغاة ولها قيد عكسي',
+        Number(finalState.rows[0].s) === 3 && Number(finalState.rows[0].j) > 0,
+        JSON.stringify(finalState.rows[0]));
+
+      // Partial allocation must block cancellation too.
+      const second = await call('POST', '/sales/invoices', {
+        invoiceType: 1, branchId, warehouseId: 1, partyId, paymentType: 2,
+        paidAmount: 0, invoiceDate: date,
+        lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+      }, token, branchId);
+      if (second.ok) {
+        const partVoucher = await call('POST', '/accounting/vouchers', {
+          voucherType: 1, partyId, cashAccountId: 1, amount: 500, paymentMethod: 1,
+          voucherDate: date, allocations: [{ invoiceId: second.data.invoiceId, amount: 500 }],
+          clientRequestId: `daa04-partial-${stamp}`,
+        }, token, branchId);
+        check('DAA-04: سند تسوية جزئية', partVoucher.ok, String(partVoucher.status));
+        const partialCancel = await call('POST', `/sales/invoices/${second.data.invoiceId}/cancel`,
+          { reason: 'DAA-04 partial' }, token, branchId);
+        check('DAA-04: تسوية جزئية تمنع الإلغاء أيضًا', partialCancel.status === 400,
+          String(partialCancel.status));
+        await call('POST', `/accounting/vouchers/${partVoucher.data.voucherId}/cancel`, {}, token, branchId);
+      }
+
+      const tb = await client.query(
+        `SELECT COALESCE(SUM(debit),0) AS d, COALESCE(SUM(credit),0) AS c FROM gl_entries
+          WHERE journal_id IN (SELECT journal_id FROM gl_journals WHERE status=2)`,
+      );
+      check('DAA-04: ميزان الأستاذ متوازن', Math.abs(Number(tb.rows[0].d) - Number(tb.rows[0].c)) < 0.01,
+        `${tb.rows[0].d} / ${tb.rows[0].c}`);
+    } finally {
+      await client.end();
+    }
+  },
+
+  // ------------------------------------------------------------------ //
   // DAA-06 — reversing a GRN that already has a purchase invoice.
   // The approved alternative is: cancel the invoice first (voids links),
   // then reverse the receipt.

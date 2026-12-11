@@ -1854,6 +1854,18 @@ export class SalesService {
         if (period.rows[0]?.is_closed) throw new BadRequestException('لا يمكن إلغاء فاتورة في فترة مقفلة');
       }
 
+      // DAA-04 — an invoice with a live voucher allocation must not be
+      // cancelled: the voucher would keep pointing at a dead invoice and the
+      // customer ledger would keep a credit with no document behind it.
+      // The same guard protects PUT; cancelling the voucher releases the
+      // allocation, after which this path is allowed again.
+      const allocations = await client.query<{ c: number }>(
+        'SELECT count(*)::int AS c FROM invoice_allocations WHERE invoice_id = $1::bigint', [id],
+      );
+      if (Number(allocations.rows[0].c) > 0) {
+        throw new BadRequestException('الفاتورة مخصصة لسند — ألغِ السند أولًا');
+      }
+
       const lines = await client.query<any>('SELECT * FROM invoice_lines WHERE invoice_id = $1', [id]);
       const reverseType: Record<number, MoveType> = { 1: 'salesReturn', 2: 'purchaseReturn', 3: 'sales', 4: 'purchase' };
 
