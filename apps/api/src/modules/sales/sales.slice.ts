@@ -517,6 +517,8 @@ export class SalesService {
       // ---- original invoice for returns ----------------------------------
       let parent: any = null;
       let partyId = dto.partyId ? Number(dto.partyId) : undefined;
+      // DAA-07 — for purchase returns, whether the parent invoice has GRN links.
+      let parentHasGrnLinks = false;
       if (isReturn || isCreditNote) {
         if (!dto.parentInvoiceId) {
           throw new BadRequestException(isCreditNote
@@ -568,6 +570,17 @@ export class SalesService {
             : 'طرف المرتجع يجب أن يطابق طرف الفاتورة الأصلية');
         }
         partyId = parentParty;
+
+        // DAA-07 — for purchase returns, check if parent invoice has GRN links.
+        // If no GRN links (invoice-first), the return credits GRNI not INVENTORY.
+        if (isReturn && invoiceType === 4) {
+          const links = await client.query<any>(
+            'SELECT count(*)::int AS c FROM purchase_invoice_links WHERE invoice_id=$1::bigint AND voided_at IS NULL',
+            [dto.parentInvoiceId],
+          );
+          parentHasGrnLinks = Number(links.rows[0].c) > 0;
+        }
+
       }
       // B5.3 — gift/sample returns are anonymous: no party, no AR.
       if (isGiftReturn) partyId = undefined;
@@ -937,19 +950,56 @@ export class SalesService {
           entry.remaining -= quantity;
           // B5.2d — cost comes from the ORIGINAL outbound stock movement of the
           // parent invoice, never from the current warehouse average.
-          const orig = await client.query<{ unit_cost: string }>(
-            `SELECT unit_cost FROM stock_movements
-              WHERE reference_type=1 AND reference_id=$1::bigint
-                AND item_id=$2::int AND unit_id=$3::int AND move_type=2
-              ORDER BY stock_movement_id LIMIT 1`,
-            [parent.invoice_id, item.item_id, item.base_unit_id],
-          );
-          if (!orig.rows.length) {
-            throw new BadRequestException('لا يمكن إرجاع سطر بلا حركة مخزون أصلية');
-          }
-          baseUnitCost = Number(orig.rows[0].unit_cost);
-          if (!(baseUnitCost > 0)) {
-            throw new BadRequestException('لا يمكن إرجاع سطر بلا تكلفة مخزون أصلية');
+          // DAA-07 — for purchase returns on invoice-first (no GRN), there is no
+          // stock movement; use the invoice line's unit_cost directly.
+          if (invoiceType === 4 && !parentHasGrnLinks) {
+            baseUnitCost = Number(entry.unitCost ?? entry.baseUnitCost ?? 0);
+            if (!(baseUnitCost > 0)) {
+              throw new BadRequestException('لا يمكن إرجاع سطر بلا تكلفة مخزون أصلية');
+            }
+          } else if (invoiceType === 4 && parentHasGrnLinks) {
+            // DAA-07 — purchase return with GRN: cost comes from the GRN's
+            // inbound stock movement (reference_type=2, move_type=1), not from
+            // the invoice (which doesn't create stock movements for purchases).
+            const grnLink = await client.query<{ receipt_id: number }>(
+              `SELECT receipt_id FROM purchase_invoice_links
+                WHERE invoice_id=$1::bigint AND item_id=$2::int
+                ORDER BY link_id LIMIT 1`,
+              [parent.invoice_id, item.item_id],
+            );
+            if (!grnLink.rows.length) {
+              throw new BadRequestException('لا يوجد ربط محضر استلام لهذا الصنف');
+            }
+            const orig = await client.query<{ unit_cost: string }>(
+              `SELECT unit_cost FROM stock_movements
+                WHERE reference_type=2 AND reference_id=$1::bigint
+                  AND item_id=$2::int AND unit_id=$3::int AND move_type=1
+                ORDER BY stock_movement_id LIMIT 1`,
+              [grnLink.rows[0].receipt_id, item.item_id, item.base_unit_id],
+            );
+            if (!orig.rows.length) {
+              throw new BadRequestException('لا يمكن إرجاع سطر بلا حركة مخزون أصلية (محضر الاستلام)');
+            }
+            baseUnitCost = Number(orig.rows[0].unit_cost);
+            if (!(baseUnitCost > 0)) {
+              throw new BadRequestException('لا يمكن إرجاع سطر بلا تكلفة مخزون أصلية');
+            }
+          } else {
+            // Sales return (type 3): cost from original invoice's outbound movement
+            const orig = await client.query<{ unit_cost: string }>(
+              `SELECT unit_cost FROM stock_movements
+                WHERE reference_type=1 AND reference_id=$1::bigint
+                  AND item_id=$2::int AND unit_id=$3::int AND move_type=2
+                ORDER BY stock_movement_id LIMIT 1`,
+              [parent.invoice_id, item.item_id, item.base_unit_id],
+            );
+            if (!orig.rows.length) {
+              throw new BadRequestException('لا يمكن إرجاع سطر بلا حركة مخزون أصلية');
+            }
+            baseUnitCost = Number(orig.rows[0].unit_cost);
+            if (!(baseUnitCost > 0)) {
+              throw new BadRequestException('لا يمكن إرجاع سطر بلا تكلفة مخزون أصلية');
+            }
           }
         }
 
@@ -1378,7 +1428,10 @@ export class SalesService {
 
         // B2 — purchase invoices do NOT move stock. Stock is added only by the
         // GRN slice (B1). The invoice settles GRNI + posts PPV via the journal.
-           if (line.trackQuantity && invoiceType !== 2 && !isCreditNote) {
+        // DAA-07 — purchase returns on invoice-first (no GRN) also skip stock
+        // movement because the original invoice debited GRNI, not INVENTORY.
+           if (line.trackQuantity && invoiceType !== 2 && !isCreditNote
+               && !(invoiceType === 4 && !parentHasGrnLinks)) {
           await applyMovement(client, {
             branchId: effectiveBranch,
             warehouseId: dto.warehouseId,
@@ -1479,6 +1532,7 @@ export class SalesService {
         costTotal,
         damagedCost: isReturn ? damagedCostTotal : 0,
         grnProvisional: invoiceType === 2 ? grnProvisional : 0,
+        parentHasGrnLinks: invoiceType === 4 ? parentHasGrnLinks : undefined,
         userId: user.userId,
         journalDate: businessDate,
       });

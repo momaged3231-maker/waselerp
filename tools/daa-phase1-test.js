@@ -920,6 +920,200 @@ const sections = {
   },
 
   // ------------------------------------------------------------------ //
+  // DAA-07 — a purchase return on an invoice-first purchase (no GRN)
+  // credits INVENTORY even though the invoice debited GRNI.
+  // The return must credit GRNI (not INVENTORY) when the parent
+  // invoice has no GRN links.
+  // ------------------------------------------------------------------ //
+  'DAA-07': async () => {
+    const login = await call('POST', '/auth/login', {
+      userName: 'admin', password: PASSWORD, companyCode: CODE,
+    });
+    const token = login.data?.accessToken;
+    const branchId = login.data?.activeBranchId;
+    check('DAA-07: دخول المدير', login.ok, String(login.status));
+    if (!login.ok) return;
+    const stamp = Date.now().toString().slice(-6);
+    const date = new Date().toISOString().slice(0, 10);
+
+    const partyRes = await call('POST', '/parties', {
+      name: `مورد مرتجع بلا GRN ${stamp}`, partyType: 2,
+    }, token, branchId);
+    const partyId = partyRes.data?.partyId;
+    check('DAA-07: مورد الفحص', partyRes.ok && !!partyId, String(partyId));
+    const itemRes = await call('POST', '/items', {
+      code: `D07-${stamp}`, name: `صنف مرتجع بلا GRN ${stamp}`,
+      baseUnitId: 1, costPrice: 600, sellPrice: 1000, vatPct: 14,
+    }, token, branchId);
+    const itemId = itemRes.data?.itemId;
+    check('DAA-07: صنف الفحص', itemRes.ok && !!itemId, String(itemId));
+
+    // A) Purchase invoice WITHOUT GRN (invoice-first) → return must credit GRNI
+    const invNoGrn = await call('POST', '/sales/invoices', {
+      invoiceType: 2, branchId, warehouseId: 1, partyId, paymentType: 2,
+      paidAmount: 0, invoiceDate: date,
+      lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: 600, discountPct: 0, taxPct: 14 }],
+    }, token, branchId);
+    check('DAA-07: فاتورة شراء بلا GRN', invNoGrn.ok, String(invNoGrn.status));
+    if (!invNoGrn.ok) return;
+    const parentNoGrnId = invNoGrn.data.invoiceId;
+
+    const retNoGrn = await call('POST', '/sales/invoices', {
+      invoiceType: 4, branchId, warehouseId: 1, partyId, paymentType: 2,
+      paidAmount: 0, invoiceDate: date,
+      parentInvoiceId: parentNoGrnId,
+      lines: [{ itemId, unitId: 1, quantity: 2, unitPrice: 600, discountPct: 0, taxPct: 14 }],
+    }, token, branchId);
+    check('DAA-07: مرتجع على فاتورة بلا GRN', retNoGrn.ok, String(retNoGrn.status));
+    if (!retNoGrn.ok) return;
+
+    const pg = require(path.join(__dirname, '..', 'apps', 'api', 'node_modules', 'pg'));
+    const client = new pg.Client({
+      host: process.env.PGHOST ?? 'localhost',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'postgres',
+      password: process.env.PGPASSWORD ?? 'postgres',
+      database: process.env.PGDATABASE ?? 'wasel',
+    });
+    await client.connect();
+    try {
+      const getBalances = async () => {
+        // Correct account codes: INVENTORY=1104, GRNI=2107, AP=2101, VAT_INPUT=1105
+        // VAT entries don't carry party_id, so query without party filter
+        const inv = await client.query(
+          `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+             JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='1104' AND e.party_id=$1::int`, [partyId],
+        );
+        const grni = await client.query(
+          `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+             JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='2107' AND e.party_id=$1::int`, [partyId],
+        );
+        const ap = await client.query(
+          `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+             JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='2101' AND e.party_id=$1::int`, [partyId],
+        );
+        const vatIn = await client.query(
+          `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+             JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='1105'`, [],
+        );
+        return { inv: Number(inv.rows[0].b), grni: Number(grni.rows[0].b), ap: Number(ap.rows[0].b), vatIn: Number(vatIn.rows[0].b) };
+      };
+
+      const before = await getBalances();
+      // Purchase invoice (invoice-first): Dr GRNI 3000, Dr VAT_IN 420, Cr AP 3420
+      check('DAA-07: الأساس قبل المرتجع — GRNI 3000, VAT_IN 420, AP -3420',
+        before.inv === 0 && before.grni === 3000 && before.vatIn === 420 && before.ap === -3420,
+        JSON.stringify(before));
+
+      const after = await getBalances();
+      // Return (2 units at 600 = 1200 cost, VAT 168, total 1368):
+      // Dr AP 1368, Cr GRNI 1200, Cr VAT_IN 168
+      check('DAA-07: بعد المرتجع — GRNI 1800 (3000-1200), VAT_IN 252 (420-168), AP -2052 (-3420+1368)',
+        after.inv === 0 && after.grni === 1800 && after.vatIn === 252 && after.ap === -2052,
+        JSON.stringify(after));
+
+      // B) Purchase invoice WITH GRN → return credits INVENTORY (correct)
+      const supplier = await call('POST', '/parties', {
+        name: `مورد بمرفق GRN ${stamp}`, partyType: 2,
+      }, token, branchId);
+      const item2 = await call('POST', '/items', {
+        code: `D07B-${stamp}`, name: `صنف بمرفق GRN ${stamp}`,
+        baseUnitId: 1, costPrice: 600, sellPrice: 1000, vatPct: 14,
+      }, token, branchId);
+      const order = await call('POST', '/orders', {
+        orderType: 2, partyId: supplier.data.partyId, warehouseId: 1, expectedDate: date,
+        lines: [{ itemId: item2.data.itemId, unitId: 1, quantity: 5, unitPrice: 600, taxPct: 14 }],
+      }, token, branchId);
+      await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+      const od = await call('GET', `/orders/${order.data.orderId}`, null, token, branchId);
+      const grn = await call('POST', '/purchases/receipts', {
+        orderId: order.data.orderId, warehouseId: 1,
+        receivedBy: login.data.user.userId, inspectedBy: login.data.user.userId,
+        receiptDate: date,
+        lines: (od.data.lines ?? []).map((l) => ({ orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 5 })),
+        clientRequestId: `daa07-grn-${stamp}`,
+      }, token, branchId);
+      check('DAA-07: توريد بمرفق GRN', grn.ok, String(grn.status));
+      // Get the actual GRN line ID (not order line ID)
+      const grnDetail = await call('GET', `/purchases/receipts/${grn.data.receiptId}`, null, token, branchId);
+      const grnLineId = grnDetail.data.lines[0].lineId;
+      const invWithGrn = await call('POST', '/sales/invoices', {
+        invoiceType: 2, branchId, warehouseId: 1, partyId: supplier.data.partyId, paymentType: 2,
+        paidAmount: 0, invoiceDate: date,
+        lines: [{ itemId: item2.data.itemId, unitId: 1, quantity: 5, unitPrice: 600, discountPct: 0, taxPct: 14 }],
+        receiptLinks: [{ receiptLineId: grnLineId, qty: 5 }],
+      }, token, branchId);
+      check('DAA-07: فاتورة شراء بمرفق GRN', invWithGrn.ok, String(invWithGrn.status));
+      if (invWithGrn.ok) {
+        const retWithGrn = await call('POST', '/sales/invoices', {
+          invoiceType: 4, branchId, warehouseId: 1, partyId: supplier.data.partyId, paymentType: 2,
+          paidAmount: 0, invoiceDate: date,
+          parentInvoiceId: invWithGrn.data.invoiceId,
+          lines: [{ itemId: item2.data.itemId, unitId: 1, quantity: 2, unitPrice: 600, discountPct: 0, taxPct: 14 }],
+        }, token, branchId);
+        check('DAA-07: مرتجع على فاتورة بمرفق GRN', retWithGrn.ok,
+          `${retWithGrn.status} — ${String(retWithGrn.data?.message ?? retWithGrn.data ?? '')}`);
+        if (retWithGrn.ok) {
+          // For with-GRN case, the supplier is different (supplier.data.partyId)
+          const supplierId = supplier.data.partyId;
+          const inv2 = await client.query(
+            `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+               JOIN gl_accounts a ON a.account_id=e.account_id
+               JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+              WHERE a.code='1104' AND e.party_id=$1::int`, [supplierId],
+          );
+          const grni2 = await client.query(
+            `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+               JOIN gl_accounts a ON a.account_id=e.account_id
+               JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+              WHERE a.code='2107' AND e.party_id=$1::int`, [supplierId],
+          );
+          const ap2 = await client.query(
+            `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+               JOIN gl_accounts a ON a.account_id=e.account_id
+               JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+              WHERE a.code='2101' AND e.party_id=$1::int`, [supplierId],
+          );
+          const vatIn2 = await client.query(
+            `SELECT COALESCE(SUM(e.debit-e.credit),0)::numeric AS b FROM gl_entries e
+               JOIN gl_accounts a ON a.account_id=e.account_id
+               JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+              WHERE a.code='1105' AND e.party_id=$1::int`, [supplierId],
+          );
+          const final = { inv: Number(inv2.rows[0].b), grni: Number(grni2.rows[0].b), ap: Number(ap2.rows[0].b), vatIn: Number(vatIn2.rows[0].b) };
+          // With GRN: purchase debited INVENTORY (1104) 3000, return credits INVENTORY -1200
+          // GRNI stays 0, AP: -3420 + 1368 = -2052, VAT_IN: 420 - 168 = 252
+          check('DAA-07: بمرفق GRN → INVENTORY = 1800 (3000-1200)',
+            Math.abs(final.inv - 1800) < 0.01, String(final.inv));
+          check('DAA-07: بمرفق GRN → GRNI = 0', final.grni === 0, String(final.grni));
+          check('DAA-07: بمرفق GRN → AP = -2052, VAT_IN = 252',
+            final.ap === -2052 && final.vatIn === 252, JSON.stringify(final));
+        }
+      }
+
+      // Verify journal balance for both returns.
+      const unbalanced = await client.query(
+        `SELECT j.journal_id FROM gl_journals j
+          WHERE j.source_type IN ('purchase_invoice','invoice') AND j.status=2 AND ABS(
+            (SELECT COALESCE(SUM(debit),0) FROM gl_entries WHERE journal_id=j.journal_id) -
+            (SELECT COALESCE(SUM(credit),0) FROM gl_entries WHERE journal_id=j.journal_id)) > 0.005`,
+      );
+      check('DAA-07: كل قيود المشتريات والمرتجعات متوازنة', Number(unbalanced.rowCount ?? unbalanced.rows.length) === 0,
+        `${unbalanced.rows.length} قيد غير متوازن`);
+    } finally {
+      await client.end();
+    }
+  },
+
+  // ------------------------------------------------------------------ //
   // DAA-06 — reversing a GRN that already has a purchase invoice.
   // The approved alternative is: cancel the invoice first (voids links),
   // then reverse the receipt.

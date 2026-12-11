@@ -418,6 +418,12 @@ export interface InvoicePostingInput {
    * When 0 (no prior GRN), GRNI is debited with the full invoice net (invoice-first path).
    */
   grnProvisional?: number;
+  /**
+   * DAA-07 — for purchase returns (type 4), whether the parent purchase invoice
+   * had GRN links. If false (invoice-first), the return credits GRNI instead of
+   * INVENTORY, because the original invoice debited GRNI not INVENTORY.
+   */
+  parentHasGrnLinks?: boolean;
   userId?: number | null;
   journalDate?: string;
 }
@@ -578,12 +584,20 @@ export async function postInvoiceJournal(
     if (giftExpense) pushCredit(input.costTotal, giftExpense.accountId, 'عكس هدية عائدة');
   } else {
     // Purchase return: mirror image of a purchase.
+    // DAA-07 — if parent had no GRN links (invoice-first), the original
+    // purchase debited GRNI (not INVENTORY). The return must credit GRNI
+    // to reverse it, not INVENTORY.
+    const useGrni = !input.parentHasGrnLinks;
     for (const payment of paymentLines) {
       pushDebit(payment.amount, payment.glAccountId, 'استرداد');
     }
     pushDebit(input.remaining, receivable.accountId, 'ذمم موردين', input.partyId);
     pushDebit(Number(input.headerDiscount ?? 0), discount.accountId, 'عكس خصم الموردين');
-    pushCredit(input.costTotal, stock.accountId, 'خروج مخزون');
+    if (useGrni && grni) {
+      pushCredit(input.costTotal, grni.accountId, 'عكس GRNI — مرتجع بلا محضر');
+    } else {
+      pushCredit(input.costTotal, stock.accountId, 'خروج مخزون');
+    }
     pushCredit(input.taxTotal, vat.accountId, 'عكس ضريبة القيمة المضافة (مدخلات)');
   }
 
