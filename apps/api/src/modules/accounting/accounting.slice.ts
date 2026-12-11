@@ -734,7 +734,8 @@ export class AccountingService {
 
       // Release the invoices that were settled by this voucher.
       const allocations = await client.query<any>(
-        `SELECT allocation_id, invoice_id, amount FROM invoice_allocations WHERE voucher_id = $1::bigint`,
+        `SELECT allocation_id, invoice_id, amount, discount_amount
+           FROM invoice_allocations WHERE voucher_id = $1::bigint`,
         [id],
       );
       for (const allocation of allocations.rows) {
@@ -743,7 +744,32 @@ export class AccountingService {
           [allocation.invoice_id],
         );
         if (invoice.rows.length) {
-          const newPaid = Math.max(0, Number(invoice.rows[0].paid_amount) - Number(allocation.amount));
+          const discount = Number(allocation.discount_amount ?? 0);
+          // The voucher inflated paid_amount by the settlement discount too.
+          // Give it back, and reverse the discount journal so GL AR matches the
+          // party ledger again (no orphan posted discount on a dead voucher).
+          const newPaid = Math.max(0,
+            Number(invoice.rows[0].paid_amount) - Number(allocation.amount) - discount);
+          if (discount > 0.005) {
+            const discountJournals = await client.query<any>(
+              `SELECT j.journal_id FROM gl_journals j
+                WHERE j.source_type = 'settlement_discount'
+                  AND j.source_id = $1::bigint AND j.status = 2
+                  AND ABS(j.total_credit - $2::numeric) < 0.005
+                  AND NOT EXISTS (
+                    SELECT 1 FROM gl_journals r
+                     WHERE r.source_type = 'reversal' AND r.source_id = j.journal_id)
+                ORDER BY j.journal_id DESC LIMIT 1`,
+              [allocation.invoice_id, discount],
+            );
+            const discountJournal = discountJournals.rows[0];
+            if (discountJournal) {
+              await reverseJournal(client, Number(discountJournal.journal_id), {
+                userId: user.userId,
+                description: `عكس خصم سداد سند ${voucher.voucher_no}`,
+              });
+            }
+          }
           const newRemaining = Number(invoice.rows[0].total_amount) - newPaid;
           await client.query(
             `UPDATE invoices SET paid_amount = $2::numeric,

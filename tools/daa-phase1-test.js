@@ -9,6 +9,7 @@
  * positive (the legitimate path still works), plus GL/sub-ledger consistency
  * where applicable.
  */
+const path = require('path');
 const BASE = process.env.API_BASE ?? 'http://localhost:4000/api';
 const only = process.argv.slice(2).filter((a) => a.startsWith('DAA-'));
 const PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? 'admin123';
@@ -34,6 +35,168 @@ async function call(method, path, body, token, branchId) {
 }
 
 const sections = {
+  // ------------------------------------------------------------------ //
+  // DAA-01 — cancelling a voucher that applied a settlement discount.
+  // The discount journal must be reversed and the invoice must not stay
+  // overpaid by the discount amount.
+  // ------------------------------------------------------------------ //
+  'DAA-01': async () => {
+    const login = await call('POST', '/auth/login', {
+      userName: 'admin', password: PASSWORD, companyCode: CODE,
+    });
+    const token = login.data?.accessToken;
+    const branchId = login.data?.activeBranchId;
+    check('DAA-01: دخول المدير', login.ok, String(login.status));
+    if (!login.ok) return;
+    const stamp = Date.now().toString().slice(-6);
+
+    const partyRes = await call('POST', '/parties', {
+      name: `عميل خصم السداد ${stamp}`, partyType: 1, creditLimit: 100000,
+    }, token, branchId);
+    // POST /parties does not store settlementDiscountTerms (only PUT does).
+    const termsRes = partyRes.ok
+      ? await call('PUT', `/parties/${partyRes.data.partyId}`, {
+        name: `عميل خصم السداد ${stamp}`, partyType: 1, creditLimit: 100000,
+        settlementDiscountTerms: { basis: 'invoice_total', percent: 10, days: 30 },
+      }, token, branchId)
+      : { ok: false };
+    const party = partyRes.data;
+    check('DAA-01: عميل بشروط خصم سداد', partyRes.ok && termsRes.ok && !!party?.partyId,
+      `${party?.partyId} / terms ${termsRes.status}`);
+
+    const itemRes = await call('POST', '/items', {
+      code: `DAA01-${stamp}`, name: `صنف خصم السداد ${stamp}`,
+      baseUnitId: 1, costPrice: 600, sellPrice: 1000, vatPct: 14,
+    }, token, branchId);
+    const itemId = itemRes.data?.itemId;
+    check('DAA-01: صنف الفاتورة', itemRes.ok && !!itemId, String(itemId));
+
+    // Stock the item through a PO → GRN (the path that actually adds stock).
+    const supplier = await call('POST', '/parties', {
+      name: `مورد DAA-01 ${stamp}`, partyType: 2,
+    }, token, branchId);
+    const order = await call('POST', '/orders', {
+      orderType: 2, partyId: supplier.data.partyId, warehouseId: 1,
+      expectedDate: new Date().toISOString().slice(0, 10),
+      lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: 600, taxPct: 14 }],
+    }, token, branchId);
+    await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+    const orderDetail = await call('GET', `/orders/${order.data.orderId}`, null, token, branchId);
+    const grn = await call('POST', '/purchases/receipts', {
+      orderId: order.data.orderId, warehouseId: 1,
+      receivedBy: login.data.user.userId, inspectedBy: login.data.user.userId,
+      receiptDate: new Date().toISOString().slice(0, 10),
+      lines: (orderDetail.data.lines ?? []).map((l) => ({
+        orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 5,
+      })),
+      clientRequestId: `daa01-grn-${stamp}`,
+    }, token, branchId);
+    check('DAA-01: توريد الصنف', grn.ok, String(grn.status));
+
+    const invoice = await call('POST', '/sales/invoices', {
+      invoiceType: 1, branchId, warehouseId: 1, partyId: party.partyId,
+      paymentType: 2, paidAmount: 0,
+      invoiceDate: new Date().toISOString().slice(0, 10),
+      lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+    }, token, branchId);
+    check('DAA-01: فاتورة آجلة', invoice.ok,
+      `${invoice.status} — ${String(invoice.data?.message ?? '')}`);
+    if (!invoice.ok) return;
+    const before = await call('GET', `/sales/invoices/${invoice.data.invoiceId}`, null, token, branchId);
+    const total = Number(before.data?.header?.totalAmount ?? 0);
+    check('DAA-01: إجمالي الفاتورة 1140', Math.abs(total - 1140) < 0.01, String(total));
+
+    const voucher = await call('POST', '/accounting/vouchers', {
+      voucherType: 1, partyId: party.partyId, cashAccountId: 1,
+      amount: total, paymentMethod: 1,
+      voucherDate: new Date().toISOString().slice(0, 10),
+      allocations: [{ invoiceId: invoice.data.invoiceId, amount: total }],
+      clientRequestId: `daa01-${stamp}`,
+    }, token, branchId);
+    check('DAA-01: سند قبض بخصم سداد', voucher.ok, String(voucher.status));
+
+    const applied = await call('GET', `/sales/invoices/${invoice.data.invoiceId}`, null, token, branchId);
+    const paidAfterVoucher = Number(applied.data?.header?.paidAmount ?? 0);
+    const discount = Math.round(total * 0.10 * 100) / 100;
+    check('DAA-01: [العيب] الفاتورة مسددة زيادة بمقدار الخصم',
+      Math.abs(paidAfterVoucher - (total + discount)) < 0.01,
+      `paid=${paidAfterVoucher} متوقع بلا عيب=${total}`);
+
+    const journals = await call('GET', '/accounting/journals?limit=300', null, token, branchId);
+    const discountJournal = (journals.data ?? []).find(
+      (j) => j.sourceType === 'settlement_discount'
+        && Number(j.sourceId) === Number(invoice.data.invoiceId) && Number(j.status) === 2,
+    );
+    check('DAA-01: [العيب] قيد الخصم مرحّل بلا مقابل', !!discountJournal,
+      String(discountJournal?.journalId));
+
+    const cancelled = await call('POST', `/accounting/vouchers/${voucher.data.voucherId}/cancel`, {}, token, branchId);
+    check('DAA-01: إلغاء السند', cancelled.ok, String(cancelled.status));
+
+    const after = await call('GET', `/sales/invoices/${invoice.data.invoiceId}`, null, token, branchId);
+    const paidAfterCancel = Number(after.data?.header?.paidAmount ?? 0);
+    check('DAA-01: الفاتورة تعود غير مدفوعة بعد الإلغاء',
+      Math.abs(paidAfterCancel) < 0.01, `paid=${paidAfterCancel}`);
+    const afterJournals = await call('GET', '/accounting/journals?limit=300', null, token, branchId);
+    // A reversed journal keeps status=2 by design (audit history); what
+    // matters is that every posted discount journal HAS a mirror reversal.
+    const orphan = (afterJournals.data ?? []).find(
+      (j) => j.sourceType === 'settlement_discount'
+        && Number(j.sourceId) === Number(invoice.data.invoiceId) && Number(j.status) === 2
+        && !(afterJournals.data ?? []).some(
+          (r) => r.sourceType === 'reversal' && Number(r.sourceId) === Number(j.journalId),
+        ),
+    );
+    check('DAA-01: لا قيد خصم يتيم بعد الإلغاء', !orphan, String(orphan?.journalId));
+    const mirror = (afterJournals.data ?? []).find(
+      (j) => j.sourceType === 'reversal' && Number(j.sourceId) === Number(discountJournal?.journalId),
+    );
+    check('DAA-01: قيد الخصم له عكس مسجّل', !!mirror, String(mirror?.journalId));
+
+    // Duplicate cancel must be refused without a second reversal.
+    const repeat = await call('POST', `/accounting/vouchers/${voucher.data.voucherId}/cancel`, {}, token, branchId);
+    check('DAA-01: إلغاء السند للمرة الثانية مرفوض', repeat.status === 400, String(repeat.status));
+    const repeatJournals = await call('GET', '/accounting/journals?limit=300', null, token, branchId);
+    const mirrors = (repeatJournals.data ?? []).filter(
+      (r) => r.sourceType === 'reversal' && Number(r.sourceId) === Number(discountJournal?.journalId),
+    );
+    check('DAA-01: لا عكس مكرر للخصم', mirrors.length === 1, `${mirrors.length} عكس`);
+
+    // Final GL ↔ sub-ledger reconciliation for this customer.
+    const pg = require(path.join(__dirname, '..', 'apps', 'api', 'node_modules', 'pg'));
+    const client = new pg.Client({
+      host: process.env.PGHOST ?? 'localhost',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'postgres',
+      password: process.env.PGPASSWORD ?? 'postgres',
+      database: process.env.PGDATABASE ?? 'wasel',
+    });
+    await client.connect();
+    try {
+      const ledger = await client.query(
+        `SELECT COALESCE(SUM(CASE WHEN direction = 1 THEN amount ELSE -amount END), 0)::numeric AS balance
+           FROM ledger_entries WHERE party_id = $1::int`, [party.partyId],
+      );
+      const gl = await client.query(
+        `SELECT COALESCE(SUM(e.debit - e.credit), 0)::numeric AS balance
+           FROM gl_entries e
+           JOIN gl_accounts a ON a.account_id = e.account_id
+           JOIN gl_journals j ON j.journal_id = e.journal_id AND j.status = 2
+          WHERE a.code = '1103' AND e.party_id = $1::int`, [party.partyId],
+      );
+      const cash = await client.query(
+        `SELECT count(*)::int AS n FROM cash_transactions
+          WHERE cash_account_id = 1 AND description LIKE '%عكس سند%'`, [],
+      );
+      check('DAA-01: دفتر العميل = GL AR بعد الإلغاء',
+        Number(ledger.rows[0].balance) === Number(gl.rows[0].balance),
+        `ledger=${ledger.rows[0].balance} gl=${gl.rows[0].balance}`);
+      check('DAA-01: حركة صندوق عكسية واحدة', cash.rows[0].n >= 1, `${cash.rows[0].n}`);
+    } finally {
+      await client.end();
+    }
+  },
+
   // ------------------------------------------------------------------ //
   // DAA-06 — reversing a GRN that already has a purchase invoice.
   // The approved alternative is: cancel the invoice first (voids links),
