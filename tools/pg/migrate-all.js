@@ -84,6 +84,10 @@ async function main() {
   // Every statement in the schema files is schema-agnostic, so the target
   // schema is selected through the session's search_path.
   await client.query(`SET search_path TO "${schema}"`);
+  const sp = await client.query('SHOW search_path');
+  console.log(`[migrate] search_path set to: ${sp.rows[0].search_path}`);
+  const sp2 = await client.query('SELECT current_schema()');
+  console.log(`[migrate] current_schema: ${sp2.rows[0].current_schema}`);
   await client.query(
     `CREATE TABLE IF NOT EXISTS "${schema}".schema_migrations (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`
   );

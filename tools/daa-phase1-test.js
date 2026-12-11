@@ -1150,6 +1150,7 @@ const sections = {
       database: process.env.PGDATABASE ?? 'wasel',
     });
     await client.connect();
+    await client.query('SET search_path TO "tenant_MAIN"');
     try {
       // Helper: get supplier statement via API
       const getStatement = async () => {

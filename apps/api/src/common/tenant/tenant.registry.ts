@@ -29,9 +29,9 @@ export interface PlatformUserRecord {
   last_login_at: string | null;
 }
 
-/** The first company: it lives in the default `public` schema. */
+/** The first company: it lives in the `tenant_main` schema. */
 export const MAIN_TENANT_CODE = 'MAIN';
-export const MAIN_TENANT_SCHEMA = 'public';
+export const MAIN_TENANT_SCHEMA = 'tenant_main';
 
 /**
  * Registry of every company hosted on this installation.

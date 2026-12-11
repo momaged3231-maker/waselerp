@@ -60,7 +60,7 @@ export class SupplierAdvancesService {
     if (!cashAccountId) throw new BadRequestException('حساب الخزينة أو البنك إلزامي');
     const orderId = dto?.orderId ? Number(dto.orderId) : null;
     return this.db.transaction(async (client) => {
-      const p = await client.query('SELECT party_id FROM parties WHERE party_id=$1::int', [partyId]);
+      const p = await client.query('SELECT party_id, party_type FROM parties WHERE party_id=$1::int', [partyId]);
       if (!p.rows.length) throw new BadRequestException('المورد غير موجود');
       if (p.rows[0].party_type !== 2 && p.rows[0].party_type !== 3) throw new BadRequestException('الطرف يجب أن يكون موردًا');
       const ca = await client.query<{ gl_account_id: number }>(

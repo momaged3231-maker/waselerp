@@ -203,6 +203,8 @@ export async function postJournal(client: PoolClient, input: JournalInput): Prom
     'supplier_credit_note',
     'supplier_claim_replacement',
     'supplier_advance_from_ap',
+    // DAA-08 — supplier advances post to control accounts (AP)
+    'supplier_advance_received', 'supplier_advance_applied',
     'settlement_discount',
     'customer_advance_received', 'customer_advance_applied',
     'nrv_write_down',
