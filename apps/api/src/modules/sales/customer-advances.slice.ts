@@ -122,6 +122,26 @@ export class CustomerAdvancesService {
         ],
       });
       await client.query('UPDATE customer_advances SET journal_id=$2::bigint WHERE advance_id=$1::bigint', [id, journalId]);
+      // DAA-02 — mirror the money into the sub-ledgers in the SAME transaction:
+      // cash_transactions drives the drawer balance, ledger_entries drives the
+      // customer statement and v_customer_exposure. Posting GL alone leaves the
+      // customer looking as if they still owe the advance (and the drawer short).
+      // Gross amount is correct here: VAT is collected on receipt (TD-79).
+      await client.query(
+        `INSERT INTO cash_transactions
+           (branch_id, cash_account_id, direction, amount, transaction_date, description,
+            party_id, created_by)
+         VALUES ($1::int,$2::int,1,$3::numeric,$4::date,$5::text,$6::int,$7::int)`,
+        [branchId, cashAccountId, amount, date, `دفعة مقدمة ${advanceNo}`, partyId, user.userId],
+      );
+      await client.query(
+        `INSERT INTO ledger_entries
+           (branch_id, party_id, entry_date, direction, entry_type, amount, cash_account_id,
+            reference_no, notes, created_by)
+         VALUES ($1::int,$2::int,$3::date,2,2,$4::numeric,$5::int,$6::text,$7::text,$8::int)`,
+        [branchId, partyId, date, amount, cashAccountId, advanceNo,
+          `دفعة مقدمة ${advanceNo}`, user.userId],
+      );
       await logActivity(client, {
         userId: user.userId, branchId, action: 'sales.customer_advance.received',
         entity: 'customer_advance', entityId: String(id), details: `${advanceNo} — ${amount}`, ip,
@@ -194,6 +214,16 @@ export class CustomerAdvancesService {
         `INSERT INTO customer_advance_applications (advance_id, invoice_id, amount, journal_id, client_request_id)
          VALUES ($1::bigint,$2::bigint,$3,$4::bigint,$5)`,
         [id, invoice.invoice_id, amount, journalId, key],
+      );
+      // DAA-02 — the exposure was already credited when the advance was
+      // RECEIVED. Do not post a second ledger row here (that would halve the
+      // customer's real balance); annotate the original row so the statement
+      // shows which invoice consumed the advance.
+      await client.query(
+        `UPDATE ledger_entries
+            SET notes = CONCAT_WS(' | ', notes, $3::text)
+          WHERE party_id=$1::int AND reference_no=$2::text AND direction=2 AND entry_type=2`,
+        [Number(adv.party_id), String(adv.advance_no), `تخصيص ${amount} على فاتورة ${invoice.invoice_no}`],
       );
       const newPaid = round2(Number(invoice.paid_amount) + amount);
       await client.query(

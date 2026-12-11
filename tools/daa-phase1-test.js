@@ -198,6 +198,232 @@ const sections = {
   },
 
   // ------------------------------------------------------------------ //
+  // DAA-02 — customer advances must reach the sub-ledger AND the drawer.
+  // Today receive()/apply() only post GL: the customer statement,
+  // v_customer_exposure and the cash drawer never see the money.
+  // ------------------------------------------------------------------ //
+  'DAA-02': async () => {
+    const login = await call('POST', '/auth/login', {
+      userName: 'admin', password: PASSWORD, companyCode: CODE,
+    });
+    const token = login.data?.accessToken;
+    const branchId = login.data?.activeBranchId;
+    check('DAA-02: دخول المدير', login.ok, String(login.status));
+    if (!login.ok) return;
+    const stamp = Date.now().toString().slice(-6);
+
+    const partyRes = await call('POST', '/parties', {
+      name: `عميل دفعة مقدمة ${stamp}`, partyType: 1, creditLimit: 100000,
+    }, token, branchId);
+    const partyId = partyRes.data?.partyId;
+    check('DAA-02: عميل الفحص', partyRes.ok && !!partyId, String(partyId));
+
+    const itemRes = await call('POST', '/items', {
+      code: `DAA02-${stamp}`, name: `صنف دفعة مقدمة ${stamp}`,
+      baseUnitId: 1, costPrice: 600, sellPrice: 1000, vatPct: 14,
+    }, token, branchId);
+    const itemId = itemRes.data?.itemId;
+    check('DAA-02: صنف الفحص', itemRes.ok && !!itemId, String(itemId));
+
+    const supplier = await call('POST', '/parties', {
+      name: `مورد DAA-02 ${stamp}`, partyType: 2,
+    }, token, branchId);
+    const order = await call('POST', '/orders', {
+      orderType: 2, partyId: supplier.data.partyId, warehouseId: 1,
+      expectedDate: new Date().toISOString().slice(0, 10),
+      lines: [{ itemId, unitId: 1, quantity: 5, unitPrice: 600, taxPct: 14 }],
+    }, token, branchId);
+    await call('POST', `/orders/${order.data.orderId}/status`, { status: 2 }, token, branchId);
+    const orderDetail = await call('GET', `/orders/${order.data.orderId}`, null, token, branchId);
+    const grn = await call('POST', '/purchases/receipts', {
+      orderId: order.data.orderId, warehouseId: 1,
+      receivedBy: login.data.user.userId, inspectedBy: login.data.user.userId,
+      receiptDate: new Date().toISOString().slice(0, 10),
+      lines: (orderDetail.data.lines ?? []).map((l) => ({
+        orderLineId: l.lineId ?? l.orderLineId, acceptedQty: 5,
+      })),
+      clientRequestId: `daa02-grn-${stamp}`,
+    }, token, branchId);
+    check('DAA-02: توريد الصنف', grn.ok, String(grn.status));
+
+    const invoice = await call('POST', '/sales/invoices', {
+      invoiceType: 1, branchId, warehouseId: 1, partyId,
+      paymentType: 2, paidAmount: 0,
+      invoiceDate: new Date().toISOString().slice(0, 10),
+      lines: [{ itemId, unitId: 1, quantity: 1, unitPrice: 1000, discountPct: 0, taxPct: 14 }],
+    }, token, branchId);
+    check('DAA-02: فاتورة آجلة 1140', invoice.ok,
+      `${invoice.status} — ${String(invoice.data?.message ?? '')}`);
+    if (!invoice.ok) return;
+    const invoiceId = invoice.data.invoiceId;
+
+    const pg = require(path.join(__dirname, '..', 'apps', 'api', 'node_modules', 'pg'));
+    const client = new pg.Client({
+      host: process.env.PGHOST ?? 'localhost',
+      port: Number(process.env.PGPORT ?? 5432),
+      user: process.env.PGUSER ?? 'postgres',
+      password: process.env.PGPASSWORD ?? 'postgres',
+      database: process.env.PGDATABASE ?? 'wasel',
+    });
+    await client.connect();
+    const q = (sql, params = []) => client.query(sql, params);
+    try {
+      const exposure = async () => (await q(
+        'SELECT ledger_balance::numeric AS b FROM v_customer_exposure WHERE party_id=$1::int', [partyId],
+      )).rows[0]?.b;
+      const beforeExp = Number(await exposure());
+      check('DAA-02: ذمم العميل قبل الدفعة = 1140', Math.abs(beforeExp - 1140) < 0.01, String(beforeExp));
+
+      const receiveKey = `daa02-adv-${stamp}`;
+      const recv = await call('POST', '/sales/customer-advances', {
+        partyId, cashAccountId: 1, amount: 570,
+        advanceDate: new Date().toISOString().slice(0, 10),
+        notes: 'دفعة مقدمة DAA-02', clientRequestId: receiveKey,
+      }, token, branchId);
+      check('DAA-02: استلام دفعة مقدمة', recv.ok,
+        `${recv.status} — ${String(recv.data?.message ?? '')}`);
+      if (!recv.ok) return;
+      const advanceId = recv.data.advanceId;
+      const advanceNo = recv.data.advanceNo;
+
+      // THE BUG: no ledger row and no cash row after receipt.
+      const ledgerAfterRecv = await q(
+        `SELECT direction, entry_type, amount, reference_no, notes
+           FROM ledger_entries WHERE party_id=$1::int AND reference_no=$2::text`, [partyId, advanceNo],
+      );
+      const cashAfterRecv = await q(
+        `SELECT direction, amount, cash_account_id FROM cash_transactions
+          WHERE party_id=$1::int AND description LIKE $2::text`, [partyId, `%${advanceNo}%`],
+      );
+      check('DAA-02: [العيب] الدفعة تظهر في كشف العميل', ledgerAfterRecv.rows.length === 1,
+        `صفوف=${ledgerAfterRecv.rows.length}`);
+      check('DAA-02: [العيب] الدفعة تظهر في حركة الصندوق', cashAfterRecv.rows.length === 1,
+        `صفوف=${cashAfterRecv.rows.length}`);
+      if (ledgerAfterRecv.rows.length) {
+        const l = ledgerAfterRecv.rows[0];
+        check('DAA-02: [العيب] قيد العميل دائن بالمبلغ الإجمالي',
+          Number(l.direction) === 2 && Math.abs(Number(l.amount) - 570) < 0.01,
+          `dir=${l.direction} amount=${l.amount}`);
+      }
+      if (cashAfterRecv.rows.length) {
+        const c = cashAfterRecv.rows[0];
+        check('DAA-02: [العيب] حركة الصندوق واردة 570',
+          Number(c.direction) === 1 && Math.abs(Number(c.amount) - 570) < 0.01,
+          `dir=${c.direction} amount=${c.amount}`);
+      }
+      const afterRecvExp = Number(await exposure());
+      check('DAA-02: [العيب] انخفض تعرّض العميل بمقدار الدفعة',
+        Math.abs(afterRecvExp - (beforeExp - 570)) < 0.01,
+        `before=${beforeExp} after=${afterRecvExp}`);
+      const cashGl = await q(
+        `SELECT e.debit::numeric AS debit FROM gl_entries e
+          WHERE e.journal_id=$1::bigint AND e.account_id=(SELECT gl_account_id FROM cash_accounts WHERE cash_account_id=1)`,
+        [recv.data.journalId],
+      );
+      check('DAA-02: حركة الصندوق = مدين النقدية في القيد',
+        Number(cashGl.rows[0]?.debit ?? 0) === Number(cashAfterRecv.rows[0]?.amount ?? -1),
+        `gl=${cashGl.rows[0]?.debit} cash=${cashAfterRecv.rows[0]?.amount}`);
+
+      // Apply half. The sub-ledger must NOT be credited twice.
+      const applied = await call('POST', `/sales/customer-advances/${advanceId}/apply`, {
+        invoiceId, amount: 285, clientRequestId: `daa02-apply-${stamp}`,
+      }, token, branchId);
+      check('DAA-02: تخصيص جزئي 285 على الفاتورة', applied.ok,
+        `${applied.status} — ${String(applied.data?.message ?? '')}`);
+      if (applied.ok) {
+        const inv = await call('GET', `/sales/invoices/${invoiceId}`, null, token, branchId);
+        check('DAA-02: الفاتورة تُسدَّد بمقدار التخصيص',
+          Math.abs(Number(inv.data?.header?.paidAmount ?? 0) - 285) < 0.01,
+          String(inv.data?.header?.paidAmount));
+        const ledgerAfterApply = await q(
+          'SELECT count(*)::int AS n FROM ledger_entries WHERE party_id=$1::int AND reference_no=$2::text',
+          [partyId, advanceNo],
+        );
+        check('DAA-02: لا خصم مكرر في دفتر العميل بعد التخصيص',
+          Number(ledgerAfterApply.rows[0].n) === 1, `${ledgerAfterApply.rows[0].n}`);
+        const annotated = await q(
+          `SELECT notes FROM ledger_entries
+            WHERE party_id=$1::int AND reference_no=$2::text AND direction=2 AND entry_type=2`,
+          [partyId, advanceNo],
+        );
+        check('DAA-02: كشف العميل يُظهر الفاتورة المستهلكة للدفعة',
+          String(annotated.rows[0]?.notes ?? '').includes('285') && annotated.rows.length === 1,
+          String(annotated.rows[0]?.notes));
+        const afterApplyExp = Number(await exposure());
+        check('DAA-02: التعرّض لا ينخفض مرتين',
+          Math.abs(afterApplyExp - 570) < 0.01, String(afterApplyExp));
+        const glAr = await q(
+          `SELECT COALESCE(SUM(e.debit - e.credit), 0)::numeric AS b
+             FROM gl_entries e JOIN gl_accounts a ON a.account_id=e.account_id
+             JOIN gl_journals j ON j.journal_id=e.journal_id AND j.status=2
+            WHERE a.code='1103' AND e.party_id=$1::int`, [partyId],
+        );
+        check('DAA-02: GL AR = 1140 - 285 = 855',
+          Math.abs(Number(glAr.rows[0].b) - 855) < 0.01, String(glAr.rows[0].b));
+      }
+
+      // Duplicate receipt key must not produce a second ledger/cash row.
+      const dup = await call('POST', '/sales/customer-advances', {
+        partyId, cashAccountId: 1, amount: 570,
+        advanceDate: new Date().toISOString().slice(0, 10),
+        notes: 'دفعة مقدمة DAA-02', clientRequestId: receiveKey,
+      }, token, branchId);
+      check('DAA-02: استلام مكرر بنفس المفتاح → duplicate', dup.data?.duplicate === true,
+        String(dup.data?.duplicate));
+      const dupCounts = await q(
+        `SELECT (SELECT count(*)::int FROM customer_advances WHERE client_request_id=$1::text) AS advances,
+                (SELECT count(*)::int FROM cash_transactions WHERE party_id=$2::int AND description LIKE '%دفعة مقدمة%') AS cash`,
+        [receiveKey, partyId],
+      );
+      check('DAA-02: لا دفعة ولا حركة صندوق مكررة',
+        Number(dupCounts.rows[0].advances) === 1 && Number(dupCounts.rows[0].cash) === 1,
+        JSON.stringify(dupCounts.rows[0]));
+
+      // Concurrency: two partial applications larger than the remaining balance.
+      const [c1, c2] = await Promise.all([200, 200].map((amount, i) =>
+        call('POST', `/sales/customer-advances/${advanceId}/apply`, {
+          invoiceId, amount, clientRequestId: `daa02-race-${stamp}-${i}`,
+        }, token, branchId)));
+      const okCount = [c1, c2].filter((r) => r.ok).length;
+      const badCount = [c1, c2].filter((r) => r.status === 400).length;
+      check('DAA-02: سباق التخصيص — نجاح واحد ورفض واحد',
+        okCount === 1 && badCount === 1, `ok=${okCount} 400=${badCount}`);
+      const state = await q(
+        'SELECT applied_amount::numeric AS a, status FROM customer_advances WHERE advance_id=$1::bigint',
+        [advanceId],
+      );
+      check('DAA-02: المطبَّق = 285 + نجاح واحد فقط (485)',
+        Math.abs(Number(state.rows[0].a) - 485) < 0.01, String(state.rows[0].a));
+      const finalExp = Number(await exposure());
+      check('DAA-02: التعرّض بعد السباق ما زال 570', Math.abs(finalExp - 570) < 0.01, String(finalExp));
+      const recon = await q(
+        `SELECT i.total_amount::numeric AS total, i.paid_amount::numeric AS paid,
+                a.remaining_amount::numeric AS remaining
+           FROM invoices i, customer_advances a
+          WHERE i.invoice_id=$1::bigint AND a.advance_id=$2::bigint`, [invoiceId, advanceId],
+      );
+      const expectedExposure = Number(recon.rows[0].total) - Number(recon.rows[0].paid)
+        - Number(recon.rows[0].remaining);
+      check('DAA-02: دفتر العميل = فواتير مفتوحة − دفعات غير مستخدمة',
+        Math.abs(finalExp - expectedExposure) < 0.01,
+        `${finalExp} vs ${expectedExposure}`);
+
+      // Every journal touched by this scenario must stay balanced.
+      const unbalanced = await q(
+        `SELECT j.journal_id FROM gl_journals j
+          WHERE j.source_type IN ('customer_advance_received','customer_advance_applied')
+            AND j.status=2 AND ABS(
+              (SELECT COALESCE(SUM(debit),0) FROM gl_entries WHERE journal_id=j.journal_id) -
+              (SELECT COALESCE(SUM(credit),0) FROM gl_entries WHERE journal_id=j.journal_id)) > 0.005`,
+      );
+      check('DAA-02: كل قيود الدفعات متوازنة', Number(unbalanced.rowCount ?? unbalanced.rows.length) === 0,
+        `${unbalanced.rows.length} قيد غير متوازن`);
+    } finally {
+      await client.end();
+    }
+  },
+
+  // ------------------------------------------------------------------ //
   // DAA-06 — reversing a GRN that already has a purchase invoice.
   // The approved alternative is: cancel the invoice first (voids links),
   // then reverse the receipt.
