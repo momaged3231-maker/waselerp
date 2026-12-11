@@ -47,8 +47,10 @@ test('cancel invoice: POST to cancel endpoint with confirmation', async ({ page 
   await page.goto('/invoices');
   await page.getByRole('button', { name: 'عرض' }).click();
   await page.getByTestId('inv-cancel').click();
+  await expect(page.getByTestId('inv-cancel-confirm')).toBeVisible();
   await expect(page.getByTestId('inv-cancel-confirm')).toContainText('قيد عكسي كامل');
   await page.getByTestId('inv-cancel-yes').click();
+  await expect.poll(() => captured.cancel).toBeTruthy();
   expect(captured.cancel).toEqual({});
   await expect(page.getByTestId('inv-cancel-confirm')).toHaveCount(0);
 });

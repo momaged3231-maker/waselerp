@@ -74,7 +74,7 @@ export async function loginViaUI(
   if (await branchPicker.isVisible()) {
     await page.getByRole('button').filter({ hasText: /MAIN|الفرع الرئيسي/ }).first().click();
   }
-  await expect(page.getByText('لوحة المعلومات')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('لوحة المعلومات')).toBeVisible({ timeout: 30_000 });
 }
 
 /** Puts a session in localStorage before the app loads (fast setup). */

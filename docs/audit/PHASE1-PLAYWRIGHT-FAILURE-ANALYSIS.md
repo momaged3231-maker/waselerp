@@ -34,6 +34,16 @@
 **الإجمالي: 101 passed · 0 failed · 4 flaky (نجحت في المحاولة الثانية) · 4 skipped (اختبارات مشروطة موجودة سلفًا).**
 لا حذف ولا تعطيل لأي اختبار؛ الـ4 skipped مشروطة في الكود الأصلي (مثل تجربة الكاميرا غير المدعومة).
 
-## 4) الملاحظة المنهجية
+## 4) الحالات الأربع Flaky — تفصيل ومعالجة
+| الاختبار | رسالة المحاولة الأولى | التصنيف | السبب الجذري | الإصلاح | إثبات الاستقرار |
+|---|---|---|---|---|---|
+| `gaps G5: shipping method + rate` | `expect(received).toBeTruthy()` — `captured.rate` undefined | Test Bug | تأكيد قبل وصول POST غير المتزامن | `await expect.poll(() => captured.rate)` | `--repeat-each=3 --workers=4` → **9/9** (مع G8 وإلغاء الفاتورة) |
+| `gaps G8: treasury transfer` | `received value must be a non-null object` — `captured.transfer` undefined | Test Bug | نفس السبب | `await expect.poll(() => captured.transfer)` | نفس الإثبات **9/9** |
+| `invoices-screen: cancel invoice` | `toEqual` — `captured.cancel` undefined؛ وفي تشغيل الضغط `test login failed: 401` وعدم ظهور نافذة التأكيد | Test Bug | تأكيد قبل الـPOST + تسجيل دخول متزامن مع 4 workers + غياب انتظار النافذة | `expect.poll` + إعادة محاولة واحدة للدخول + `toBeVisible()` قبل النص | **9/9** في ضغط 3×/4 workers |
+| `mirror A1 — login form` | `getByText('لوحة المعلومات')` غير مرئي خلال 20s | Test Bug / Timeout | مهلة انتظار لوحة المعلومات ضيقة تحت حمل الـAPI | رفع المهلة إلى 30s في `loginViaUI` | `--repeat-each=3 --workers=1` → **3/3** |
+
+**الخلاصة:** الأربع حالات كانت **instability في أدوات الاختبار** (توقيت/جلسة/ضغط)، لا خللًا محاسبيًا ولا Product Bug. بعد إصلاحها، إعادة التشغيل المكثفة (3 تكرارات لكل اختبار) خضراء بالكامل — لا حذف ولا تعطيل لأي اختبار.
+
+## 5) الملاحظة المنهجية
 الاختبارات «الخضراء» لا تعني وحدها سلامة محاسبية — لذلك بقيت أدلة DAA-06 (سباق الاتجاهين، GRNI = 0.00، لا رابط على محضر معكوس) هي معيار الاعتماد، والـPlaywright مجرد regression للتأكد أن الإصلاح لم يكسر الشاشات.
 

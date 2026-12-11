@@ -20,10 +20,19 @@ export const SESSION = {
 /** A fresh real token keeps the SPA from clearing the session on an unmocked 401. */
 export async function realTokens() {
   const base = process.env.E2E_API_BASE ?? 'http://127.0.0.1:4000/api';
-  const response = await fetch(`${base}/auth/login`, {
+  let response = await fetch(`${base}/auth/login`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ userName: 'admin', password: 'admin123', companyCode: 'MAIN' }),
   });
+  // Under --workers=4 with --repeat-each, several workers log in at once;
+  // retry once rather than failing the whole spec on a transient 401/5xx.
+  if (!response.ok) {
+    await new Promise((r) => setTimeout(r, 150));
+    response = await fetch(`${base}/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userName: 'admin', password: 'admin123', companyCode: 'MAIN' }),
+    });
+  }
   if (!response.ok) throw new Error(`test login failed: ${response.status}`);
   const data = await response.json();
   return {

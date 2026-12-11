@@ -138,7 +138,7 @@ test('G5: shipping method + rate', async ({ page }) => {
   await expect.poll(() => captured.method).toBeTruthy();
   expect(captured.method.name).toBe('سريع');
   await page.getByTestId('ship-rate-save').click();
-  expect(captured.rate).toBeTruthy();
+  await expect.poll(() => captured.rate).toBeTruthy();
 });
 
 test('G8: treasury transfer', async ({ page }) => {
@@ -148,6 +148,7 @@ test('G8: treasury transfer', async ({ page }) => {
   await page.getByTestId('tr-to').selectOption('2');
   await page.getByTestId('tr-amount').fill('500');
   await page.getByTestId('tr-save').click();
+  await expect.poll(() => captured.transfer).toBeTruthy();
   expect(captured.transfer).toMatchObject({ fromAccountId: 1, toAccountId: 2, amount: 500 });
 });
 
