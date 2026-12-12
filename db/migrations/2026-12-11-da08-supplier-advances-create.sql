@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS supplier_advances (
     advance_date        date NOT NULL DEFAULT CURRENT_DATE,
     UNIQUE (branch_id, advance_no)
 );
+-- Legacy schemas (purchases-cycle) may already have the table without advance_date
+ALTER TABLE supplier_advances ADD COLUMN IF NOT EXISTS advance_date date NOT NULL DEFAULT CURRENT_DATE;
 CREATE INDEX IF NOT EXISTS ix_supplier_advances_party ON supplier_advances(party_id);
 CREATE INDEX IF NOT EXISTS ix_supplier_advances_date ON supplier_advances(advance_date);
 
