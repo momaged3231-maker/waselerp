@@ -205,6 +205,8 @@ export async function postJournal(client: PoolClient, input: JournalInput): Prom
     'supplier_advance_from_ap',
     // DAA-08 — supplier advances post to control accounts (AP)
     'supplier_advance_received', 'supplier_advance_applied',
+    // DAA-10 — landed cost capitalizes freight into INVENTORY / COGS
+    'landed_cost',
     'settlement_discount',
     'customer_advance_received', 'customer_advance_applied',
     'nrv_write_down',
@@ -426,6 +428,12 @@ export interface InvoicePostingInput {
    * INVENTORY, because the original invoice debited GRNI not INVENTORY.
    */
   parentHasGrnLinks?: boolean;
+  /**
+   * DAA-10 — landed-cost (freight) portion included in a purchase return's
+   * costTotal. The supplier credits only the goods value, so the freight
+   * share leaving inventory is debited to PPV to keep the journal balanced.
+   */
+  landedCostAmount?: number;
   userId?: number | null;
   journalDate?: string;
 }
@@ -487,7 +495,7 @@ export async function postInvoiceJournal(
     costKey ? requireMapping(client, costKey, 'تكلفة المبيعات') : Promise.resolve(null),
     cashAccountGlId(client, input.cashAccountId),
     isPurchase ? requireMapping(client, 'GRNI', 'بضاعة مستلمة غير مفوترة') : Promise.resolve(null),
-    isPurchase ? requireMapping(client, 'PPV', 'فروق أسعار الشراء') : Promise.resolve(null),
+    isPurchase || isPurchaseReturn ? requireMapping(client, 'PPV', 'فروق أسعار الشراء') : Promise.resolve(null),
     isSalesReturn ? requireMapping(client, 'DAMAGE_EXPENSE', 'تالف وهادر') : Promise.resolve(null),
     isGiftReturn ? requireMapping(client, 'GIFT_EXPENSE', 'هدايا وعينات') : Promise.resolve(null),
     isCreditNote ? requireMapping(client, 'SALES_ALLOWANCES', 'مخصصات المبيعات') : Promise.resolve(null),
@@ -595,6 +603,11 @@ export async function postInvoiceJournal(
     }
     pushDebit(input.remaining, receivable.accountId, 'ذمم موردين', input.partyId);
     pushDebit(Number(input.headerDiscount ?? 0), discount.accountId, 'عكس خصم الموردين');
+    // DAA-10 — the freight share capitalized in inventory leaves with the
+    // returned goods; the supplier only credits the goods value.
+    if (Number(input.landedCostAmount ?? 0) > 0.005 && ppv) {
+      pushDebit(Number(input.landedCostAmount), ppv.accountId, 'حصة الشحن المرسملة في مرتجع شراء');
+    }
     if (useGrni && grni) {
       pushCredit(input.costTotal, grni.accountId, 'عكس GRNI — مرتجع بلا محضر');
     } else {

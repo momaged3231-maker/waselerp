@@ -704,6 +704,7 @@ export class SalesService {
       }
 
       let subTotal = 0, discountTotal = 0, taxTotal = 0, lineTotalSum = 0, costTotal = 0, damagedCostTotal = 0;
+      let landedReturnTotal = 0; // DAA-10 freight share inside purchase-return cost
       const computed: any[] = [];
 
       // Prices of the customer's list are used when the line carries no price.
@@ -959,12 +960,14 @@ export class SalesService {
             }
           } else if (invoiceType === 4 && parentHasGrnLinks) {
             // DAA-07 — purchase return with GRN: cost comes from the GRN's
-            // inbound stock movement (reference_type=2, move_type=1), not from
-            // the invoice (which doesn't create stock movements for purchases).
-            const grnLink = await client.query<{ receipt_id: number }>(
-              `SELECT receipt_id FROM purchase_invoice_links
-                WHERE invoice_id=$1::bigint AND item_id=$2::int
-                ORDER BY link_id LIMIT 1`,
+            // inbound stock movement (reference_type=1, move_type=1 — the GRN
+            // slice writes reference_type=1 with reference_no = receipt_no),
+            // not from the invoice (which doesn't create stock movements).
+            const grnLink = await client.query<{ receipt_id: number; receipt_no: string }>(
+              `SELECT pil.receipt_id, pr.receipt_no FROM purchase_invoice_links pil
+                 JOIN purchase_receipts pr ON pr.receipt_id = pil.receipt_id
+                WHERE pil.invoice_id=$1::bigint AND pil.item_id=$2::int
+                ORDER BY pil.link_id LIMIT 1`,
               [parent.invoice_id, item.item_id],
             );
             if (!grnLink.rows.length) {
@@ -972,10 +975,10 @@ export class SalesService {
             }
             const orig = await client.query<{ unit_cost: string }>(
               `SELECT unit_cost FROM stock_movements
-                WHERE reference_type=2 AND reference_id=$1::bigint
+                WHERE reference_type=1 AND reference_id=$1::bigint AND reference_no=$4::text
                   AND item_id=$2::int AND unit_id=$3::int AND move_type=1
                 ORDER BY stock_movement_id LIMIT 1`,
-              [grnLink.rows[0].receipt_id, item.item_id, item.base_unit_id],
+              [grnLink.rows[0].receipt_id, item.item_id, item.base_unit_id, grnLink.rows[0].receipt_no],
             );
             if (!orig.rows.length) {
               throw new BadRequestException('لا يمكن إرجاع سطر بلا حركة مخزون أصلية (محضر الاستلام)');
@@ -983,6 +986,22 @@ export class SalesService {
             baseUnitCost = Number(orig.rows[0].unit_cost);
             if (!(baseUnitCost > 0)) {
               throw new BadRequestException('لا يمكن إرجاع سطر بلا تكلفة مخزون أصلية');
+            }
+            // DAA-10 — a returned unit carries its landed-cost (freight) share
+            // back out of inventory, mirroring the capitalization recorded
+            // against this receipt. Cancelled landed docs are excluded.
+            const landed = await client.query<{ delta: string }>(
+              `SELECT COALESCE(SUM(l.allocated_amount),0) / NULLIF(SUM(l.base_qty),0) AS delta
+                 FROM landed_cost_lines l
+                 JOIN landed_cost_documents d ON d.doc_id = l.doc_id AND d.status = 1
+                 JOIN purchase_receipt_lines rl ON rl.line_id = l.receipt_line_id
+                WHERE rl.receipt_id = $1::bigint AND l.item_id = $2::int`,
+              [grnLink.rows[0].receipt_id, item.item_id],
+            );
+            const landedDelta = Number(landed.rows[0]?.delta ?? 0);
+            if (landedDelta > 0) {
+              baseUnitCost = Math.round((baseUnitCost + landedDelta) * 10000) / 10000;
+              landedReturnTotal = round2(landedReturnTotal + round2(baseQty * landedDelta));
             }
           } else {
             // Sales return (type 3): cost from original invoice's outbound movement
@@ -1533,6 +1552,7 @@ export class SalesService {
         damagedCost: isReturn ? damagedCostTotal : 0,
         grnProvisional: invoiceType === 2 ? grnProvisional : 0,
         parentHasGrnLinks: invoiceType === 4 ? parentHasGrnLinks : undefined,
+        landedCostAmount: invoiceType === 4 ? landedReturnTotal : undefined,
         userId: user.userId,
         journalDate: businessDate,
       });

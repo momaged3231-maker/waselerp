@@ -43,6 +43,7 @@ import { SupplierStatementModule } from './modules/purchases/supplier-statement.
 import { SupplierCreditNotesModule } from './modules/purchases/supplier-credit-notes.slice';
 import { SupplierClaimsModule } from './modules/purchases/supplier-claims.slice';
 import { SupplierAdvancesModule } from './modules/purchases/supplier-advances.slice';
+import { LandedCostModule } from './modules/purchases/landed-cost.slice';
 import { TaxCategoriesModule } from './modules/catalog/tax-categories.slice';
 import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice';
 import { PlatformModule } from './modules/platform/platform.slice';
@@ -98,6 +99,7 @@ import { PlatformModule } from './modules/platform/platform.slice';
     SupplierCreditNotesModule,
     SupplierClaimsModule,
     SupplierAdvancesModule,
+    LandedCostModule,
     TaxCategoriesModule,
     CustomerAdvancesModule,
     PlatformModule,
