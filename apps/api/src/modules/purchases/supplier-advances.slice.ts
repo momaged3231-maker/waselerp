@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
-import { postJournal, requireMapping, resolveMapping } from '../../common/posting';
+import { postJournal, requireMapping, resolveMapping, reverseJournal } from '../../common/posting';
 import { asIsoDate } from '../../common/dates';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { logActivity } from '../../common/audit';
@@ -41,7 +41,145 @@ export class SupplierAdvancesService {
     );
   }
 
-  /** Receive supplier advance: Dr Cash/Bank / Cr Supplier Advances (asset). */
+  /** Reverse an advance application: Dr Supplier Advances / Cr AP. */
+  async reverseApplication(id: number, appId: number, dto: any, user: AuthUser, branchId: number, ip: string) {
+    await assertClientRequestId(this.db, dto);
+    const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
+    const reason = String(dto?.reason ?? dto?.reverseReason ?? '').trim();
+    if (!reason) throw new BadRequestException('سبب عكس التخصيص إلزامي');
+    if (key) {
+      const found = await this.db.one<any>(
+        `SELECT application_id AS "applicationId", advance_id AS "advanceId", reverse_journal_id AS "reverseJournalId", amount
+           FROM supplier_advance_applications WHERE reverse_client_request_id=$1`, [key],
+      );
+      if (found) return { ...found, duplicate: true };
+    }
+    return this.db.transaction(async (client) => {
+      const advRes = await client.query<any>(
+        'SELECT * FROM supplier_advances WHERE advance_id=$1::bigint FOR UPDATE', [id],
+      );
+      const adv = advRes.rows[0];
+      if (!adv) throw new BadRequestException('السلفة غير موجودة');
+      if (Number(adv.branch_id) !== Number(branchId)) throw new BadRequestException('السلفة تخص فرعًا آخر');
+
+      const appRes = await client.query<any>(
+        'SELECT * FROM supplier_advance_applications WHERE application_id=$1::bigint AND advance_id=$2::bigint FOR UPDATE',
+        [appId, id],
+      );
+      const app = appRes.rows[0];
+      if (!app) throw new BadRequestException('التخصيص غير موجود أو لا يتبع هذه السلفة');
+      if (app.reversed_at) throw new BadRequestException('التخصيص معكوس مسبقًا');
+      if (!app.journal_id) throw new BadRequestException('التخصيص بلا قيد محاسبي — لا يمكن عكسه');
+
+      const invRes = await client.query<any>(
+        'SELECT * FROM invoices WHERE invoice_id=$1::bigint FOR UPDATE', [Number(app.invoice_id)],
+      );
+      if (!invRes.rows.length) throw new BadRequestException('الفاتورة المرتبطة غير موجودة');
+      const invoice = invRes.rows[0];
+      if (Number(invoice.status) === 3) throw new BadRequestException('الفاتورة ملغاة — لا يمكن عكس التخصيص');
+
+      const amount = round2(Number(app.amount));
+      const reverseJournalId = await reverseJournal(client, Number(app.journal_id), {
+        userId: user.userId,
+        description: `عكس تخصيص سلفة ${adv.advance_no} على فاتورة ${invoice.invoice_no} — ${reason}`,
+      });
+      if (!reverseJournalId) throw new BadRequestException('تعذر إنشاء قيد العكس');
+
+      const newPaidAdv = round2(Number(adv.paid_amount) - amount);
+      const newStillOpen = round2(Number(adv.amount) - newPaidAdv);
+      const newStatus = newStillOpen <= 0.005 ? 3 : (newPaidAdv > 0.005 ? 2 : 1);
+      await client.query(
+        'UPDATE supplier_advances SET paid_amount=$2, still_open=$3, status=$4 WHERE advance_id=$1',
+        [id, newPaidAdv, newStillOpen, newStatus],
+      );
+
+      const newPaidInv = round2(Number(invoice.paid_amount) - amount);
+      if (newPaidInv < -0.005) throw new BadRequestException('رصيد الفاتورة لا يسمح بالعكس — تحقق من البيانات');
+      const remainingInv = round2(Number(invoice.total_amount) - newPaidInv);
+      await client.query(
+        'UPDATE invoices SET paid_amount=$2, payment_type=CASE WHEN $3<=0 THEN 1 ELSE 3 END WHERE invoice_id=$1',
+        [invoice.invoice_id, Math.max(newPaidInv, 0), remainingInv],
+      );
+
+      await client.query(
+        `UPDATE supplier_advance_applications
+            SET reversed_at=now(), reverse_journal_id=$2, reverse_client_request_id=$3, reverse_reason=$4, reversed_by=$5
+          WHERE application_id=$1`,
+        [appId, reverseJournalId, key, reason, user.userId],
+      );
+
+      await logActivity(client, { userId: user.userId, branchId, action: 'supplier_advance.application_reversed',
+        entity: 'supplier_advance_application', entityId: String(appId),
+        details: `advance=${adv.advance_no} invoice=${invoice.invoice_no} amount=${amount} reason=${reason}`, ip });
+
+      return { applicationId: appId, advanceId: id, invoiceId: Number(app.invoice_id), amount, reverseJournalId, status: newStatus };
+    });
+  }
+
+  /** Cancel supplier advance: reverse receive journal + cash reversal. Requires no active applications. */
+  async cancel(id: number, dto: any, user: AuthUser, branchId: number, ip: string) {
+    await assertClientRequestId(this.db, dto);
+    const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
+    const reason = String(dto?.reason ?? dto?.cancelReason ?? '').trim();
+    if (!reason) throw new BadRequestException('سبب إلغاء السلفة إلزامي');
+    if (key) {
+      const found = await this.db.one<any>(
+        `SELECT advance_id AS "advanceId", advance_no AS "advanceNo", cancel_journal_id AS "cancelJournalId"
+           FROM supplier_advances WHERE cancel_client_request_id=$1`, [key],
+      );
+      if (found) return { ...found, duplicate: true };
+    }
+    return this.db.transaction(async (client) => {
+      const advRes = await client.query<any>(
+        'SELECT * FROM supplier_advances WHERE advance_id=$1::bigint FOR UPDATE', [id],
+      );
+      const adv = advRes.rows[0];
+      if (!adv) throw new BadRequestException('السلفة غير موجودة');
+      if (Number(adv.branch_id) !== Number(branchId)) throw new BadRequestException('السلفة تخص فرعًا آخر');
+      if (Number(adv.status) === 4) throw new BadRequestException('السلفة ملغاة مسبقًا');
+      if (!adv.journal_id) throw new BadRequestException('السلفة بلا قيد استلام — لا يمكن إلغاؤها');
+
+      const active = await client.query<{ c: number }>(
+        'SELECT count(*)::int AS c FROM supplier_advance_applications WHERE advance_id=$1 AND reversed_at IS NULL', [id],
+      );
+      if (Number(active.rows[0].c) > 0) {
+        throw new BadRequestException('لا يمكن إلغاء السلفة لوجود تخصيصات نشطة — اعكس التخصيصات أولًا');
+      }
+
+      const amount = round2(Number(adv.amount));
+      const cancelJournalId = await reverseJournal(client, Number(adv.journal_id), {
+        userId: user.userId,
+        description: `إلغاء سلفة مورد ${adv.advance_no} — ${reason}`,
+      });
+      if (!cancelJournalId) throw new BadRequestException('تعذر إنشاء قيد العكس');
+
+      // Operational cash reversal (OUT) linked to the original IN transaction.
+      // The GL side is already handled by reverseJournal above — no second posting.
+      if (adv.cash_account_id) {
+        await client.query(
+          `INSERT INTO cash_transactions (branch_id, cash_account_id, direction, amount, transaction_date, description, party_id, created_by)
+           VALUES ($1,$2,2,$3,$4,$5,$6,$7)`,
+          [branchId, adv.cash_account_id, amount, today(), `عكس سلفة مورد ${adv.advance_no} — ${reason}`, adv.party_id, user.userId],
+        );
+      }
+
+      await client.query(
+        `UPDATE supplier_advances
+            SET status=4, cancelled_at=now(), cancel_reason=$2, cancel_journal_id=$3, cancel_client_request_id=$4, cancelled_by=$5,
+                still_open=0
+          WHERE advance_id=$1`,
+        [id, reason, cancelJournalId, key, user.userId],
+      );
+
+      await logActivity(client, { userId: user.userId, branchId, action: 'supplier_advance.cancelled',
+        entity: 'supplier_advance', entityId: String(id),
+        details: `${adv.advance_no} — ${amount} — ${reason}`, ip });
+
+      return { advanceId: id, advanceNo: adv.advance_no, cancelJournalId, amount, status: 4 };
+    });
+  }
+
+  /** Receive supplier advance: Dr Supplier Advances (asset) / Cr Cash/Bank. */
   async receive(dto: any, user: AuthUser, branchId: number, ip: string) {
     await assertClientRequestId(this.db, dto);
     const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
@@ -189,6 +327,16 @@ export class SupplierAdvancesController {
   apply(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() u: AuthUser,
     @CurrentBranch() b: number, @Req() req: Request) {
     return this.svc.apply(id, dto, u, b, req.ip ?? req.socket?.remoteAddress ?? 'unknown');
+  }
+  @RequirePermissions('purchases.manage') @Post(':id/applications/:appId/reverse')
+  reverseApplication(@Param('id', ParseIntPipe) id: number, @Param('appId', ParseIntPipe) appId: number,
+    @Body() dto: any, @CurrentUser() u: AuthUser, @CurrentBranch() b: number, @Req() req: Request) {
+    return this.svc.reverseApplication(id, appId, dto, u, b, req.ip ?? req.socket?.remoteAddress ?? 'unknown');
+  }
+  @RequirePermissions('purchases.manage') @Post(':id/cancel')
+  cancel(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() u: AuthUser,
+    @CurrentBranch() b: number, @Req() req: Request) {
+    return this.svc.cancel(id, dto, u, b, req.ip ?? req.socket?.remoteAddress ?? 'unknown');
   }
 }
 
