@@ -7,7 +7,7 @@ import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
 import { applyMovement, getWarehouseCost, toBaseUnits } from '../../common/stock';
-import { postJournal, resolveMapping } from '../../common/posting';
+import { postJournal, requireMapping } from '../../common/posting';
 import { asIsoDate } from '../../common/dates';
 import { logActivity } from '../../common/audit';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
@@ -472,31 +472,33 @@ export class StockCountService {
       }
 
       // The accounting entry for the value of the difference.
+      // DAA-11 — a missing mapping must FAIL the approval (same rule as
+      // stock-voucher resolveMappingId), never silently approve a count
+      // whose stock moved but whose GL did not. The surrounding transaction
+      // rolls the stock movements back with the throw.
       let journalId: number | null = null;
       if (netValue !== 0) {
-        const inventory = await resolveMapping(client, 'INVENTORY');
-        const variance = await resolveMapping(client, 'INVENTORY_VARIANCE');
-        if (inventory && variance) {
-          journalId = await postJournal(client, {
-            branchId: Number(count.branch_id),
-            journalType: 7,
-            journalDate: asIsoDate(count.count_date),
-            description: `تسوية جرد ${count.count_no}`,
-            sourceType: 'stock_count',
-            sourceId: id,
-            lines: netValue > 0
-              ? [
-                { accountId: inventory.accountId, debit: netValue, description: 'زيادة جرد' },
-                { accountId: variance.accountId, credit: netValue, description: 'فروقات الجرد' },
-              ]
-              : [
-                { accountId: variance.accountId, debit: -netValue, description: 'فروقات الجرد' },
-                { accountId: inventory.accountId, credit: -netValue, description: 'عجز جرد' },
-              ],
-            userId: user.userId,
-            autoBalance: true,
-          });
-        }
+        const inventory = await requireMapping(client, 'INVENTORY', 'المخزون');
+        const variance = await requireMapping(client, 'INVENTORY_VARIANCE', 'فروقات الجرد');
+        journalId = await postJournal(client, {
+          branchId: Number(count.branch_id),
+          journalType: 7,
+          journalDate: asIsoDate(count.count_date),
+          description: `تسوية جرد ${count.count_no}`,
+          sourceType: 'stock_count',
+          sourceId: id,
+          lines: netValue > 0
+            ? [
+              { accountId: inventory.accountId, debit: netValue, description: 'زيادة جرد' },
+              { accountId: variance.accountId, credit: netValue, description: 'فروقات الجرد' },
+            ]
+            : [
+              { accountId: variance.accountId, debit: -netValue, description: 'فروقات الجرد' },
+              { accountId: inventory.accountId, credit: -netValue, description: 'عجز جرد' },
+            ],
+          userId: user.userId,
+          autoBalance: true,
+        });
       }
 
       await client.query(
