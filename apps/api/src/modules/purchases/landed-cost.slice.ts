@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
-import { postJournal, requireMapping, reverseJournal } from '../../common/posting';
+import { postJournal, requireMapping } from '../../common/posting';
 import { toBaseUnits } from '../../common/stock';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { logActivity } from '../../common/audit';
@@ -310,31 +310,75 @@ export class LandedCostService {
       if (Number(doc.status) === 4) throw new BadRequestException('المستند ملغى مسبقًا');
       if (!doc.journal_id) throw new BadRequestException('المستند بلا قيد — لا يمكن إلغاؤه');
 
-      const cancelJournalId = await reverseJournal(client, Number(doc.journal_id), {
-        userId: user.userId,
-        description: `عكس تكلفة واصلة ${doc.doc_no} — ${reason}`,
-      });
-      if (!cancelJournalId) throw new BadRequestException('تعذر إنشاء قيد العكس');
-
-      // Revert the average-cost uplift recorded at posting time.
+      // DAA-10 edge case A — cancel AFTER some/all goods were sold. A blind
+      // mirror of the original journal would credit INVENTORY for freight
+      // whose goods already left through COGS (negative inventory). Recompute
+      // the split from CURRENT on-hand: only the freight still embedded in
+      // stock reverses against INVENTORY; the rest reverses against COGS.
       const lines = await client.query<any>(
-        `SELECT item_id, warehouse_id, inventory_portion, per_unit_delta, on_hand_at_posting
+        `SELECT item_id, warehouse_id, base_qty, allocated_amount, per_unit_delta
            FROM landed_cost_lines WHERE doc_id=$1`, [id],
       );
-      const seen = new Set<string>();
+      const byItem = new Map<number, any>();
       for (const l of lines.rows) {
-        const k = `${l.item_id}:${l.warehouse_id}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        if (Number(l.inventory_portion) > 0 && Number(l.per_unit_delta) > 0) {
+        const k = Number(l.item_id);
+        if (!byItem.has(k)) byItem.set(k, { itemId: k, warehouseId: Number(l.warehouse_id), baseQty: 0, alloc: 0, perUnitDelta: 0 });
+        const agg = byItem.get(k);
+        agg.baseQty = round6(agg.baseQty + Number(l.base_qty));
+        agg.alloc = round2(agg.alloc + Number(l.allocated_amount));
+        agg.perUnitDelta = Math.max(agg.perUnitDelta, Number(l.per_unit_delta));
+      }
+
+      let creditInventory = 0;
+      let creditCogs = 0;
+      for (const agg of byItem.values()) {
+        const bal = await client.query<{ on_hand_qty: string }>(
+          `SELECT COALESCE(on_hand_qty,0) AS on_hand_qty FROM item_warehouse_qty
+            WHERE item_id=$1::int AND warehouse_id=$2::int
+              AND unit_id = (SELECT base_unit_id FROM items WHERE item_id=$1::int) FOR UPDATE`,
+          [agg.itemId, agg.warehouseId],
+        );
+        const onHand = round6(Number(bal.rows[0]?.on_hand_qty ?? 0));
+        const stillOnHand = Math.min(onHand, agg.baseQty);
+        const invNow = agg.baseQty > 0 ? round2(agg.alloc * (stillOnHand / agg.baseQty)) : 0;
+        creditInventory = round2(creditInventory + invNow);
+        creditCogs = round2(creditCogs + round2(agg.alloc - invNow));
+        if (agg.perUnitDelta > 0) {
           await client.query(
             `UPDATE item_warehouse_qty
                 SET avg_cost = GREATEST(avg_cost - $2::numeric, 0), last_move_at = now()
               WHERE item_id = $1::int AND warehouse_id = $3::int AND unit_id = (SELECT base_unit_id FROM items WHERE item_id = $1::int)`,
-            [Number(l.item_id), Number(l.per_unit_delta), Number(l.warehouse_id)],
+            [agg.itemId, agg.perUnitDelta, agg.warehouseId],
           );
         }
       }
+
+      const amount = round2(Number(doc.amount));
+      const taxAmount = round2(Number(doc.tax_amount));
+      const inventoryMap = await requireMapping(client, 'INVENTORY', 'المخزون');
+      const cogsMap = await requireMapping(client, 'COGS', 'تكلفة المبيعات');
+      const journalLines: { accountId: number; debit: number; credit: number; partyId?: number; description?: string }[] = [];
+      if (Number(doc.payment_mode) === 1) {
+        const apMap = await requireMapping(client, 'AP', 'ذمم الموردين');
+        journalLines.push({ accountId: apMap.accountId, debit: round2(amount + taxAmount), credit: 0, partyId: Number(doc.party_id), description: `عكس شحن ${doc.doc_no}` });
+      } else {
+        const ca = await client.query<{ gl_account_id: number }>(
+          'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id=$1::int', [Number(doc.cash_account_id)],
+        );
+        if (!ca.rows.length || !ca.rows[0].gl_account_id) throw new BadRequestException('حساب الخزينة الأصلي غير موجود');
+        journalLines.push({ accountId: Number(ca.rows[0].gl_account_id), debit: round2(amount + taxAmount), credit: 0, description: `عكس شحن ${doc.doc_no}` });
+      }
+      if (creditInventory > 0.005) journalLines.push({ accountId: inventoryMap.accountId, debit: 0, credit: creditInventory, description: `عكس تكلفة واصلة — مخزون ${doc.doc_no}` });
+      if (creditCogs > 0.005) journalLines.push({ accountId: cogsMap.accountId, debit: 0, credit: creditCogs, description: `عكس تكلفة واصلة — تكلفة مبيعات ${doc.doc_no}` });
+      if (taxAmount > 0.005) {
+        const vatMap = await requireMapping(client, 'VAT_INPUT', 'ضريبة القيمة المضافة (مدخلات)');
+        journalLines.push({ accountId: vatMap.accountId, debit: 0, credit: taxAmount, description: `عكس ضريبة شحن ${doc.doc_no}` });
+      }
+      const cancelJournalId = await postJournal(client, {
+        branchId, journalDate: today(), journalType: 9,
+        description: `عكس تكلفة واصلة ${doc.doc_no} — ${reason}`,
+        sourceType: 'landed_cost', sourceId: id, userId: user.userId, lines: journalLines,
+      });
 
       if (Number(doc.payment_mode) === 2 && doc.cash_account_id) {
         await client.query(
