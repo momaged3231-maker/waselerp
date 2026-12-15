@@ -515,14 +515,35 @@ export class BankReconService {
       const account = await this.bankAccountRow(client, branchId, Number(run.bank_account_id));
       const glId = await this.bankGlAccountId(client, account);
 
-      const { rows: lines } = await client.query(
-        `SELECT * FROM bank_statement_lines
-          WHERE bank_account_id = $1::int AND branch_id = $2::int
-            AND (status = 1 OR (status IN (3,6) AND ABS(match_difference) > 0.005))
-            AND statement_date <= $3::date
-          ORDER BY statement_date, line_id`,
+      // DAA-25 — a line already included in a POSTED run must never post again
+      // in a later run (statement lines keep status=1 after posting, and the
+      // per-run status check only guards re-posting the SAME run). Reversed
+      // runs (status=3) release their lines again, matching reverseRun.
+      // FOR UPDATE serializes concurrent posts of overlapping runs.
+      const { rows: selectedLines } = await client.query(
+        `SELECT l.* FROM bank_statement_lines l
+          WHERE l.bank_account_id = $1::int AND l.branch_id = $2::int
+            AND (l.status = 1 OR (l.status IN (3,6) AND ABS(l.match_difference) > 0.005))
+            AND l.statement_date <= $3::date
+            AND NOT EXISTS (
+              SELECT 1 FROM bank_reconciliation_run_lines rl
+              JOIN bank_reconciliation_runs r ON r.run_id = rl.run_id AND r.status = 2
+              WHERE rl.line_id = l.line_id
+            )
+          ORDER BY l.statement_date, l.line_id
+          FOR UPDATE OF l`,
         [run.bank_account_id, branchId, run.run_date],
       );
+      // The row locks above serialize concurrent posts, but PostgreSQL's
+      // EvalPlanQual recheck does not re-evaluate the NOT EXISTS subquery —
+      // a waiting transaction can still see a line the winner just posted.
+      // Re-filter explicitly now that the locks are held (DAA-25 concurrency).
+      const { rows: postedLineRows } = await client.query<{ line_id: number }>(
+        `SELECT rl.line_id FROM bank_reconciliation_run_lines rl
+           JOIN bank_reconciliation_runs r ON r.run_id = rl.run_id AND r.status = 2`,
+      );
+      const postedLineIds = new Set(postedLineRows.map((r) => Number(r.line_id)));
+      const lines = selectedLines.filter((l: any) => !postedLineIds.has(Number(l.line_id)));
 
       const { rows: suspenseRows } = await client.query(`SELECT a.account_id AS "id" FROM gl_accounts a JOIN gl_mappings m ON m.account_id = a.account_id WHERE m.mapping_key = 'BANK_SUSPENSE' LIMIT 1`);
       const suspenseId = Number(suspenseRows[0]?.id) || (await requireMapping(client, 'OTHER_EXPENSE', 'مصروفات إدارية')).accountId;
