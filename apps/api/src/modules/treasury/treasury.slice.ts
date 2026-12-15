@@ -4,8 +4,8 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
-import { getBooleanSetting } from '../../common/settings';
-import { postCashJournal, postJournal, resolveMapping } from '../../common/posting';
+import { assertClientRequestId, getBooleanSetting } from '../../common/settings';
+import { postCashJournal, postJournal, requireMapping, resolveMapping } from '../../common/posting';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { logActivity } from '../../common/audit';
 import { Request } from 'express';
@@ -127,49 +127,107 @@ export class TreasuryService {
     return { items, totals };
   }
 
-  /** Creates a cash account (drawer, bank, card settlement, wallet…). */
+  /**
+   * Creates a cash account (drawer, bank, card settlement, wallet…).
+   *
+   * DAA-15 — a positive opening balance is REAL money entering the drawer, so
+   * it posts a balanced opening journal in the SAME transaction:
+   *   Dr linked GL cash account / Cr RETAINED_EARNINGS (الربط المحاسبي
+   *   المعتمد للأرصدة الافتتاحية — نفس مقابل أرصدة الأطراف الافتتاحية ونوع
+   *   القيد 'opening_balance'، وكلاهما قائم ومُستخدم قبل هذا الإصلاح).
+   * Rules: opening > 0 requires a GL link (else 400 before any write);
+   * missing counterpart mapping fails via requireMapping; postJournal's
+   * period guard (DAA-28) applies — a closed/locked current period rejects
+   * the whole creation. No opening cash_transaction row is written: every
+   * balance formula already adds cash_accounts.opening_balance, so the old
+   * row double-counted the drawer (5000 displayed as 10000).
+   * Idempotency: optional clientRequestId (unique per branch) makes replays
+   * and concurrent duplicates return the original account instead of a
+   * second account/journal.
+   */
   async createAccount(dto: any, user: AuthUser, branchId: number, ip: string) {
     const name = String(dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الحساب مطلوب');
     const type = Number(dto.type ?? 1);
     if (![1, 2, 3, 4].includes(type)) throw new BadRequestException('نوع الحساب غير صحيح');
-
-    return this.db.transaction(async (client) => {
-      const glAccountId = dto.glAccountId ? Number(dto.glAccountId) : null;
-      if (glAccountId) {
-        const account = await client.query(
-          'SELECT account_id FROM gl_accounts WHERE account_id = $1::int',
-          [glAccountId],
-        );
-        if (!account.rows.length) throw new BadRequestException('الحساب المحاسبي غير موجود');
-      }
-      const inserted = await client.query<{ cash_account_id: number }>(
-        `INSERT INTO cash_accounts
-           (branch_id, name, type, account_no, bank_name, currency_code, opening_balance,
-            is_active, notes, gl_account_id)
-         VALUES ($1::int,$2,$3::int,$4,$5,$6,$7::numeric,$8,$9,$10::int)
-         RETURNING cash_account_id`,
-        [branchId, name, type, dto.accountNo ?? null, dto.bankName ?? null,
-          dto.currencyCode ?? 'EGP', Number(dto.openingBalance ?? 0),
-          dto.isActive !== false, dto.notes ?? null, glAccountId],
+    const opening = Math.round(Number(dto.openingBalance ?? 0) * 100) / 100;
+    if (!Number.isFinite(opening) || opening < 0) {
+      throw new BadRequestException('الرصيد الافتتاحي لا يمكن أن يكون سالبًا');
+    }
+    await assertClientRequestId(this.db, dto);
+    const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
+    if (key) {
+      const found = await this.db.one<{ cash_account_id: number }>(
+        'SELECT cash_account_id FROM cash_accounts WHERE branch_id = $1::int AND client_request_id = $2',
+        [branchId, key],
       );
-      const accountId = Number(inserted.rows[0].cash_account_id);
+      if (found) return { cashAccountId: Number(found.cash_account_id), duplicate: true };
+    }
 
-      // An opening balance is money that enters the drawer: post it.
-      const opening = Number(dto.openingBalance ?? 0);
-      if (opening > 0) {
-        await client.query(
-          `INSERT INTO cash_transactions
-             (branch_id, cash_account_id, direction, amount, transaction_date, description, created_by)
-           VALUES ($1::int,$2::int,1,$3::numeric, now(), $4,$5::int)`,
-          [branchId, accountId, opening, 'رصيد افتتاحي', user.userId],
+    try {
+      return await this.db.transaction(async (client) => {
+        const glAccountId = dto.glAccountId ? Number(dto.glAccountId) : null;
+        if (glAccountId) {
+          const account = await client.query(
+            'SELECT account_id FROM gl_accounts WHERE account_id = $1::int',
+            [glAccountId],
+          );
+          if (!account.rows.length) throw new BadRequestException('الحساب المحاسبي غير موجود');
+        }
+        if (opening > 0 && !glAccountId) {
+          throw new BadRequestException('الرصيد الافتتاحي الموجب يتطلب ربط حساب محاسبي (glAccountId) — لا يمكن إنشاء خزينة برصيد افتتاحي بلا قيد مقابل في الأستاذ العام');
+        }
+        const inserted = await client.query<{ cash_account_id: number }>(
+          `INSERT INTO cash_accounts
+             (branch_id, name, type, account_no, bank_name, currency_code, opening_balance,
+              is_active, notes, gl_account_id, client_request_id)
+           VALUES ($1::int,$2,$3::int,$4,$5,$6,$7::numeric,$8,$9,$10::int,$11)
+           RETURNING cash_account_id`,
+          [branchId, name, type, dto.accountNo ?? null, dto.bankName ?? null,
+            dto.currencyCode ?? 'EGP', opening,
+            dto.isActive !== false, dto.notes ?? null, glAccountId, key],
         );
-      }
+        const accountId = Number(inserted.rows[0].cash_account_id);
 
-      await logActivity(client, { userId: user.userId, branchId, action: 'cash.account.create',
-        entity: 'cash_account', entityId: String(accountId), details: name, ip });
-      return { cashAccountId: accountId };
-    });
+        let journalId: number | null = null;
+        if (opening > 0) {
+          const equity = await requireMapping(client, 'RETAINED_EARNINGS', 'الأرباح المحتجزة — مقابل الأرصدة الافتتاحية');
+          journalId = await postJournal(client, {
+            branchId,
+            journalType: 2,
+            journalDate: new Date().toISOString().slice(0, 10),
+            description: `رصيد افتتاحي — ${name}`,
+            sourceType: 'opening_balance',
+            sourceId: accountId,
+            currencyCode: String(dto.currencyCode ?? 'EGP').trim().toUpperCase(),
+            exchangeRate: dto.exchangeRate === undefined || dto.exchangeRate === null || dto.exchangeRate === ''
+              ? undefined : Number(dto.exchangeRate),
+            userId: user.userId,
+            ip,
+            lines: [
+              { accountId: glAccountId!, debit: opening, description: 'رصيد افتتاحي — خزينة' },
+              { accountId: equity.accountId, credit: opening, description: 'رصيد افتتاحي — مقابل' },
+            ],
+          });
+        }
+
+        await logActivity(client, { userId: user.userId, branchId, action: 'cash.account.create',
+          entity: 'cash_account', entityId: String(accountId),
+          details: journalId ? `${name} — رصيد افتتاحي ${opening} بقيد #${journalId}` : name, ip });
+        return { cashAccountId: accountId, journalId };
+      });
+    } catch (err: any) {
+      // Concurrent duplicate submission with the same idempotency key: the
+      // unique index picked a winner — return its account, create nothing.
+      if (key && err?.code === '23505') {
+        const found = await this.db.one<{ cash_account_id: number }>(
+          'SELECT cash_account_id FROM cash_accounts WHERE branch_id = $1::int AND client_request_id = $2',
+          [branchId, key],
+        );
+        if (found) return { cashAccountId: Number(found.cash_account_id), duplicate: true };
+      }
+      throw err;
+    }
   }
 
   async updateAccount(id: number, dto: any) {
