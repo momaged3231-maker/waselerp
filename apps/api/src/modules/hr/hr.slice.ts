@@ -489,27 +489,66 @@ export class HrService {
   }
 
   async createSalaryPay(dto: any, user: AuthUser, branchId: number) {
+    // DAA-19 — a manually created salary must carry its accrual journal in the
+    // same transaction (mirroring generatePayroll), otherwise payPayroll would
+    // debit SALARY_PAYABLE with no prior credit and the expense never records.
+    // Status is forced to draft (1): "paid" is reachable only via payPayroll.
     const periodMonth = String(dto.periodMonth ?? '').length === 7
       ? monthStart(String(dto.periodMonth)) : dto.periodMonth;
-    const netPay = round2(
-      Number(dto.basicSalary ?? 0) + Number(dto.allowances ?? 0) + Number(dto.overtimeAmount ?? 0)
-      + Number(dto.bonus ?? 0) - Number(dto.deductions ?? 0)
-      - Number(dto.insuranceEmployee ?? 0) - Number(dto.advanceDeduction ?? 0),
-    );
-    const row = await this.db.one<any>(
-      `INSERT INTO salary_pays (employee_id, branch_id, period_month, basic_salary, allowances,
-              overtime_amount, deductions, bonus, insurance_employee, insurance_employer,
-              advance_deduction, gross_pay, net_pay, status, created_by)
-       VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-       RETURNING salary_pay_id AS "salaryPayId"`,
-      [dto.employeeId, branchId, periodMonth, dto.basicSalary ?? 0, dto.allowances ?? 0,
-       dto.overtimeAmount ?? 0, dto.deductions ?? 0, dto.bonus ?? 0,
-       dto.insuranceEmployee ?? 0, dto.insuranceEmployer ?? 0, dto.advanceDeduction ?? 0,
-       dto.grossPay ?? (Number(dto.basicSalary ?? 0) + Number(dto.allowances ?? 0)
-         + Number(dto.overtimeAmount ?? 0) + Number(dto.bonus ?? 0)),
-       netPay, dto.status ?? 1, user.userId],
-    );
-    return { ...row, netPay };
+    const basic = round2(Number(dto.basicSalary ?? 0));
+    const allowances = round2(Number(dto.allowances ?? 0));
+    const overtime = round2(Number(dto.overtimeAmount ?? 0));
+    const bonus = round2(Number(dto.bonus ?? 0));
+    const deductions = round2(Number(dto.deductions ?? 0));
+    const insEmp = round2(Number(dto.insuranceEmployee ?? 0));
+    const insEr = round2(Number(dto.insuranceEmployer ?? 0));
+    const advDed = round2(Number(dto.advanceDeduction ?? 0));
+    const gross = round2(basic + allowances + overtime + bonus);
+    const netPay = round2(gross - deductions - insEmp - advDed);
+
+    return this.db.transaction(async (client) => {
+      const inserted = await client.query<{ salary_pay_id: number }>(
+        `INSERT INTO salary_pays (employee_id, branch_id, period_month, basic_salary, allowances,
+                overtime_amount, deductions, bonus, insurance_employee, insurance_employer,
+                advance_deduction, gross_pay, net_pay, status, created_by)
+         VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,1,$14)
+         RETURNING salary_pay_id`,
+        [dto.employeeId, branchId, periodMonth, basic, allowances, overtime, deductions, bonus,
+         insEmp, insEr, advDed, dto.grossPay ?? gross, netPay, user.userId],
+      );
+      const salaryPayId = Number(inserted.rows[0].salary_pay_id);
+
+      let glJournalId: number | null = null;
+      if (gross > 0 && netPay > 0) {
+        const salaryAccount = await requireMapping(client, 'SALARY_EXPENSE', 'مصروف المرتبات');
+        const payableAccount = await requireMapping(client, 'SALARY_PAYABLE', 'مرتبات مستحقة');
+        const lines: any[] = [
+          { accountId: salaryAccount.accountId, debit: round2(gross + insEr), description: 'استحقاق مرتب يدوي' },
+          { accountId: payableAccount.accountId, credit: netPay, description: 'صافي مستحق' },
+        ];
+        if (deductions > 0) {
+          const deductionAccount = await requireMapping(client, 'SALARY_DEDUCTION', 'خصومات وغرامات');
+          lines.push({ accountId: deductionAccount.accountId, credit: deductions, description: 'خصومات' });
+        }
+        if (advDed > 0) {
+          const advanceAccount = await requireMapping(client, 'EMPLOYEE_ADVANCE', 'سلف الموظفين');
+          lines.push({ accountId: advanceAccount.accountId, credit: advDed, description: 'خصم سلف' });
+        }
+        if (insEmp + insEr > 0) {
+          const insuranceAccount = await requireMapping(client, 'INSURANCE_PAYABLE', 'تأمينات مستحقة');
+          lines.push({ accountId: insuranceAccount.accountId, credit: round2(insEmp + insEr), description: 'تأمينات' });
+        }
+        glJournalId = await postJournal(client, {
+          branchId, journalDate: String(periodMonth).slice(0, 10),
+          description: `استحقاق مرتب يدوي — ${String(periodMonth).slice(0, 7)}`,
+          sourceType: 'salary_pay', sourceId: salaryPayId, userId: user.userId, autoBalance: true,
+          lines,
+        });
+        await client.query('UPDATE salary_pays SET gl_journal_id = $2 WHERE salary_pay_id = $1', [salaryPayId, glJournalId]);
+      }
+
+      return { salaryPayId, netPay, glJournalId };
+    });
   }
 
   /**
@@ -831,7 +870,8 @@ export class HrService {
       const cashGl = await cashAccountGlId(client, cashAccountId);
       if (!cashGl) throw new BadRequestException('صندوق الصرف غير مربوط بحساب محاسبي');
       const rows = await client.query<any>(
-        `SELECT salary_pay_id AS "salaryPayId", net_pay AS "netPay", period_month AS "periodMonth", branch_id AS "branchId"
+        `SELECT salary_pay_id AS "salaryPayId", net_pay AS "netPay", period_month AS "periodMonth", branch_id AS "branchId",
+                gl_journal_id AS "glJournalId"
            FROM salary_pays
           WHERE status = 1
             AND ($1::int = 0 OR branch_id = $1::int)
@@ -841,6 +881,15 @@ export class HrService {
         [branchId, period, ids],
       );
       if (!rows.rows.length) throw new BadRequestException('لا توجد مرتبات مسودة للصرف');
+      // DAA-19 — payment is accepted only for rows that carry their accrual
+      // journal. Paying an unaccrued row would debit SALARY_PAYABLE against
+      // an expense that was never recorded.
+      const unaccrued = rows.rows.filter((r: any) => !r.glJournalId);
+      if (unaccrued.length) {
+        throw new BadRequestException(
+          `توجد مرتبات بلا استحقاق محاسبي مرحّل (أرقام: ${unaccrued.map((r: any) => r.salaryPayId).join(', ')}) — ولّد الاستحقاق أولًا ثم اصرف`,
+        );
+      }
       let paid = 0;
       let total = 0;
       for (const row of rows.rows) {
@@ -861,6 +910,13 @@ export class HrService {
                   payment_journal_id = $3, paid_by = $4
             WHERE salary_pay_id = $1`,
           [row.salaryPayId, cashAccountId, journalId, user.userId],
+        );
+        // DAA-22 (same flow) — mirror the GL cash credit with an operational
+        // drawer transaction so expected cash agrees with the ledger.
+        await client.query(
+          `INSERT INTO cash_transactions (branch_id, cash_account_id, direction, amount, transaction_date, description, created_by)
+           VALUES ($1,$2,2,$3,CURRENT_DATE,$4,$5)`,
+          [Number(row.branchId), cashAccountId, net, `صرف مرتبات ${String(row.periodMonth).slice(0, 7)}`, user.userId],
         );
         paid += 1;
         total = round2(total + net);
@@ -896,7 +952,19 @@ export class HrService {
   }
 
   async updateSalaryPayStatus(id: number, status: number) {
+    // DAA-20 — "paid" is reachable only through payPayroll, which posts the
+    // payment journal. A bare status flip recorded paid money that never moved.
     if (![1, 2].includes(Number(status))) throw new BadRequestException('حالة المرتب غير صحيحة');
+    if (Number(status) === 2) {
+      throw new BadRequestException('الحالة «مدفوع» تتم فقط عبر صرف المرتبات الذي ينشئ قيد الصرف');
+    }
+    const row = await this.db.one<any>(
+      'SELECT status, payment_journal_id AS "paymentJournalId" FROM salary_pays WHERE salary_pay_id = $1', [id],
+    );
+    if (!row) throw new BadRequestException('المرتب غير موجود');
+    if (row.paymentJournalId) {
+      throw new BadRequestException('مرتب مدفوع بقيد صرف — استخدم القيد العكسي للتراجع بدل تغيير الحالة');
+    }
     await this.db.query(`UPDATE salary_pays SET status = $2 WHERE salary_pay_id = $1`, [id, status]);
     return { salaryPayId: id, status };
   }
