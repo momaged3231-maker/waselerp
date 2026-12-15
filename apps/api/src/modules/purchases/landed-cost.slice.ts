@@ -229,14 +229,20 @@ export class LandedCostService {
         }
         // Trace movement (qty 0 — value adjustment only). DAA-13: move_date is
         // the document date — the same `date` as the journal below.
-        await client.query(
+        const traceInsert = await client.query(
           `INSERT INTO stock_movements
              (branch_id, warehouse_id, item_id, unit_id, move_type, move_date, quantity, unit_cost,
               reference_type, reference_id, reference_no, period_id, notes, created_by)
-           VALUES ($1,$2,$3,$4,12,$11::timestamptz,0,$5,6,$6,$7,$8,$9,$10)`,
+           VALUES ($1,$2,$3,$4,12,$11::timestamptz,0,$5,6,$6,$7,$8,$9,$10)
+           RETURNING xmin::text AS xmin, pg_current_xact_id()::text AS top_id`,
           [branchId, warehouseId, agg.itemId, Number(itemRow.rows[0].base_unit_id), perUnitDelta, docId, docNo,
             receipt.period_id ?? null, `تكلفة واصلة ${docNo}`, user.userId, date],
         );
+        // DAA-14b guard (same rule as applyMovement): the trace movement must
+        // be written by the top-level transaction, never a subtransaction.
+        if (traceInsert.rows[0]?.xmin !== traceInsert.rows[0]?.top_id) {
+          throw new BadRequestException('تنفيذ حركة مخزون داخل معاملة فرعية (SAVEPOINT) غير مسموح — يجب أن تتم الحركة في المعاملة الرئيسية لضمان صحة تسوية الجرد الزمنية (DAA-14b)');
+        }
         agg.onHand = onHand;
         agg.perUnitDelta = perUnitDelta;
         agg.invShare = invShare;

@@ -190,11 +190,12 @@ export async function applyMovement(client: PoolClient, input: MovementInput): P
     }
   }
 
-  await client.query(
+  const inserted = await client.query(
     `INSERT INTO stock_movements
        (branch_id, warehouse_id, item_id, unit_id, move_type, move_date, quantity, unit_cost,
         reference_type, reference_id, reference_no, period_id, serial_no, expiry_date, notes, created_by)
-     VALUES ($1,$2,$3,$4,$5, COALESCE($16::timestamptz, now()), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+     VALUES ($1,$2,$3,$4,$5, COALESCE($16::timestamptz, now()), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+     RETURNING xmin::text AS xmin, pg_current_xact_id()::text AS top_id`,
     [
       input.branchId, input.warehouseId, input.itemId, baseUnitId, MOVE_CODE[input.moveType],
       signed, input.unitCost, input.referenceType, input.referenceId ?? null, input.referenceNo ?? null,
@@ -202,6 +203,15 @@ export async function applyMovement(client: PoolClient, input: MovementInput): P
       input.userId ?? null, input.movementDate ?? null,
     ],
   );
+  // DAA-14b guard: the row's xmin must be the TOP-LEVEL transaction id. Inside
+  // a SAVEPOINT/subtransaction xmin is a subxid, which pg snapshots never list
+  // in xip — the stock-count temporal cutoff would silently miss this movement
+  // (proven). Fail loudly instead of corrupting a future count. No caller may
+  // wrap applyMovement in a savepoint (audited: the only SAVEPOINT in the
+  // codebase is the E3 bank-expense journal batch, which moves no stock).
+  if (inserted.rows[0]?.xmin !== inserted.rows[0]?.top_id) {
+    throw new BadRequestException('تنفيذ حركة مخزون داخل معاملة فرعية (SAVEPOINT) غير مسموح — يجب أن تتم الحركة في المعاملة الرئيسية لضمان صحة تسوية الجرد الزمنية (DAA-14b)');
+  }
 
   await client.query(
     `INSERT INTO item_warehouse_qty (item_id, warehouse_id, unit_id, on_hand_qty, avg_cost, last_move_at)
