@@ -467,6 +467,7 @@ export class StockCountService {
           referenceId: id,
           referenceNo: count.count_no,
           userId: user.userId,
+          movementDate: asIsoDate(count.count_date), // DAA-13: same date as the count journal
           notes: `تسوية جرد ${count.count_no}`,
         });
       }

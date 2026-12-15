@@ -12,6 +12,7 @@ import {
   assertPeriodOpen, cashAccountGlId, postJournal, requireMapping, voidJournal,
 } from '../../common/posting';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
+import { asIsoDate } from '../../common/dates';
 
 /**
  * Maintenance Centers (إدارة مراكز الصيانة) — P8.
@@ -716,6 +717,7 @@ export class MaintenanceService {
             branchId, warehouseId, itemId, unitId: baseUnitId, moveType: 'adjustmentOut',
             quantity: diff, unitCost: unitCost > 0 ? unitCost : Number(item.cost_price ?? 0),
             referenceType: 4, referenceId: id, referenceNo: ticket.ticket_no,
+            movementDate: asIsoDate(ticket.created_at), // DAA-13: ticket business date
             notes: 'قطع غيار صيانة', userId: user.userId, baseUnitId,
           });
         } else if (diff < 0 && warehouseId) {
@@ -723,6 +725,7 @@ export class MaintenanceService {
             branchId, warehouseId, itemId, unitId: baseUnitId, moveType: 'adjustment',
             quantity: -diff, unitCost: currentMap.get(itemId)?.unitCost ?? unitCost,
             referenceType: 4, referenceId: id, referenceNo: ticket.ticket_no,
+            movementDate: asIsoDate(ticket.created_at), // DAA-13
             notes: 'استرجاع قطع غيار صيانة', userId: user.userId, baseUnitId,
           });
         }

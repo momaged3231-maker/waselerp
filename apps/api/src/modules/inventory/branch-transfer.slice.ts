@@ -466,6 +466,7 @@ const outSerial = await this.db.nextNumber(client, `stockvoucher:${Number(t.from
           referenceId: id,
           referenceNo: t.transfer_no,
           userId: user.userId,
+          movementDate: date, // DAA-13: same transfer date as the issue journal
           notes: `تحويل بين فروع ${t.transfer_no} — خارج`,
         });
 
@@ -577,6 +578,7 @@ const outSerial = await this.db.nextNumber(client, `stockvoucher:${Number(t.from
           referenceId: id,
           referenceNo: t.transfer_no,
           userId: user.userId,
+          movementDate: date, // DAA-13: same transfer date as the receive journal
           notes: `تحويل بين فروع ${t.transfer_no} — وارد`,
         });
 
@@ -664,6 +666,7 @@ const outSerial = await this.db.nextNumber(client, `stockvoucher:${Number(t.from
           referenceId: id,
           referenceNo: t.transfer_no,
           userId: user.userId,
+          movementDate: date, // DAA-13: same date as the cancel journal
           notes: `إلغاء تحويل بين فروع ${t.transfer_no}`,
         });
       }

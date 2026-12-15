@@ -227,14 +227,15 @@ export class LandedCostService {
             [agg.itemId, warehouseId, Number(itemRow.rows[0].base_unit_id)],
           );
         }
-        // Trace movement (qty 0 — value adjustment only).
+        // Trace movement (qty 0 — value adjustment only). DAA-13: move_date is
+        // the document date — the same `date` as the journal below.
         await client.query(
           `INSERT INTO stock_movements
              (branch_id, warehouse_id, item_id, unit_id, move_type, move_date, quantity, unit_cost,
               reference_type, reference_id, reference_no, period_id, notes, created_by)
-           VALUES ($1,$2,$3,$4,12,now(),0,$5,6,$6,$7,$8,$9,$10)`,
+           VALUES ($1,$2,$3,$4,12,$11::timestamptz,0,$5,6,$6,$7,$8,$9,$10)`,
           [branchId, warehouseId, agg.itemId, Number(itemRow.rows[0].base_unit_id), perUnitDelta, docId, docNo,
-            receipt.period_id ?? null, `تكلفة واصلة ${docNo}`, user.userId],
+            receipt.period_id ?? null, `تكلفة واصلة ${docNo}`, user.userId, date],
         );
         agg.onHand = onHand;
         agg.perUnitDelta = perUnitDelta;

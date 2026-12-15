@@ -309,6 +309,7 @@ export class PurchaseReceiptService {
             referenceId: receiptId,
             referenceNo: receiptNo,
             periodId,
+            movementDate: receiptDate, // DAA-13: same date as the GRN journal below
             serialNo: line.serialNo,
             expiryDate: line.expiryDate,
             userId: user.userId,

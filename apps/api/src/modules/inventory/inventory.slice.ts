@@ -7,6 +7,7 @@ import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../co
 import { postJournal, requireMapping } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { getSetting } from '../../common/settings';
+import { asIsoDate } from '../../common/dates';
 import { Request } from 'express';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { LiveEventsService } from '../events/live-events.service';
@@ -276,6 +277,7 @@ export class InventoryService {
           dto.operationDate ?? null, dto.notes ?? null, user.userId],
       );
       const operationId = Number(operation.rows[0].stock_operation_id);
+      const operationDateIso = asIsoDate(dto.operationDate) ?? new Date().toISOString().slice(0, 10); // DAA-13
 
       for (const line of dto.lines) {
         const baseExpected = await toBaseUnits(client, line.itemId, line.unitId, Number(line.expectedQty ?? 0));
@@ -298,11 +300,13 @@ export class InventoryService {
             branchId, warehouseId: dto.fromWarehouseId, itemId: line.itemId, unitId: line.unitId,
             moveType: 'transferOut', quantity: baseActual, unitCost: transferCost,
             referenceType: 2, referenceId: operationId, referenceNo: operationNo, userId: user.userId,
+            movementDate: operationDateIso,
           });
           await applyMovement(client, {
             branchId, warehouseId: dto.toWarehouseId, itemId: line.itemId, unitId: line.unitId,
             moveType: 'transferIn', quantity: baseActual, unitCost: transferCost,
             referenceType: 2, referenceId: operationId, referenceNo: operationNo, userId: user.userId,
+            movementDate: operationDateIso,
           });
         } else if (dto.operationType === 2) {
           const warehouseId = dto.fromWarehouseId ?? dto.toWarehouseId;
@@ -311,7 +315,7 @@ export class InventoryService {
               branchId, warehouseId, itemId: line.itemId, unitId: line.unitId,
               moveType: diff > 0 ? 'countGain' : 'countLoss', quantity: Math.abs(diff),
               unitCost: Number(line.unitCost ?? 0), referenceType: 2, referenceId: operationId,
-              referenceNo: operationNo, userId: user.userId,
+              referenceNo: operationNo, userId: user.userId, movementDate: operationDateIso,
               expiryDate: line.expiryDate ?? null, ip,
             });
           }
@@ -323,7 +327,7 @@ export class InventoryService {
               branchId, warehouseId, itemId: line.itemId, unitId: line.unitId,
               moveType: diff > 0 ? 'adjustment' : 'adjustmentOut', quantity: Math.abs(diff),
               unitCost: Number(line.unitCost ?? 0), referenceType: 2, referenceId: operationId,
-              referenceNo: operationNo, userId: user.userId,
+              referenceNo: operationNo, userId: user.userId, movementDate: operationDateIso,
               expiryDate: line.expiryDate ?? null, ip,
             });
           }

@@ -35,6 +35,17 @@ export interface MovementInput {
   referenceId?: number | null;
   referenceNo?: string | null;
   periodId?: number | null;
+  /**
+   * DAA-13 — the COMMERCIAL date of the movement (YYYY-MM-DD). Callers must
+   * pass the source document's business date — exactly the journalDate of the
+   * journal posted by the same flow — so stock reports and the GL agree by
+   * period. Movement COST sequencing is unaffected: averages still evolve in
+   * posting (transaction) order, never restated by backdating (see DAA-12
+   * lock at approval). Execution time remains in created_at (default now()).
+   * Omitted = posting day. Future dates are accepted iff the paired journal
+   * accepts them — document-date consistency is the policy, uniformly.
+   */
+  movementDate?: string | null;
   serialNo?: string | null;
   expiryDate?: string | null;
   notes?: string | null;
@@ -183,12 +194,12 @@ export async function applyMovement(client: PoolClient, input: MovementInput): P
     `INSERT INTO stock_movements
        (branch_id, warehouse_id, item_id, unit_id, move_type, move_date, quantity, unit_cost,
         reference_type, reference_id, reference_no, period_id, serial_no, expiry_date, notes, created_by)
-     VALUES ($1,$2,$3,$4,$5, now(), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+     VALUES ($1,$2,$3,$4,$5, COALESCE($16::timestamptz, now()), $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       input.branchId, input.warehouseId, input.itemId, baseUnitId, MOVE_CODE[input.moveType],
       signed, input.unitCost, input.referenceType, input.referenceId ?? null, input.referenceNo ?? null,
       input.periodId ?? null, input.serialNo ?? null, input.expiryDate ?? null, input.notes ?? null,
-      input.userId ?? null,
+      input.userId ?? null, input.movementDate ?? null,
     ],
   );
 

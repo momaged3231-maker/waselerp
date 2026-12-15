@@ -422,6 +422,7 @@ export class StockVoucherService {
           referenceId: id,
           referenceNo: voucher.voucher_no,
           userId: user.userId,
+          movementDate: asIsoDate(voucher.voucher_date), // DAA-13: same date as the voucher journal
           notes: `أذن مخزن ${voucher.voucher_no}`,
         });
 

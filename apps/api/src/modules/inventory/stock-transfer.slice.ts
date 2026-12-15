@@ -353,6 +353,7 @@ export class StockTransferService {
           referenceId: id,
           referenceNo: outNo,
           userId: user.userId,
+          movementDate: asIsoDate(transfer.transfer_date), // DAA-13
           notes: `تحويل غير مباشر خارج ${transfer.transfer_no}`,
         });
 
@@ -461,6 +462,7 @@ export class StockTransferService {
           referenceId: id,
           referenceNo: inNo,
           userId: user.userId,
+          movementDate: asIsoDate(transfer.transfer_date), // DAA-13
           notes: `تحويل غير مباشر وارد ${transfer.transfer_no}`,
         });
 

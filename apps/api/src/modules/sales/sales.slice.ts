@@ -1465,6 +1465,7 @@ export class SalesService {
             referenceId: invoiceId,
             referenceNo: invoiceNo,
             periodId,
+            movementDate: businessDate, // DAA-13: same business date as the journal below
             preserveAvgCost: isReturn,
             serialNo: line.serialNo,
             expiryDate: line.expiryDate,
