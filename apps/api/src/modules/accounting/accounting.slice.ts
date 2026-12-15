@@ -6,7 +6,7 @@ import { Request, Response } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
 import { PoolClient } from 'pg';
-import { postJournal, requireMapping, resolveMapping, voidJournal, reverseJournal, JournalLineInput } from '../../common/posting';
+import { postJournal, assertPeriodOpen, requireMapping, resolveMapping, voidJournal, reverseJournal, JournalLineInput } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { assertClientRequestId } from '../../common/settings';
 import { asIsoDate } from '../../common/dates';
@@ -368,7 +368,19 @@ export class AccountingService {
     });
   }
 
-  async postJournalById(id: number, user: AuthUser, ip: string) {
+  async postJournalById(id: number, user: AuthUser, ip: string, dto?: any) {
+    // DAA-28: posting a draft must re-check the period AT POSTING TIME using
+    // the journal's own date — a draft created while its period was open must
+    // not flip to posted after the period was closed/manually locked. The
+    // only exception mirrors createJournal: accounting.backpost + reason.
+    const backpostReason = String(dto?.backpostReason ?? '').trim();
+    if (backpostReason) {
+      if (!user.permissions.includes('accounting.backpost')) {
+        throw new ForbiddenException('ترحيل قيد إلى فترة مقفلة يتطلب صلاحية accounting.backpost — غير مصرح لك');
+      }
+    } else if (String(dto?.backpostReason ?? '') !== '') {
+      throw new BadRequestException('backpostReason يجب أن يكون نصًا غير فارغ');
+    }
     return this.db.transaction(async (client) => {
       const header = await client.query<any>(
         'SELECT * FROM gl_journals WHERE journal_id = $1::bigint FOR UPDATE',
@@ -386,11 +398,34 @@ export class AccountingService {
       if (debit <= 0 || Math.abs(debit - credit) > 0.005) {
         throw new BadRequestException('القيد غير متوازن ولا يمكن ترحيله');
       }
+      const branchId = Number(header.rows[0].branch_id);
+      const journalDate = asIsoDate(header.rows[0].journal_date) ?? new Date().toISOString().slice(0, 10);
+      const resolvedPeriodId = await assertPeriodOpen(client, branchId, journalDate, {
+        backpostReason: backpostReason || null,
+        backpostUserId: user.userId,
+      });
+      if (resolvedPeriodId !== null) {
+        // Atomicity vs a concurrent closeMonth: it holds the period row
+        // FOR UPDATE from its first read. Locking the same row here makes us
+        // either wait-and-see-closed (reject) or win-and-post-before-close.
+        const { rows: periodRows } = await client.query<any>(
+          'SELECT period_id, name, is_closed, manual_lock FROM periods WHERE period_id = $1::int FOR UPDATE',
+          [resolvedPeriodId],
+        );
+        const period = periodRows[0];
+        if (period?.is_closed && !backpostReason) {
+          throw new BadRequestException(`الفترة المحاسبية «${period.name}» مقفلة ولا تقبل ترحيل جديد`);
+        }
+        if (period?.manual_lock && !backpostReason) {
+          throw new BadRequestException(`الفترة «${period.name}» مقفولة إداريًا ولا تقبل ترحيل قيود — أزل القفلة الإدارية أولًا`);
+        }
+      }
       await client.query(
         `UPDATE gl_journals SET status = 2, posted_at = now(),
-                total_debit = $2::numeric, total_credit = $3::numeric
+                total_debit = $2::numeric, total_credit = $3::numeric,
+                period_id = $4::int
           WHERE journal_id = $1::bigint`,
-        [id, debit, credit],
+        [id, debit, credit, resolvedPeriodId ?? header.rows[0].period_id ?? null],
       );
       await logActivity(client, { userId: user.userId, branchId: Number(header.rows[0].branch_id),
         action: 'gl.journal.post', entity: 'gl_journal', entityId: String(id), details: 'ترحيل قيد', ip });
@@ -2684,9 +2719,9 @@ export class AccountingController {
 
   @RequirePermissions('accounting.post')
   @Post('journals/:id/post')
-  postJournal(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @Req() req: Request) {
+  postJournal(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @Req() req: Request) {
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
-    return this.service.postJournalById(id, user, ip);
+    return this.service.postJournalById(id, user, ip, dto ?? {});
   }
 
   @RequirePermissions('accounting.post')
