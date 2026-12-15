@@ -2256,8 +2256,9 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     const damageVoucher = await call('POST', '/stock-vouchers', {
       warehouseId, voucherType: 3, voucherDate, notes: 'regression date check',
     });
+    // DAA-12: damage (تالف) lines take the locked warehouse average at approval — no manual unitCost.
     await call('POST', `/stock-vouchers/${damageVoucher.stockVoucherId}/lines`, {
-      itemId: itemA.itemId, unitId: 1, quantity: 1, unitCost: 5, notes: 'regression',
+      itemId: itemA.itemId, unitId: 1, quantity: 1, notes: 'regression',
     });
     const damageApproved = await call('POST', `/stock-vouchers/${damageVoucher.stockVoucherId}/approve`, {});
     if (damageApproved.journalId) {

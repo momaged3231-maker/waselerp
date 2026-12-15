@@ -6,7 +6,8 @@ import { PoolClient } from 'pg';
 import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
-import { applyMovement, getWarehouseCost, toBaseUnits } from '../../common/stock';
+import { applyMovement, getWarehouseCost, lockWarehouseAverageCost, toBaseUnits } from '../../common/stock';
+import { getBooleanSetting } from '../../common/settings';
 import { postJournal, resolveMapping } from '../../common/posting';
 import { asIsoDate } from '../../common/dates';
 import { logActivity } from '../../common/audit';
@@ -174,7 +175,9 @@ export class StockVoucherService {
         itemId: Number(item.item_id),
         unitId: Number(item.base_unit_id),
         quantity: qty,
-        unitCost: idxCost >= 0 && cols[idxCost] ? Number(cols[idxCost]) : 0,
+        // DAA-12: a CSV unit_cost is a declared cost only for incoming/opening
+        // vouchers; outgoing/damage lines always cost at the locked average.
+        unitCost: (voucherType === 1 || voucherType === 4) && idxCost >= 0 && cols[idxCost] ? Number(cols[idxCost]) : 0,
         serialNo: idxSerial >= 0 ? cols[idxSerial] || null : null,
         expiryDate: idxExpiry >= 0 ? cols[idxExpiry] || null : null,
       });
@@ -201,7 +204,7 @@ export class StockVoucherService {
 
   private async draftHeader(id: number) {
     const row = await this.db.one<any>(
-      'SELECT stock_voucher_id, warehouse_id, status FROM stock_vouchers WHERE stock_voucher_id = $1::bigint',
+      'SELECT stock_voucher_id, warehouse_id, voucher_type, status FROM stock_vouchers WHERE stock_voucher_id = $1::bigint',
       [id],
     );
     if (!row) throw new BadRequestException('أذن المخزن غير موجود');
@@ -210,9 +213,23 @@ export class StockVoucherService {
     return row;
   }
 
+  /**
+   * DAA-12 — outgoing (صادر) and damage (تالف) vouchers leave the warehouse at
+   * the moving-average cost locked AT APPROVAL, never at a line-add snapshot
+   * or a manual cost (same policy as stock transfers, P4-3). Incoming (وارد)
+   * and opening (افتتاحي) vouchers ADD stock at a declared cost, so a manual
+   * unitCost stays legitimate for those two types only.
+   */
+  private assertNoManualCost(voucherType: number, dto: any) {
+    if ((voucherType === 2 || voucherType === 3) && dto.unitCost != null && Number(dto.unitCost) > 0) {
+      throw new BadRequestException('تكلفة إذن الصادر/التالف تُحسب تلقائيًا من متوسط تكلفة المخزن لحظة الاعتماد — لا يجوز تمرير تكلفة يدوية (أي تصحيح استثنائي يتم عبر تسوية جرد بصلاحية مستقلة وسبب موثق)');
+    }
+  }
+
   /** Adds a line to a draft voucher. Same item + same unit merges quantities. */
   async addLine(id: number, dto: any) {
     const header = await this.draftHeader(id);
+    this.assertNoManualCost(Number(header.voucher_type), dto);
     const itemId = Number(dto.itemId);
     if (!itemId) throw new BadRequestException('اختر الصنف');
     const quantity = Number(dto.quantity ?? 0);
@@ -267,7 +284,9 @@ export class StockVoucherService {
 
   /** Edits the quantity of a line. */
   async updateLine(id: number, lineId: number, dto: any) {
-    await this.draftHeader(id);
+    const header = await this.draftHeader(id);
+    this.assertNoManualCost(Number(header.voucher_type), dto);
+    const costLocked = Number(header.voucher_type) === 2 || Number(header.voucher_type) === 3;
     return this.db.transaction(async (client) => {
       const line = await client.query<any>(
         'SELECT * FROM stock_voucher_lines WHERE stock_voucher_line_id = $1::bigint AND stock_voucher_id = $2::bigint',
@@ -276,13 +295,24 @@ export class StockVoucherService {
       if (!line.rows.length) throw new BadRequestException('السطر غير موجود');
       const quantity = Number(dto.quantity ?? line.rows[0].quantity);
       if (quantity <= 0) throw new BadRequestException('الكمية يجب أن تكون أكبر من صفر');
-      await client.query(
-        `UPDATE stock_voucher_lines
-            SET quantity = $2::numeric, unit_cost = COALESCE($3, unit_cost),
-                notes = COALESCE($4, notes)
-          WHERE stock_voucher_line_id = $1::bigint`,
-        [lineId, quantity, dto.unitCost ?? null, dto.notes ?? null],
-      );
+      if (costLocked) {
+        // DAA-12: unit_cost of outgoing/damage lines is system-derived at
+        // approval — never writable here (a stale 0 would also wipe it).
+        await client.query(
+          `UPDATE stock_voucher_lines
+              SET quantity = $2::numeric, notes = COALESCE($3, notes)
+            WHERE stock_voucher_line_id = $1::bigint`,
+          [lineId, quantity, dto.notes ?? null],
+        );
+      } else {
+        await client.query(
+          `UPDATE stock_voucher_lines
+              SET quantity = $2::numeric, unit_cost = COALESCE($3, unit_cost),
+                  notes = COALESCE($4, notes)
+            WHERE stock_voucher_line_id = $1::bigint`,
+          [lineId, quantity, dto.unitCost ?? null, dto.notes ?? null],
+        );
+      }
       return { lineId, quantity };
     });
   }
@@ -321,9 +351,56 @@ export class StockVoucherService {
       let netValue = 0;
       const journalLines: any[] = [];
 
+      // DAA-12 — for outgoing/damage vouchers the authoritative cost is the
+      // warehouse moving average re-read HERE under row lock (same policy as
+      // stock transfers), never the line-add snapshot. Same item on several
+      // lines gets ONE locked average. Incoming/opening keep their declared
+      // line cost. When negative stock is allowed, lockWarehouseAverageCost's
+      // quantity check must not block, so the average is read locked without
+      // the availability throw (applyMovement still enforces its own rules).
+      const costByItem = new Map<number, number>();
+      if (voucherType === 2 || voucherType === 3) {
+        const requiredByItem = new Map<number, number>();
+        for (const line of lines.rows) {
+          const itemId = Number(line.item_id);
+          requiredByItem.set(itemId, round6((requiredByItem.get(itemId) ?? 0) + round6(Number(line.quantity))));
+        }
+        const allowNegative = await getBooleanSetting(client, 'AllowNegativeStock', false);
+        for (const itemId of [...requiredByItem.keys()].sort((a, b) => a - b)) {
+          if (!allowNegative) {
+            const locked = await lockWarehouseAverageCost(client, itemId, Number(voucher.warehouse_id), requiredByItem.get(itemId)!);
+            costByItem.set(itemId, locked.unitCost);
+          } else {
+            const itemRow = await client.query<any>(
+              'SELECT base_unit_id, cost_price FROM items WHERE item_id = $1',
+              [itemId],
+            );
+            if (!itemRow.rows.length) throw new BadRequestException(`الصنف غير موجود (id ${itemId})`);
+            const { rows } = await client.query<{ avg_cost: string }>(
+              `SELECT avg_cost FROM item_warehouse_qty
+                WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int
+                FOR UPDATE`,
+              [itemId, Number(voucher.warehouse_id), Number(itemRow.rows[0].base_unit_id)],
+            );
+            costByItem.set(itemId, Number(rows[0]?.avg_cost ?? 0) || Number(itemRow.rows[0].cost_price ?? 0));
+          }
+        }
+        for (const line of lines.rows) {
+          const live = costByItem.get(Number(line.item_id))!;
+          if (Math.abs(Number(line.unit_cost) - live) > 1e-9) {
+            await client.query(
+              'UPDATE stock_voucher_lines SET unit_cost = $2::numeric WHERE stock_voucher_line_id = $1::bigint',
+              [line.stock_voucher_line_id, live],
+            );
+          }
+        }
+      }
+
       for (const line of lines.rows) {
         const qtyBase = round6(Number(line.quantity));
-        const unitCost = Number(line.unit_cost ?? 0);
+        const unitCost = (voucherType === 2 || voucherType === 3)
+          ? costByItem.get(Number(line.item_id))! // authoritative: locked average at approve
+          : Number(line.unit_cost ?? 0);
         const value = round2(qtyBase * unitCost);
 
         // Movement type and sign depend on the voucher type.
