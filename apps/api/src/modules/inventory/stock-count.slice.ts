@@ -20,8 +20,11 @@ const round6 = (value: number) => Math.round((Number(value) + Number.EPSILON) * 
  * Stock count (سند الجرد).
  *
  * A counting document that stays a draft while the warehouse is counted and
- * is applied to the stock only when it is approved. The expected quantity of
- * every line is a snapshot of the ledger balance taken when the line was added.
+ * is applied to the stock only when it is approved. Each line records its
+ * count moment (counted_at + movement cutoff, DAA-14); approval settles the
+ * difference against the book quantity AT THAT MOMENT, preserving movements
+ * recorded after the count. The line-add expected_qty is a provisional
+ * snapshot shown until approval.
  */
 @Injectable()
 export class StockCountService {
@@ -84,6 +87,7 @@ export class StockCountService {
               l.item_id AS "itemId", i.code AS "itemCode", i.name AS "itemName",
               l.unit_id AS "unitId", u.name AS "unitName",
               l.counted_qty AS "countedQty", l.expected_qty AS "expectedQty",
+              l.counted_at AS "countedAt",
               l.difference_qty AS "differenceQty", l.unit_cost AS "unitCost",
               (l.difference_qty * l.unit_cost) AS "differenceValue",
               l.expiry_date AS "expiryDate", l.notes
@@ -240,6 +244,11 @@ export class StockCountService {
       // The expected quantity is a snapshot of the ledger balance right now.
       const balance = await this.balanceIn(client, Number(header.warehouse_id), itemId, baseUnitId);
       const countedBase = await toBaseUnits(client, itemId, unitId, countedQty);
+      // DAA-14: the count moment = now, with the movement-id cutoff at this
+      // instant. Approval recomputes the book quantity AT this moment, so
+      // movements between the snapshot and the actual count are not swallowed
+      // into the applied difference.
+      const cutoff = await this.movementCutoff(client, Number(header.warehouse_id), itemId, baseUnitId);
 
       const existing = await client.query<any>(
         `SELECT stock_count_line_id, counted_qty, expected_qty, unit_id
@@ -253,8 +262,14 @@ export class StockCountService {
         const line = existing.rows[0];
         const newCounted = round6(Number(line.counted_qty) + countedBase);
         await client.query(
-          `UPDATE stock_count_lines SET counted_qty = $2::numeric WHERE stock_count_line_id = $1::bigint`,
-          [line.stock_count_line_id, newCounted],
+          `UPDATE stock_count_lines
+              SET counted_qty = $2::numeric,
+                  difference_qty = $3::numeric,
+                  counted_at = now(),
+                  counted_after_movement_id = $4::bigint
+            WHERE stock_count_line_id = $1::bigint`,
+          [line.stock_count_line_id, newCounted,
+            round6(newCounted - Number(line.expected_qty)), cutoff],
         );
         await this.recalculate(client, id);
         return { added: true, merged: true, countedQty: newCounted };
@@ -274,10 +289,10 @@ export class StockCountService {
       await client.query(
         `INSERT INTO stock_count_lines
            (stock_count_id, line_number, item_id, unit_id, counted_qty, expected_qty,
-            difference_qty, unit_cost, expiry_date, notes)
-         VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,$9::date,$10::text)`,
+            difference_qty, unit_cost, expiry_date, notes, counted_at, counted_after_movement_id)
+         VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,$9::date,$10::text, now(), $11::bigint)`,
         [id, Number(lineNo.rows[0].n), itemId, unitId, countedBase, balance,
-          round6(countedBase - balance), round2(cost), dto.expiryDate ?? null, dto.notes ?? null],
+          round6(countedBase - balance), round2(cost), dto.expiryDate ?? null, dto.notes ?? null, cutoff],
       );
       await this.recalculate(client, id);
       return { added: true, merged: false, countedQty: countedBase, expectedQty: balance };
@@ -286,19 +301,24 @@ export class StockCountService {
 
   /** Edits the counted quantity of a line and recalculates the difference. */
   async updateLine(id: number, lineId: number, dto: any) {
-    await this.draftHeader(id);
+    const header = await this.draftHeader(id);
     return this.db.transaction(async (client) => {
       const line = await client.query<any>(
-        'SELECT * FROM stock_count_lines WHERE stock_count_line_id = $1::bigint AND stock_count_id = $2::bigint',
+        'SELECT l.*, i.base_unit_id AS "baseUnitId" FROM stock_count_lines l JOIN items i ON i.item_id = l.item_id WHERE l.stock_count_line_id = $1::bigint AND l.stock_count_id = $2::bigint',
         [lineId, id],
       );
       if (!line.rows.length) throw new BadRequestException('السطر غير موجود');
       const countedQty = Number(dto.countedQty ?? line.rows[0].counted_qty);
+      // DAA-14: editing the counted quantity IS a (re)count — refresh the
+      // count moment and cutoff so approval compares against the book
+      // quantity at THIS moment, not at the original line snapshot.
+      const cutoff = await this.movementCutoff(client, Number(header.warehouse_id), Number(line.rows[0].item_id), Number(line.rows[0].baseUnitId));
       await client.query(
         `UPDATE stock_count_lines
-            SET counted_qty = $2::numeric, difference_qty = $3::numeric, notes = COALESCE($4, notes)
+            SET counted_qty = $2::numeric, difference_qty = $3::numeric, notes = COALESCE($4, notes),
+                counted_at = now(), counted_after_movement_id = $5::bigint
           WHERE stock_count_line_id = $1::bigint`,
-        [lineId, countedQty, round6(countedQty - Number(line.rows[0].expected_qty)), dto.notes ?? null],
+        [lineId, countedQty, round6(countedQty - Number(line.rows[0].expected_qty)), dto.notes ?? null, cutoff],
       );
       await this.recalculate(client, id);
       return { lineId, countedQty };
@@ -357,13 +377,14 @@ export class StockCountService {
         );
         const unitCost = await getWarehouseCost(client, Number(item.item_id), Number(header.warehouse_id));
         const cost = unitCost > 0 ? unitCost : Number(item.cost_price ?? 0);
+        const cutoff = await this.movementCutoff(client, Number(header.warehouse_id), Number(item.item_id), Number(item.base_unit_id));
         await client.query(
           `INSERT INTO stock_count_lines
              (stock_count_id, line_number, item_id, unit_id, counted_qty, expected_qty,
-              difference_qty, unit_cost, expiry_date, notes)
-           VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,NULL,$9::text)`,
+              difference_qty, unit_cost, expiry_date, notes, counted_at, counted_after_movement_id)
+           VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,NULL,$9::text, now(), $10::bigint)`,
           [id, Number(lineNo.rows[0].n), item.item_id, item.base_unit_id, countedBase, balance,
-            round6(countedBase - balance), round2(cost), item.name],
+            round6(countedBase - balance), round2(cost), item.name, cutoff],
         );
         added += 1;
       }
@@ -435,6 +456,56 @@ export class StockCountService {
       );
       if (!lines.rows.length) throw new BadRequestException('لا توجد أصناف في السند');
 
+      // DAA-14 — temporal settlement. The book quantity that matters is the
+      // one AT EACH LINE'S COUNT MOMENT, not the frozen line-add snapshot:
+      //   expected_at_count = current_balance
+      //     - SUM(quantity of movements recorded after the count cutoff)
+      // Movements before the count are inside the expected figure; movements
+      // after it stay on top of the counted quantity (never swallowed, never
+      // doubled). Balance rows are locked per item (sorted) BEFORE any
+      // adjustment movement is applied, which serializes against a concurrent
+      // stock movement: it either committed before our lock (inside both the
+      // balance and the sum, netting out) or applies afterwards on top of the
+      // adjusted balance. Legacy lines without counted_at keep their frozen
+      // expected_qty.
+      const effective = new Map<number, { expected: number; difference: number }>();
+      const temporalByItem = new Map<number, { baseUnitId: number; current: number }>();
+      const temporalItemIds = [...new Set(lines.rows.filter((l: any) => l.counted_at).map((l: any) => Number(l.item_id)))].sort((a, b) => a - b);
+      for (const itemId of temporalItemIds) {
+        const itemRow = await client.query<any>('SELECT base_unit_id FROM items WHERE item_id = $1', [itemId]);
+        const baseUnitId = Number(itemRow.rows[0]?.base_unit_id ?? 0);
+        const balRow = await client.query<any>(
+          `SELECT on_hand_qty FROM item_warehouse_qty
+            WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int
+            FOR UPDATE`,
+          [itemId, Number(count.warehouse_id), baseUnitId],
+        );
+        temporalByItem.set(itemId, { baseUnitId, current: round6(Number(balRow.rows[0]?.on_hand_qty ?? 0)) });
+      }
+      for (const line of lines.rows) {
+        const lineId = Number(line.stock_count_line_id);
+        if (!line.counted_at) {
+          const expected = Number(line.expected_qty ?? 0);
+          effective.set(lineId, { expected, difference: round6(Number(line.counted_qty) - expected) });
+          continue;
+        }
+        const ctx = temporalByItem.get(Number(line.item_id))!;
+        const after = await client.query<any>(
+          `SELECT COALESCE(SUM(quantity),0) AS net
+             FROM stock_movements
+            WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int
+              AND stock_movement_id > $4::bigint`,
+          [Number(line.item_id), Number(count.warehouse_id), ctx.baseUnitId, Number(line.counted_after_movement_id ?? 0)],
+        );
+        const expected = round6(ctx.current - Number(after.rows[0]?.net ?? 0));
+        const difference = round6(Number(line.counted_qty) - expected);
+        effective.set(lineId, { expected, difference });
+        await client.query(
+          'UPDATE stock_count_lines SET expected_qty = $2::numeric, difference_qty = $3::numeric WHERE stock_count_line_id = $1::bigint',
+          [lineId, expected, difference],
+        );
+      }
+
       // TD-18 — branch override wins, then the document threshold, then 2%.
       const branchCfg = await client.query<{ stocktake_threshold_pct: number | null }>(
         'SELECT stocktake_threshold_pct FROM branches WHERE branch_id=$1::int', [count.branch_id]);
@@ -442,15 +513,14 @@ export class StockCountService {
         ?? count.discrepancy_threshold_pct ?? 2);
       const reason = String(dto?.discrepancy_reason ?? '').trim() || null;
       const exceeded = lines.rows.filter((line: any) => {
-        const expected = Number(line.expected_qty ?? 0);
-        const difference = Math.abs(round6(Number(line.counted_qty) - expected));
-        return difference > expected * thresholdPct / 100;
+        const eff = effective.get(Number(line.stock_count_line_id))!;
+        return Math.abs(eff.difference) > eff.expected * thresholdPct / 100;
       }).length;
       if (exceeded > 0 && !reason) throw new BadRequestException('سبب الفروقات المادية إلزامي');
 
       let netValue = 0;
       for (const line of lines.rows) {
-        const difference = round6(Number(line.counted_qty) - Number(line.expected_qty));
+        const difference = effective.get(Number(line.stock_count_line_id))!.difference;
         if (difference === 0) continue;
         const value = round2(difference * Number(line.unit_cost ?? 0));
         netValue = round2(netValue + value);
@@ -471,6 +541,9 @@ export class StockCountService {
           notes: `تسوية جرد ${count.count_no}`,
         });
       }
+
+      // Refresh header totals from the temporally-settled lines (DAA-14).
+      await this.recalculate(client, id);
 
       // The accounting entry for the value of the difference.
       // DAA-11 — a missing mapping must FAIL the approval (same rule as
@@ -553,6 +626,23 @@ export class StockCountService {
       [id, round6(totals.rows[0].expected), round6(totals.rows[0].counted),
         round6(totals.rows[0].difference), round2(totals.rows[0].value)],
     );
+  }
+
+  /**
+   * DAA-14 — the movement-id cutoff at count time. The identity sequence is
+   * the reliable ordering key (now()/created_at is the transaction-start
+   * timestamp and can skew under concurrency); counted_at is kept alongside
+   * as the human/audit timestamp of the count moment.
+   */
+  private async movementCutoff(
+    client: PoolClient, warehouseId: number, itemId: number, baseUnitId: number,
+  ): Promise<number> {
+    const row = await client.query<{ max_id: string }>(
+      `SELECT COALESCE(MAX(stock_movement_id),0) AS max_id FROM stock_movements
+        WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int`,
+      [itemId, warehouseId, baseUnitId],
+    );
+    return Number(row.rows[0]?.max_id ?? 0);
   }
 
   private async balanceIn(

@@ -1292,7 +1292,10 @@ CREATE TABLE IF NOT EXISTS stock_count_lines (
     difference_qty numeric(18,6) NOT NULL DEFAULT 0,
     unit_cost numeric(18,4) NOT NULL DEFAULT 0,
     expiry_date date,
-    notes text
+    notes text,
+    -- DAA-14: when the counted quantity was taken + movement-id cutoff then
+    counted_at timestamptz,
+    counted_after_movement_id bigint NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS ix_stock_count_lines_count ON stock_count_lines(stock_count_id);
 
