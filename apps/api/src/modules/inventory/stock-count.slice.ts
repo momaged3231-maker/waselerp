@@ -244,11 +244,12 @@ export class StockCountService {
       // The expected quantity is a snapshot of the ledger balance right now.
       const balance = await this.balanceIn(client, Number(header.warehouse_id), itemId, baseUnitId);
       const countedBase = await toBaseUnits(client, itemId, unitId, countedQty);
-      // DAA-14: the count moment = now, with the movement-id cutoff at this
-      // instant. Approval recomputes the book quantity AT this moment, so
-      // movements between the snapshot and the actual count are not swallowed
-      // into the applied difference.
-      const cutoff = await this.movementCutoff(client, Number(header.warehouse_id), itemId, baseUnitId);
+      // DAA-14: the count moment = now, with the moment's cutoff state.
+      // Approval recomputes the book quantity AT this moment, so movements
+      // between the snapshot and the actual count are not swallowed into the
+      // applied difference. DAA-14b: the pg snapshot (commit order), not just
+      // the movement-id high-water mark.
+      const moment = await this.countMoment(client, Number(header.warehouse_id), itemId, baseUnitId);
 
       const existing = await client.query<any>(
         `SELECT stock_count_line_id, counted_qty, expected_qty, unit_id
@@ -266,10 +267,14 @@ export class StockCountService {
               SET counted_qty = $2::numeric,
                   difference_qty = $3::numeric,
                   counted_at = now(),
-                  counted_after_movement_id = $4::bigint
+                  counted_after_movement_id = $4::bigint,
+                  counted_snapshot_xmin = $5::bigint,
+                  counted_snapshot_xmax = $6::bigint,
+                  counted_snapshot_xip = $7::bigint[]
             WHERE stock_count_line_id = $1::bigint`,
           [line.stock_count_line_id, newCounted,
-            round6(newCounted - Number(line.expected_qty)), cutoff],
+            round6(newCounted - Number(line.expected_qty)), moment.cutoffId,
+            moment.xmin, moment.xmax, moment.xip],
         );
         await this.recalculate(client, id);
         return { added: true, merged: true, countedQty: newCounted };
@@ -289,10 +294,12 @@ export class StockCountService {
       await client.query(
         `INSERT INTO stock_count_lines
            (stock_count_id, line_number, item_id, unit_id, counted_qty, expected_qty,
-            difference_qty, unit_cost, expiry_date, notes, counted_at, counted_after_movement_id)
-         VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,$9::date,$10::text, now(), $11::bigint)`,
+            difference_qty, unit_cost, expiry_date, notes, counted_at, counted_after_movement_id,
+            counted_snapshot_xmin, counted_snapshot_xmax, counted_snapshot_xip)
+         VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,$9::date,$10::text, now(), $11::bigint, $12::bigint, $13::bigint, $14::bigint[])`,
         [id, Number(lineNo.rows[0].n), itemId, unitId, countedBase, balance,
-          round6(countedBase - balance), round2(cost), dto.expiryDate ?? null, dto.notes ?? null, cutoff],
+          round6(countedBase - balance), round2(cost), dto.expiryDate ?? null, dto.notes ?? null,
+          moment.cutoffId, moment.xmin, moment.xmax, moment.xip],
       );
       await this.recalculate(client, id);
       return { added: true, merged: false, countedQty: countedBase, expectedQty: balance };
@@ -312,13 +319,16 @@ export class StockCountService {
       // DAA-14: editing the counted quantity IS a (re)count — refresh the
       // count moment and cutoff so approval compares against the book
       // quantity at THIS moment, not at the original line snapshot.
-      const cutoff = await this.movementCutoff(client, Number(header.warehouse_id), Number(line.rows[0].item_id), Number(line.rows[0].baseUnitId));
+      const moment = await this.countMoment(client, Number(header.warehouse_id), Number(line.rows[0].item_id), Number(line.rows[0].baseUnitId));
       await client.query(
         `UPDATE stock_count_lines
             SET counted_qty = $2::numeric, difference_qty = $3::numeric, notes = COALESCE($4, notes),
-                counted_at = now(), counted_after_movement_id = $5::bigint
+                counted_at = now(), counted_after_movement_id = $5::bigint,
+                counted_snapshot_xmin = $6::bigint, counted_snapshot_xmax = $7::bigint,
+                counted_snapshot_xip = $8::bigint[]
           WHERE stock_count_line_id = $1::bigint`,
-        [lineId, countedQty, round6(countedQty - Number(line.rows[0].expected_qty)), dto.notes ?? null, cutoff],
+        [lineId, countedQty, round6(countedQty - Number(line.rows[0].expected_qty)), dto.notes ?? null,
+          moment.cutoffId, moment.xmin, moment.xmax, moment.xip],
       );
       await this.recalculate(client, id);
       return { lineId, countedQty };
@@ -377,14 +387,16 @@ export class StockCountService {
         );
         const unitCost = await getWarehouseCost(client, Number(item.item_id), Number(header.warehouse_id));
         const cost = unitCost > 0 ? unitCost : Number(item.cost_price ?? 0);
-        const cutoff = await this.movementCutoff(client, Number(header.warehouse_id), Number(item.item_id), Number(item.base_unit_id));
+        const moment = await this.countMoment(client, Number(header.warehouse_id), Number(item.item_id), Number(item.base_unit_id));
         await client.query(
           `INSERT INTO stock_count_lines
              (stock_count_id, line_number, item_id, unit_id, counted_qty, expected_qty,
-              difference_qty, unit_cost, expiry_date, notes, counted_at, counted_after_movement_id)
-           VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,NULL,$9::text, now(), $10::bigint)`,
+              difference_qty, unit_cost, expiry_date, notes, counted_at, counted_after_movement_id,
+              counted_snapshot_xmin, counted_snapshot_xmax, counted_snapshot_xip)
+           VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,NULL,$9::text, now(), $10::bigint, $11::bigint, $12::bigint, $13::bigint[])`,
           [id, Number(lineNo.rows[0].n), item.item_id, item.base_unit_id, countedBase, balance,
-            round6(countedBase - balance), round2(cost), item.name, cutoff],
+            round6(countedBase - balance), round2(cost), item.name,
+            moment.cutoffId, moment.xmin, moment.xmax, moment.xip],
         );
         added += 1;
       }
@@ -459,7 +471,9 @@ export class StockCountService {
       // DAA-14 — temporal settlement. The book quantity that matters is the
       // one AT EACH LINE'S COUNT MOMENT, not the frozen line-add snapshot:
       //   expected_at_count = current_balance
-      //     - SUM(quantity of movements recorded after the count cutoff)
+      //     - SUM(quantity of movements after the count moment)
+      // "After" is judged by the count snapshot (DAA-14b) when present —
+      // commit order, not movement-id order — else by the id cutoff.
       // Movements before the count are inside the expected figure; movements
       // after it stay on top of the counted quantity (never swallowed, never
       // doubled). Balance rows are locked per item (sorted) BEFORE any
@@ -490,13 +504,31 @@ export class StockCountService {
           continue;
         }
         const ctx = temporalByItem.get(Number(line.item_id))!;
-        const after = await client.query<any>(
-          `SELECT COALESCE(SUM(quantity),0) AS net
-             FROM stock_movements
-            WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int
-              AND stock_movement_id > $4::bigint`,
-          [Number(line.item_id), Number(count.warehouse_id), ctx.baseUnitId, Number(line.counted_after_movement_id ?? 0)],
-        );
+        // DAA-14b — commit-order-safe "after the count" predicate. With a
+        // stored snapshot: a movement is after the count iff its xmin was not
+        // visible in the count snapshot (xmin >= xmax, or xmin was in-flight
+        // then, i.e. in xip) — this catches a low-id movement whose
+        // transaction committed only after the snapshot, which the id cutoff
+        // alone would miss. Legacy lines (no snapshot) fall back to id > cutoff.
+        const hasSnapshot = line.counted_snapshot_xmax !== null && line.counted_snapshot_xmax !== undefined;
+        const xip: number[] = Array.isArray(line.counted_snapshot_xip)
+          ? line.counted_snapshot_xip.map((v: any) => Number(v)) : [];
+        const after = hasSnapshot
+          ? await client.query<any>(
+              `SELECT COALESCE(SUM(quantity),0) AS net
+                 FROM stock_movements
+                WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int
+                  AND (xmin::text::bigint >= $4::bigint OR xmin::text::bigint = ANY($5::bigint[]))`,
+              [Number(line.item_id), Number(count.warehouse_id), ctx.baseUnitId,
+                Number(line.counted_snapshot_xmax), xip],
+            )
+          : await client.query<any>(
+              `SELECT COALESCE(SUM(quantity),0) AS net
+                 FROM stock_movements
+                WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int
+                  AND stock_movement_id > $4::bigint`,
+              [Number(line.item_id), Number(count.warehouse_id), ctx.baseUnitId, Number(line.counted_after_movement_id ?? 0)],
+            );
         const expected = round6(ctx.current - Number(after.rows[0]?.net ?? 0));
         const difference = round6(Number(line.counted_qty) - expected);
         effective.set(lineId, { expected, difference });
@@ -629,20 +661,33 @@ export class StockCountService {
   }
 
   /**
-   * DAA-14 — the movement-id cutoff at count time. The identity sequence is
-   * the reliable ordering key (now()/created_at is the transaction-start
-   * timestamp and can skew under concurrency); counted_at is kept alongside
-   * as the human/audit timestamp of the count moment.
+   * DAA-14/14b — the count moment's cutoff state: the movement-id high-water
+   * mark AND the pg snapshot (pg_current_snapshot) at this instant.
+   * counted_at is kept alongside as the human/audit timestamp. The id mark
+   * alone is NOT commit order (a transaction can take a low id, stay open,
+   * and commit after a higher-id transaction), so approval prefers the
+   * snapshot predicate and falls back to the id mark for legacy lines.
    */
-  private async movementCutoff(
+  private async countMoment(
     client: PoolClient, warehouseId: number, itemId: number, baseUnitId: number,
-  ): Promise<number> {
-    const row = await client.query<{ max_id: string }>(
-      `SELECT COALESCE(MAX(stock_movement_id),0) AS max_id FROM stock_movements
+  ): Promise<{ cutoffId: number; xmin: number; xmax: number; xip: number[] }> {
+    const row = await client.query<any>(
+      `SELECT COALESCE(MAX(stock_movement_id),0) AS max_id,
+              pg_current_snapshot()::text AS snap
+         FROM stock_movements
         WHERE item_id = $1::int AND warehouse_id = $2::int AND unit_id = $3::int`,
       [itemId, warehouseId, baseUnitId],
     );
-    return Number(row.rows[0]?.max_id ?? 0);
+    const r = row.rows[0] ?? {};
+    // pg_snapshot text form is "xmin:xmax:xip1,xip2,..." (xip may be empty).
+    const snapParts = String(r.snap ?? '').split(':');
+    const xipStr = snapParts[2] ?? '';
+    return {
+      cutoffId: Number(r.max_id ?? 0),
+      xmin: Number(snapParts[0] ?? 0),
+      xmax: Number(snapParts[1] ?? 0),
+      xip: xipStr ? xipStr.split(',').filter(Boolean).map((v: string) => Number(v)) : [],
+    };
   }
 
   private async balanceIn(

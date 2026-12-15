@@ -1295,7 +1295,11 @@ CREATE TABLE IF NOT EXISTS stock_count_lines (
     notes text,
     -- DAA-14: when the counted quantity was taken + movement-id cutoff then
     counted_at timestamptz,
-    counted_after_movement_id bigint NOT NULL DEFAULT 0
+    counted_after_movement_id bigint NOT NULL DEFAULT 0,
+    -- DAA-14b: pg snapshot at count time (commit-order-safe cutoff)
+    counted_snapshot_xmin bigint,
+    counted_snapshot_xmax bigint,
+    counted_snapshot_xip bigint[] NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS ix_stock_count_lines_count ON stock_count_lines(stock_count_id);
 
