@@ -540,47 +540,52 @@ export class TreasuryService {
       // Post the shortage / overage so the drawer balance matches the physical count.
       if (Math.abs(difference) > 0.004) {
         const isOverage = difference > 0;
+        const amount = Math.abs(difference);
+
+        // DAA-17 — resolve BOTH GL accounts BEFORE writing any cash movement.
+        // A difference movement without its journal is forbidden (the old
+        // nested `if (cashAccount) { if (diffAccount) {...} }` silently
+        // skipped the journal while the drawer movement committed).
+        // requireMapping throws a clear Arabic message when a link is
+        // missing; the throw rolls back the shift close, the movement and
+        // any journal together.
+        const cashGl = await client.query<{ gl_account_id: number | null }>(
+          'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
+          [shift.cash_account_id],
+        );
+        const cashAccountId = Number(cashGl.rows[0]?.gl_account_id
+          ?? (await requireMapping(client, 'CASH', 'الصندوق')).accountId);
+        const diffAccount = await requireMapping(client, 'CASH_DIFF', 'فروقات الصندوق');
+
         await client.query(
           `INSERT INTO cash_transactions
              (branch_id, cash_account_id, direction, amount, transaction_date, description, shift_id, created_by)
            VALUES ($1,$2,$3,$4, now(), $5, $6, $7)`,
           [
-            branchId, shift.cash_account_id, isOverage ? 1 : 2, Math.abs(difference),
+            branchId, shift.cash_account_id, isOverage ? 1 : 2, amount,
             isOverage ? 'زيادة في وردية الكاشير' : 'عجز في وردية الكاشير',
             shift.shift_id, user.userId,
           ],
         );
 
         // General ledger: a shortage is an expense, an overage is a credit.
-        const cashGl = await client.query<{ gl_account_id: number | null }>(
-          'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
-          [shift.cash_account_id],
-        );
-        const cashAccount = cashGl.rows[0]?.gl_account_id
-          ?? (await resolveMapping(client, 'CASH'))?.accountId;
-        if (cashAccount) {
-          const diffAccount = await resolveMapping(client, 'CASH_DIFF');
-          if (diffAccount) {
-            const amount = Math.abs(difference);
-            await postJournal(client, {
-              branchId,
-              journalType: 4,
-              description: isOverage ? 'زيادة في وردية الكاشير' : 'عجز في وردية الكاشير',
-              sourceType: 'shift',
-              sourceId: Number(shift.shift_id),
-              lines: isOverage
-                ? [
-                  { accountId: cashAccount, debit: amount, description: 'زيادة في وردية الكاشير' },
-                  { accountId: diffAccount.accountId, credit: amount, description: 'زيادة في وردية الكاشير' },
-                ]
-                : [
-                  { accountId: diffAccount.accountId, debit: amount, description: 'عجز في وردية الكاشير' },
-                  { accountId: cashAccount, credit: amount, description: 'عجز في وردية الكاشير' },
-                ],
-              userId: user.userId,
-            });
-          }
-        }
+        await postJournal(client, {
+          branchId,
+          journalType: 4,
+          description: isOverage ? 'زيادة في وردية الكاشير' : 'عجز في وردية الكاشير',
+          sourceType: 'shift',
+          sourceId: Number(shift.shift_id),
+          lines: isOverage
+            ? [
+              { accountId: cashAccountId, debit: amount, description: 'زيادة في وردية الكاشير' },
+              { accountId: diffAccount.accountId, credit: amount, description: 'زيادة في وردية الكاشير' },
+            ]
+            : [
+              { accountId: diffAccount.accountId, debit: amount, description: 'عجز في وردية الكاشير' },
+              { accountId: cashAccountId, credit: amount, description: 'عجز في وردية الكاشير' },
+            ],
+          userId: user.userId,
+        });
       }
 
       await logActivity(client, { userId: user.userId, branchId, action: 'shift.close',
