@@ -5,7 +5,7 @@ import {
 import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
 import { assertClientRequestId, getBooleanSetting } from '../../common/settings';
-import { postCashJournal, postJournal, requireMapping, resolveMapping } from '../../common/posting';
+import { CashJournalResult, isGLPostingEnabled, postCashJournal, postJournal, requireMapping, resolveMapping } from '../../common/posting';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { logActivity } from '../../common/audit';
 import { Request } from 'express';
@@ -18,6 +18,8 @@ export interface CashTransactionInput {
   transactionDate?: string;
   description?: string;
   partyId?: number;
+  /** DAA-18 idempotency key (unique per branch+direction). */
+  clientRequestId?: string;
 }
 
 @Injectable()
@@ -285,56 +287,105 @@ export class TreasuryService {
     );
   }
 
-  async addTransaction(dto: CashTransactionInput, user: AuthUser, branchId: number, ip: string) {
+  /**
+   * Records one treasury movement and mirrors it in the general ledger.
+   *
+   * DAA-18 — every movement leaves this method with a KNOWN accounting state:
+   *  - posting enabled: the movement and its balanced journal commit together;
+   *    a cash account with no GL link (and no company CASH mapping) is a
+   *    configuration defect rejected with a clear Arabic message BEFORE any
+   *    effect survives (the movement rolls back with the throw).
+   *  - posting disabled (EnableGLPosting=false): an explicit company
+   *    decision — the movement is recorded and the response states
+   *    `glPosting: 'disabled'` instead of pretending a journal exists.
+   * Idempotency: optional clientRequestId (unique per branch+direction).
+   */
+  async addTransaction(dto: any, user: AuthUser, branchId: number, ip: string) {
     if (!(Number(dto.amount) > 0)) throw new BadRequestException('المبلغ يجب أن يكون أكبر من صفر');
-    return this.db.transaction(async (client) => {
-      const requireShift = await getBooleanSetting(client, 'RequireCashierShift', false);
-      const shift = await client.query<{ shift_id: number }>(
-        `SELECT shift_id FROM shifts
-          WHERE cashier_id = $1 AND cash_account_id = $2 AND status = 1
-          ORDER BY opened_at DESC LIMIT 1`,
-        [user.userId, dto.cashAccountId],
+    await assertClientRequestId(this.db, dto);
+    const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
+    if (key) {
+      const found = await this.db.one<{ cash_transaction_id: number }>(
+        'SELECT cash_transaction_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
+        [branchId, key],
       );
-      const shiftId = shift.rows.length ? Number(shift.rows[0].shift_id) : null;
-      if (requireShift && user.isCashier && !shiftId) {
-        throw new BadRequestException('يجب فتح وردية على هذا الحساب قبل تسجيل الحركة');
-      }
+      if (found) return { transactionId: Number(found.cash_transaction_id), duplicate: true };
+    }
 
-      const result = await client.query<{ cash_transaction_id: number }>(
-        `INSERT INTO cash_transactions
-           (branch_id, cash_account_id, direction, category_id, amount, transaction_date, description,
-            party_id, shift_id, created_by)
-         VALUES ($1,$2,$3,$4,$5, COALESCE($6, now()), $7, $8, $9, $10) RETURNING cash_transaction_id`,
-        [branchId, dto.cashAccountId, dto.direction, dto.categoryId ?? null, Number(dto.amount),
-          dto.transactionDate ?? null, dto.description ?? null, dto.partyId ?? null, shiftId, user.userId],
-      );
+    try {
+      return await this.db.transaction(async (client) => {
+        // DAA-18: the account must exist and belong to the current branch —
+        // a cross-branch or unknown account is rejected before any write.
+        const account = await client.query<any>(
+          'SELECT cash_account_id, branch_id, gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
+          [Number(dto.cashAccountId)],
+        );
+        if (!account.rows.length) throw new BadRequestException('حساب الخزينة غير موجود');
+        if (Number(account.rows[0].branch_id) !== Number(branchId)) {
+          throw new BadRequestException('حساب الخزينة لا يتبع الفرع الحالي');
+        }
 
-      // Mirror the movement in the general ledger.
-      const category = dto.categoryId
-        ? await client.query<{ gl_account_id: number | null }>(
-          'SELECT gl_account_id FROM cash_categories WHERE cash_category_id = $1::int',
-          [dto.categoryId],
-        )
-        : { rows: [] as any[] };
-      await postCashJournal(client, {
-        branchId,
-        direction: Number(dto.direction),
-        amount: Number(dto.amount),
-        cashAccountId: Number(dto.cashAccountId),
-        categoryAccountId: category.rows[0]?.gl_account_id ?? null,
-        description: dto.description ?? (dto.direction === 1 ? 'إيداع نقدي' : 'سحب نقدي'),
-        partyId: dto.partyId ?? null,
-        userId: user.userId,
-        sourceType: 'cash_transaction',
-        sourceId: Number(result.rows[0].cash_transaction_id),
-        journalDate: dto.transactionDate ? String(dto.transactionDate).slice(0, 10) : undefined,
+        const requireShift = await getBooleanSetting(client, 'RequireCashierShift', false);
+        const shift = await client.query<{ shift_id: number }>(
+          `SELECT shift_id FROM shifts
+            WHERE cashier_id = $1 AND cash_account_id = $2 AND status = 1
+            ORDER BY opened_at DESC LIMIT 1`,
+          [user.userId, dto.cashAccountId],
+        );
+        const shiftId = shift.rows.length ? Number(shift.rows[0].shift_id) : null;
+        if (requireShift && user.isCashier && !shiftId) {
+          throw new BadRequestException('يجب فتح وردية على هذا الحساب قبل تسجيل الحركة');
+        }
+
+        const result = await client.query<{ cash_transaction_id: number }>(
+          `INSERT INTO cash_transactions
+             (branch_id, cash_account_id, direction, category_id, amount, transaction_date, description,
+              party_id, shift_id, created_by, client_request_id)
+           VALUES ($1,$2,$3,$4,$5, COALESCE($6, now()), $7, $8, $9, $10, $11) RETURNING cash_transaction_id`,
+          [branchId, dto.cashAccountId, dto.direction, dto.categoryId ?? null, Number(dto.amount),
+            dto.transactionDate ?? null, dto.description ?? null, dto.partyId ?? null, shiftId, user.userId, key],
+        );
+
+        // Mirror the movement in the general ledger.
+        const category = dto.categoryId
+          ? await client.query<{ gl_account_id: number | null }>(
+            'SELECT gl_account_id FROM cash_categories WHERE cash_category_id = $1::int',
+            [dto.categoryId],
+          )
+          : { rows: [] as any[] };
+        const glPosting: CashJournalResult = await postCashJournal(client, {
+          branchId,
+          direction: Number(dto.direction),
+          amount: Number(dto.amount),
+          cashAccountId: Number(dto.cashAccountId),
+          categoryAccountId: category.rows[0]?.gl_account_id ?? null,
+          description: dto.description ?? (dto.direction === 1 ? 'إيداع نقدي' : 'سحب نقدي'),
+          partyId: dto.partyId ?? null,
+          userId: user.userId,
+          sourceType: 'cash_transaction',
+          sourceId: Number(result.rows[0].cash_transaction_id),
+          journalDate: dto.transactionDate ? String(dto.transactionDate).slice(0, 10) : undefined,
+        });
+
+        await logActivity(client, { userId: user.userId, branchId, action: 'cash.transaction',
+          entity: 'cash_transaction', entityId: String(result.rows[0].cash_transaction_id),
+          details: `${dto.direction === 1 ? 'إيداع' : 'سحب'} ${dto.amount} — ${glPosting.status === 'posted' ? `قيد #${glPosting.journalId}` : 'الترحيل المحاسبي معطّل'}`, ip });
+        return {
+          transactionId: Number(result.rows[0].cash_transaction_id),
+          glPosting: glPosting.status,
+          journalId: glPosting.status === 'posted' ? glPosting.journalId : null,
+        };
       });
-
-      await logActivity(client, { userId: user.userId, branchId, action: 'cash.transaction',
-        entity: 'cash_transaction', entityId: String(result.rows[0].cash_transaction_id),
-        details: `${dto.direction === 1 ? 'إيداع' : 'سحب'} ${dto.amount}`, ip });
-      return { transactionId: Number(result.rows[0].cash_transaction_id) };
-    });
+    } catch (err: any) {
+      if (key && err?.code === '23505') {
+        const found = await this.db.one<{ cash_transaction_id: number }>(
+          'SELECT cash_transaction_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
+          [branchId, key],
+        );
+        if (found) return { transactionId: Number(found.cash_transaction_id), duplicate: true };
+      }
+      throw err;
+    }
   }
 
   /**
@@ -414,21 +465,29 @@ export class TreasuryService {
         await insert(body.fromAccountId, 2);
         await insert(body.toAccountId, 1);
 
-        const journalId = await postJournal(client, {
-          branchId,
-          journalType: 4,
-          description: body.description ?? 'تحويل بين الحسابات',
-          sourceType: 'cash_transfer',
-          sourceId: group,
-          currencyCode: String(from.currency_code).trim().toUpperCase(),
-          userId: user.userId,
-          lines: [
-            { accountId: Number(to.gl_account_id), debit: Number(body.amount), description: 'تحويل' },
-            { accountId: Number(from.gl_account_id), credit: Number(body.amount), description: 'تحويل' },
-          ],
-        });
+        // DAA-18: the two GL links are mandatory (validated above) regardless
+        // of the posting switch; the switch itself is an explicit decision —
+        // when posting is disabled the response states it instead of hiding
+        // the missing journal.
+        const glEnabled = await isGLPostingEnabled(client);
+        let journalId: number | null = null;
+        if (glEnabled) {
+          journalId = await postJournal(client, {
+            branchId,
+            journalType: 4,
+            description: body.description ?? 'تحويل بين الحسابات',
+            sourceType: 'cash_transfer',
+            sourceId: group,
+            currencyCode: String(from.currency_code).trim().toUpperCase(),
+            userId: user.userId,
+            lines: [
+              { accountId: Number(to.gl_account_id), debit: Number(body.amount), description: 'تحويل' },
+              { accountId: Number(from.gl_account_id), credit: Number(body.amount), description: 'تحويل' },
+            ],
+          });
+        }
 
-        return { transferGroupId: group, journalId };
+        return { transferGroupId: group, journalId, glPosting: glEnabled ? 'posted' : 'disabled' };
       });
     } catch (err: any) {
       if (key && err?.code === '23505') {
@@ -538,6 +597,7 @@ export class TreasuryService {
       );
 
       // Post the shortage / overage so the drawer balance matches the physical count.
+      let glPosting: 'posted' | 'disabled' | null = null;
       if (Math.abs(difference) > 0.004) {
         const isOverage = difference > 0;
         const amount = Math.abs(difference);
@@ -548,7 +608,8 @@ export class TreasuryService {
         // skipped the journal while the drawer movement committed).
         // requireMapping throws a clear Arabic message when a link is
         // missing; the throw rolls back the shift close, the movement and
-        // any journal together.
+        // any journal together. The links are resolved even when posting is
+        // disabled so the configuration defect surfaces now, not later.
         const cashGl = await client.query<{ gl_account_id: number | null }>(
           'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
           [shift.cash_account_id],
@@ -556,6 +617,12 @@ export class TreasuryService {
         const cashAccountId = Number(cashGl.rows[0]?.gl_account_id
           ?? (await requireMapping(client, 'CASH', 'الصندوق')).accountId);
         const diffAccount = await requireMapping(client, 'CASH_DIFF', 'فروقات الصندوق');
+
+        // DAA-18 — same explicit policy as addTransaction/transfer: when the
+        // company deliberately disabled GL posting the difference movement is
+        // recorded and the close REPORTS that state; a closed period still
+        // rolls the whole close back.
+        glPosting = (await isGLPostingEnabled(client)) ? 'posted' : 'disabled';
 
         await client.query(
           `INSERT INTO cash_transactions
@@ -569,23 +636,25 @@ export class TreasuryService {
         );
 
         // General ledger: a shortage is an expense, an overage is a credit.
-        await postJournal(client, {
-          branchId,
-          journalType: 4,
-          description: isOverage ? 'زيادة في وردية الكاشير' : 'عجز في وردية الكاشير',
-          sourceType: 'shift',
-          sourceId: Number(shift.shift_id),
-          lines: isOverage
-            ? [
-              { accountId: cashAccountId, debit: amount, description: 'زيادة في وردية الكاشير' },
-              { accountId: diffAccount.accountId, credit: amount, description: 'زيادة في وردية الكاشير' },
-            ]
-            : [
-              { accountId: diffAccount.accountId, debit: amount, description: 'عجز في وردية الكاشير' },
-              { accountId: cashAccountId, credit: amount, description: 'عجز في وردية الكاشير' },
-            ],
-          userId: user.userId,
-        });
+        if (glPosting === 'posted') {
+          await postJournal(client, {
+            branchId,
+            journalType: 4,
+            description: isOverage ? 'زيادة في وردية الكاشير' : 'عجز في وردية الكاشير',
+            sourceType: 'shift',
+            sourceId: Number(shift.shift_id),
+            lines: isOverage
+              ? [
+                { accountId: cashAccountId, debit: amount, description: 'زيادة في وردية الكاشير' },
+                { accountId: diffAccount.accountId, credit: amount, description: 'زيادة في وردية الكاشير' },
+              ]
+              : [
+                { accountId: diffAccount.accountId, debit: amount, description: 'عجز في وردية الكاشير' },
+                { accountId: cashAccountId, credit: amount, description: 'عجز في وردية الكاشير' },
+              ],
+            userId: user.userId,
+          });
+        }
       }
 
       await logActivity(client, { userId: user.userId, branchId, action: 'shift.close',
@@ -601,6 +670,9 @@ export class TreasuryService {
         expectedCash: expectedTotal,
         countedCash: counted,
         difference,
+        // DAA-18: null when the count matched (no movement, no journal);
+        // 'posted' / 'disabled' when a difference existed.
+        glPosting,
       };
     });
   }

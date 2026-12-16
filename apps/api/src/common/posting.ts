@@ -632,6 +632,28 @@ export async function postInvoiceJournal(
 }
 
 /**
+ * DAA-18 — one explicit outcome for every cash-side posting decision. The
+ * old `number | null` conflated three very different states (posted /
+ * posting intentionally disabled / a misconfigured account) so callers could
+ * not distinguish a deliberate company setting from a silent accounting
+ * defect. `disabled` is an explicit, caller-visible decision; a missing GL
+ * link while posting is enabled now THROWS (configuration error) instead of
+ * returning null and letting the movement commit journal-less.
+ */
+export interface CashJournalResult {
+  status: 'posted' | 'disabled';
+  journalId?: number | null;
+}
+
+/** Explicit EnableGLPosting gate shared by the treasury write paths. */
+export async function isGLPostingEnabled(client: PoolClient): Promise<boolean> {
+  const enabled = await client.query<{ setting_value: string | null }>(
+    `SELECT setting_value FROM app_settings WHERE setting_key = 'EnableGLPosting'`,
+  );
+  return !(enabled.rows.length && enabled.rows[0].setting_value === 'false');
+}
+
+/**
  * Posts the journal of a treasury movement.
  * `direction` 1 = money in, 2 = money out.
  */
@@ -650,14 +672,19 @@ export async function postCashJournal(
     sourceType?: string;
     journalDate?: string;
   },
-): Promise<number | null> {
-  const enabled = await client.query<{ setting_value: string | null }>(
-    `SELECT setting_value FROM app_settings WHERE setting_key = 'EnableGLPosting'`,
-  );
-  if (enabled.rows.length && enabled.rows[0].setting_value === 'false') return null;
+): Promise<CashJournalResult> {
+  if (!(await isGLPostingEnabled(client))) return { status: 'disabled' };
 
   const cash = await cashAccountGlId(client, input.cashAccountId);
-  if (!cash) return null;
+  if (!cash) {
+    // DAA-18: posting is ON and the account has neither its own GL account
+    // nor the company CASH mapping — a configuration defect, never a silent
+    // journal-less success. The caller's transaction rolls back with the
+    // movement that preceded this call.
+    throw new BadRequestException(
+      'الترحيل المحاسبي مفعّل وحساب الخزينة غير مربوط بحساب محاسبي (ولا يوجد ربط عام لصندوق الشركة) — اربط الحساب من شاشة الخزينة قبل تسجيل الحركة',
+    );
+  }
 
   const fallbackKey = input.direction === 1 ? 'OTHER_INCOME' : 'OTHER_EXPENSE';
   const counterparty = input.categoryAccountId
@@ -675,7 +702,7 @@ export async function postCashJournal(
       { accountId: cash, credit: amount, description: input.description ?? 'سحب' },
     ];
 
-  return postJournal(client, {
+  const journalId = await postJournal(client, {
     branchId: input.branchId,
     journalDate: input.journalDate,
     journalType: 4,
@@ -686,5 +713,6 @@ export async function postCashJournal(
     userId: input.userId,
     autoBalance: true,
   });
+  return { status: 'posted', journalId };
 }
 
