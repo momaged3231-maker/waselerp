@@ -337,62 +337,109 @@ export class TreasuryService {
     });
   }
 
-  /** Moves money between two cash accounts as a paired in/out entry. */
-  async transfer(body: { fromAccountId: number; toAccountId: number; amount: number; description?: string }, user: AuthUser, branchId: number) {
+  /**
+   * Moves money between two cash accounts as a paired in/out entry + ONE
+   * balanced journal (Dr destination GL / Cr source GL).
+   *
+   * DAA-16 — a completed transfer WITHOUT its journal is impossible now:
+   * both accounts are locked and validated inside the transaction BEFORE any
+   * movement is written — each must exist, belong to the current branch,
+   * carry the same currency, and be linked to a GL account. Any missing link
+   * rejects with a clear Arabic message (the old `if (from && to)` silently
+   * committed both movements with no journal). postJournal failures (e.g. a
+   * closed period, DAA-28) roll back both movements with the journal.
+   * Idempotency: optional clientRequestId (unique per branch+direction)
+   * makes replays/concurrent duplicates return the original group.
+   */
+  async transfer(body: { fromAccountId: number; toAccountId: number; amount: number; description?: string; clientRequestId?: string }, user: AuthUser, branchId: number) {
     if (!(Number(body.amount) > 0)) throw new BadRequestException('المبلغ يجب أن يكون أكبر من صفر');
     if (body.fromAccountId === body.toAccountId) throw new BadRequestException('لا يمكن التحويل لنفس الحساب');
+    await assertClientRequestId(this.db, body);
+    const key = body?.clientRequestId ? String(body.clientRequestId).trim() : null;
+    if (key) {
+      const found = await this.db.one<{ transfer_group_id: number }>(
+        'SELECT transfer_group_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
+        [branchId, key],
+      );
+      if (found) return { transferGroupId: Number(found.transfer_group_id), duplicate: true };
+    }
 
-    return this.db.transaction(async (client) => {
-      const group = await this.db.nextNumber(client, `cashtransfer:${branchId}`);
-      const insert = async (accountId: number, direction: number) => {
-        const shift = await client.query<{ shift_id: number }>(
-          `SELECT shift_id FROM shifts
-            WHERE cashier_id = $1 AND cash_account_id = $2 AND status = 1
-            ORDER BY opened_at DESC LIMIT 1`,
-          [user.userId, accountId],
+    try {
+      return await this.db.transaction(async (client) => {
+        // Lock both accounts (sorted — dead-lock safe) and validate BEFORE
+        // writing any movement.
+        const ids = [Number(body.fromAccountId), Number(body.toAccountId)].sort((a, b) => a - b);
+        const { rows } = await client.query<any>(
+          `SELECT cash_account_id, branch_id, currency_code, gl_account_id
+             FROM cash_accounts WHERE cash_account_id = ANY($1::int[]) ORDER BY cash_account_id
+             FOR UPDATE`,
+          [ids],
         );
-        await client.query(
-          `INSERT INTO cash_transactions
-             (branch_id, cash_account_id, direction, amount, transaction_date, description, transfer_group_id,
-              shift_id, created_by)
-           VALUES ($1,$2,$3,$4, now(), $5, $6, $7, $8)`,
-          [branchId, accountId, direction, Number(body.amount), body.description ?? 'تحويل بين الحسابات', group,
-            shift.rows.length ? Number(shift.rows[0].shift_id) : null, user.userId],
-        );
-      };
-      await insert(body.fromAccountId, 2);
-      await insert(body.toAccountId, 1);
+        const byId = new Map(rows.map((r: any) => [Number(r.cash_account_id), r]));
+        const from = byId.get(Number(body.fromAccountId));
+        const to = byId.get(Number(body.toAccountId));
+        if (!from || !to) throw new BadRequestException('حساب الخزينة غير موجود');
+        if (Number(from.branch_id) !== Number(branchId) || Number(to.branch_id) !== Number(branchId)) {
+          throw new BadRequestException('حساب الخزينة لا يتبع الفرع الحالي — التحويل مسموح داخل الفرع فقط');
+        }
+        if (!from.gl_account_id || !to.gl_account_id) {
+          const side = !from.gl_account_id && !to.gl_account_id
+            ? 'حسابا المصدر والوجهة غير مربوطين بحساب محاسبي'
+            : !from.gl_account_id
+              ? 'حساب المصدر غير مربوط بحساب محاسبي في الأستاذ العام'
+              : 'حساب الوجهة غير مربوط بحساب محاسبي في الأستاذ العام';
+          throw new BadRequestException(`لا يمكن إتمام التحويل: ${side} — اربط الحسابين من الإعدادات قبل التحويل حتى لا يتحرك المال بلا أثر محاسبي`);
+        }
+        if (String(from.currency_code) !== String(to.currency_code)) {
+          throw new BadRequestException(`لا يمكن التحويل بين حسابين بعملتين مختلفتين (${from.currency_code} ← ${to.currency_code})`);
+        }
 
-      // A transfer is a single balanced journal between the two accounts.
-      const [from, to] = await Promise.all([
-        client.query<{ gl_account_id: number | null }>(
-          'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
-          [body.fromAccountId],
-        ),
-        client.query<{ gl_account_id: number | null }>(
-          'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
-          [body.toAccountId],
-        ),
-      ]);
-      const fromAccount = from.rows[0]?.gl_account_id ?? null;
-      const toAccount = to.rows[0]?.gl_account_id ?? null;
-      if (fromAccount && toAccount) {
-        await postJournal(client, {
+        const group = await this.db.nextNumber(client, `cashtransfer:${branchId}`);
+        const insert = async (accountId: number, direction: number) => {
+          const shift = await client.query<{ shift_id: number }>(
+            `SELECT shift_id FROM shifts
+              WHERE cashier_id = $1 AND cash_account_id = $2 AND status = 1
+              ORDER BY opened_at DESC LIMIT 1`,
+            [user.userId, accountId],
+          );
+          await client.query(
+            `INSERT INTO cash_transactions
+               (branch_id, cash_account_id, direction, amount, transaction_date, description, transfer_group_id,
+                shift_id, created_by, client_request_id)
+             VALUES ($1,$2,$3,$4, now(), $5, $6, $7, $8, $9)`,
+            [branchId, accountId, direction, Number(body.amount), body.description ?? 'تحويل بين الحسابات', group,
+              shift.rows.length ? Number(shift.rows[0].shift_id) : null, user.userId, key],
+          );
+        };
+        await insert(body.fromAccountId, 2);
+        await insert(body.toAccountId, 1);
+
+        const journalId = await postJournal(client, {
           branchId,
           journalType: 4,
           description: body.description ?? 'تحويل بين الحسابات',
           sourceType: 'cash_transfer',
           sourceId: group,
-          lines: [
-            { accountId: toAccount, debit: Number(body.amount), description: 'تحويل' },
-            { accountId: fromAccount, credit: Number(body.amount), description: 'تحويل' },
-          ],
+          currencyCode: String(from.currency_code).trim().toUpperCase(),
           userId: user.userId,
+          lines: [
+            { accountId: Number(to.gl_account_id), debit: Number(body.amount), description: 'تحويل' },
+            { accountId: Number(from.gl_account_id), credit: Number(body.amount), description: 'تحويل' },
+          ],
         });
-      }
 
-      return { transferGroupId: group };
-    });
+        return { transferGroupId: group, journalId };
+      });
+    } catch (err: any) {
+      if (key && err?.code === '23505') {
+        const found = await this.db.one<{ transfer_group_id: number }>(
+          'SELECT transfer_group_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
+          [branchId, key],
+        );
+        if (found) return { transferGroupId: Number(found.transfer_group_id), duplicate: true };
+      }
+      throw err;
+    }
   }
 
   // ------------------------------------------------------------------ //
