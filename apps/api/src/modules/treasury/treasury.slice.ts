@@ -300,16 +300,48 @@ export class TreasuryService {
    *    `glPosting: 'disabled'` instead of pretending a journal exists.
    * Idempotency: optional clientRequestId (unique per branch+direction).
    */
+  /**
+   * DAA-18c — idempotency keys are SCOPED per operation type before storage:
+   * the same client key means different things in addTransaction (one row)
+   * and transfer (a paired row set), so the stored value is
+   * `cash-txn:<key>` / `cash-transfer:<key>`. Without the scope, a transfer
+   * with key K (rows in both directions) and a standalone transaction with
+   * key K collide on the (branch, key, direction) unique index and false
+   * "duplicates" are returned across operations.
+   */
+  private scopedKey(scope: 'cash-txn' | 'cash-transfer', key: string | null): string | null {
+    if (!key) return null;
+    const scoped = `${scope}:${key}`;
+    if (scoped.length > 80) throw new BadRequestException('clientRequestId طويل جدًا');
+    return scoped;
+  }
+
+  /** DAA-18b — the original accounting outcome of a past movement, for duplicate responses. */
+  private async cashOutcomeOf(transactionId: number): Promise<{ glPosting: 'posted' | 'disabled'; journalId: number | null }> {
+    const j = await this.db.one<{ journal_id: number }>(
+      "SELECT journal_id FROM gl_journals WHERE source_type = 'cash_transaction' AND source_id = $1::bigint",
+      [transactionId],
+    );
+    return j
+      ? { glPosting: 'posted', journalId: Number(j.journal_id) }
+      : { glPosting: 'disabled', journalId: null };
+  }
+
   async addTransaction(dto: any, user: AuthUser, branchId: number, ip: string) {
     if (!(Number(dto.amount) > 0)) throw new BadRequestException('المبلغ يجب أن يكون أكبر من صفر');
     await assertClientRequestId(this.db, dto);
-    const key = dto?.clientRequestId ? String(dto.clientRequestId).trim() : null;
+    const key = this.scopedKey('cash-txn', dto?.clientRequestId ? String(dto.clientRequestId).trim() : null);
     if (key) {
+      // DAA-18b/c: match the unique index exactly (branch + scoped key +
+      // direction); reusing a key for the opposite direction is DISTINCT.
       const found = await this.db.one<{ cash_transaction_id: number }>(
-        'SELECT cash_transaction_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
-        [branchId, key],
+        'SELECT cash_transaction_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2 AND direction = $3::int',
+        [branchId, key, Number(dto.direction)],
       );
-      if (found) return { transactionId: Number(found.cash_transaction_id), duplicate: true };
+      if (found) {
+        const outcome = await this.cashOutcomeOf(Number(found.cash_transaction_id));
+        return { transactionId: Number(found.cash_transaction_id), duplicate: true, ...outcome };
+      }
     }
 
     try {
@@ -379,10 +411,13 @@ export class TreasuryService {
     } catch (err: any) {
       if (key && err?.code === '23505') {
         const found = await this.db.one<{ cash_transaction_id: number }>(
-          'SELECT cash_transaction_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
-          [branchId, key],
+          'SELECT cash_transaction_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2 AND direction = $3::int',
+          [branchId, key, Number(dto.direction)],
         );
-        if (found) return { transactionId: Number(found.cash_transaction_id), duplicate: true };
+        if (found) {
+          const outcome = await this.cashOutcomeOf(Number(found.cash_transaction_id));
+          return { transactionId: Number(found.cash_transaction_id), duplicate: true, ...outcome };
+        }
       }
       throw err;
     }
@@ -392,27 +427,44 @@ export class TreasuryService {
    * Moves money between two cash accounts as a paired in/out entry + ONE
    * balanced journal (Dr destination GL / Cr source GL).
    *
-   * DAA-16 — a completed transfer WITHOUT its journal is impossible now:
-   * both accounts are locked and validated inside the transaction BEFORE any
-   * movement is written — each must exist, belong to the current branch,
-   * carry the same currency, and be linked to a GL account. Any missing link
-   * rejects with a clear Arabic message (the old `if (from && to)` silently
-   * committed both movements with no journal). postJournal failures (e.g. a
-   * closed period, DAA-28) roll back both movements with the journal.
+   * DAA-16 — a completed transfer WITHOUT its journal is impossible while
+   * posting is enabled: both accounts are locked and validated inside the
+   * transaction BEFORE any movement is written — each must exist, belong to
+   * the current branch, carry the same currency, and be linked to a GL
+   * account. Any missing link rejects with a clear Arabic message (the old
+   * `if (from && to)` silently committed both movements with no journal).
+   * postJournal failures (e.g. a closed period, DAA-28) roll back both
+   * movements with the journal. DAA-18b — when EnableGLPosting is off the GL
+   * requirement is suspended together with the journal (uniform disabled
+   * contract across addTransaction/transfer/closeShift) and the response
+   * states `glPosting: 'disabled'`; structural checks always apply.
    * Idempotency: optional clientRequestId (unique per branch+direction)
-   * makes replays/concurrent duplicates return the original group.
+   * makes replays/concurrent duplicates return the original group WITH its
+   * original accounting outcome.
    */
   async transfer(body: { fromAccountId: number; toAccountId: number; amount: number; description?: string; clientRequestId?: string }, user: AuthUser, branchId: number) {
     if (!(Number(body.amount) > 0)) throw new BadRequestException('المبلغ يجب أن يكون أكبر من صفر');
     if (body.fromAccountId === body.toAccountId) throw new BadRequestException('لا يمكن التحويل لنفس الحساب');
     await assertClientRequestId(this.db, body);
-    const key = body?.clientRequestId ? String(body.clientRequestId).trim() : null;
+    const key = this.scopedKey('cash-transfer', body?.clientRequestId ? String(body.clientRequestId).trim() : null);
     if (key) {
       const found = await this.db.one<{ transfer_group_id: number }>(
         'SELECT transfer_group_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
         [branchId, key],
       );
-      if (found) return { transferGroupId: Number(found.transfer_group_id), duplicate: true };
+      if (found) {
+        const grp = Number(found.transfer_group_id);
+        const j = await this.db.one<{ journal_id: number }>(
+          "SELECT journal_id FROM gl_journals WHERE source_type = 'cash_transfer' AND source_id = $1::bigint",
+          [grp],
+        );
+        return {
+          transferGroupId: grp,
+          duplicate: true,
+          glPosting: j ? 'posted' : 'disabled',
+          journalId: j ? Number(j.journal_id) : null,
+        };
+      }
     }
 
     try {
@@ -433,16 +485,23 @@ export class TreasuryService {
         if (Number(from.branch_id) !== Number(branchId) || Number(to.branch_id) !== Number(branchId)) {
           throw new BadRequestException('حساب الخزينة لا يتبع الفرع الحالي — التحويل مسموح داخل الفرع فقط');
         }
-        if (!from.gl_account_id || !to.gl_account_id) {
+        if (String(from.currency_code) !== String(to.currency_code)) {
+          throw new BadRequestException(`لا يمكن التحويل بين حسابين بعملتين مختلفتين (${from.currency_code} ← ${to.currency_code})`);
+        }
+        // DAA-18b — one uniform disabled contract across the cash paths:
+        // EnableGLPosting=false is an explicit company decision, so the GL
+        // link requirement (and the journal) is suspended together with the
+        // posting, while structural checks above (existence/branch/currency)
+        // always apply. When posting is enabled both links stay mandatory
+        // exactly as DAA-16 required.
+        const glEnabled = await isGLPostingEnabled(client);
+        if (glEnabled && (!from.gl_account_id || !to.gl_account_id)) {
           const side = !from.gl_account_id && !to.gl_account_id
             ? 'حسابا المصدر والوجهة غير مربوطين بحساب محاسبي'
             : !from.gl_account_id
               ? 'حساب المصدر غير مربوط بحساب محاسبي في الأستاذ العام'
               : 'حساب الوجهة غير مربوط بحساب محاسبي في الأستاذ العام';
           throw new BadRequestException(`لا يمكن إتمام التحويل: ${side} — اربط الحسابين من الإعدادات قبل التحويل حتى لا يتحرك المال بلا أثر محاسبي`);
-        }
-        if (String(from.currency_code) !== String(to.currency_code)) {
-          throw new BadRequestException(`لا يمكن التحويل بين حسابين بعملتين مختلفتين (${from.currency_code} ← ${to.currency_code})`);
         }
 
         const group = await this.db.nextNumber(client, `cashtransfer:${branchId}`);
@@ -465,11 +524,9 @@ export class TreasuryService {
         await insert(body.fromAccountId, 2);
         await insert(body.toAccountId, 1);
 
-        // DAA-18: the two GL links are mandatory (validated above) regardless
-        // of the posting switch; the switch itself is an explicit decision —
-        // when posting is disabled the response states it instead of hiding
-        // the missing journal.
-        const glEnabled = await isGLPostingEnabled(client);
+        // DAA-18b: when posting is enabled both links were validated above and
+        // the journal is mandatory; when disabled the switch is the contract
+        // decision — movements commit and the response states 'disabled'.
         let journalId: number | null = null;
         if (glEnabled) {
           journalId = await postJournal(client, {
@@ -495,7 +552,19 @@ export class TreasuryService {
           'SELECT transfer_group_id FROM cash_transactions WHERE branch_id = $1::int AND client_request_id = $2',
           [branchId, key],
         );
-        if (found) return { transferGroupId: Number(found.transfer_group_id), duplicate: true };
+        if (found) {
+          const grp = Number(found.transfer_group_id);
+          const j = await this.db.one<{ journal_id: number }>(
+            "SELECT journal_id FROM gl_journals WHERE source_type = 'cash_transfer' AND source_id = $1::bigint",
+            [grp],
+          );
+          return {
+            transferGroupId: grp,
+            duplicate: true,
+            glPosting: j ? 'posted' : 'disabled',
+            journalId: j ? Number(j.journal_id) : null,
+          };
+        }
       }
       throw err;
     }
@@ -602,27 +671,27 @@ export class TreasuryService {
         const isOverage = difference > 0;
         const amount = Math.abs(difference);
 
-        // DAA-17 — resolve BOTH GL accounts BEFORE writing any cash movement.
-        // A difference movement without its journal is forbidden (the old
-        // nested `if (cashAccount) { if (diffAccount) {...} }` silently
-        // skipped the journal while the drawer movement committed).
-        // requireMapping throws a clear Arabic message when a link is
-        // missing; the throw rolls back the shift close, the movement and
-        // any journal together. The links are resolved even when posting is
-        // disabled so the configuration defect surfaces now, not later.
-        const cashGl = await client.query<{ gl_account_id: number | null }>(
-          'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
-          [shift.cash_account_id],
-        );
-        const cashAccountId = Number(cashGl.rows[0]?.gl_account_id
-          ?? (await requireMapping(client, 'CASH', 'الصندوق')).accountId);
-        const diffAccount = await requireMapping(client, 'CASH_DIFF', 'فروقات الصندوق');
-
-        // DAA-18 — same explicit policy as addTransaction/transfer: when the
-        // company deliberately disabled GL posting the difference movement is
-        // recorded and the close REPORTS that state; a closed period still
-        // rolls the whole close back.
-        glPosting = (await isGLPostingEnabled(client)) ? 'posted' : 'disabled';
+        // DAA-17 — resolve BOTH GL accounts BEFORE writing any cash movement
+        // (whenever a journal is required). A difference movement without its
+        // journal is forbidden (the old nested silent-skip committed it).
+        // DAA-18b — one uniform disabled contract across the cash paths: when
+        // the company deliberately disabled GL posting, the link requirement
+        // is suspended together with the journal (the movement is recorded
+        // and the close REPORTS 'disabled'); when posting is enabled both
+        // requireMapping calls stay mandatory exactly as DAA-17 required.
+        const glEnabled = await isGLPostingEnabled(client);
+        glPosting = glEnabled ? 'posted' : 'disabled';
+        let cashAccountId = 0;
+        let diffAccount: { accountId: number } | null = null;
+        if (glEnabled) {
+          const cashGl = await client.query<{ gl_account_id: number | null }>(
+            'SELECT gl_account_id FROM cash_accounts WHERE cash_account_id = $1::int',
+            [shift.cash_account_id],
+          );
+          cashAccountId = Number(cashGl.rows[0]?.gl_account_id
+            ?? (await requireMapping(client, 'CASH', 'الصندوق')).accountId);
+          diffAccount = await requireMapping(client, 'CASH_DIFF', 'فروقات الصندوق');
+        }
 
         await client.query(
           `INSERT INTO cash_transactions
@@ -646,10 +715,10 @@ export class TreasuryService {
             lines: isOverage
               ? [
                 { accountId: cashAccountId, debit: amount, description: 'زيادة في وردية الكاشير' },
-                { accountId: diffAccount.accountId, credit: amount, description: 'زيادة في وردية الكاشير' },
+                { accountId: diffAccount!.accountId, credit: amount, description: 'زيادة في وردية الكاشير' },
               ]
               : [
-                { accountId: diffAccount.accountId, debit: amount, description: 'عجز في وردية الكاشير' },
+                { accountId: diffAccount!.accountId, debit: amount, description: 'عجز في وردية الكاشير' },
                 { accountId: cashAccountId, credit: amount, description: 'عجز في وردية الكاشير' },
               ],
             userId: user.userId,
