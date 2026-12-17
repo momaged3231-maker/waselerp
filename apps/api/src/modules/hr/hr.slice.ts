@@ -647,6 +647,17 @@ export class HrService {
       }
       if (Number(advance.status) !== 1) throw new BadRequestException('السلفة ليست مفتوحة');
       if (advance.gl_journal_id) throw new BadRequestException('تم صرف السلفة بالفعل');
+      // DAA-22 gate: the chosen drawer must be an ACTIVE account of the
+      // ADVANCE's branch — cashAccountGlId resolves GL links but never
+      // checked branch ownership, so a cross-branch drawer could be debited.
+      const drawer = await client.query<any>(
+        `SELECT cash_account_id FROM cash_accounts
+          WHERE cash_account_id = $1::int AND branch_id = $2::int AND is_active = true FOR UPDATE`,
+        [cashAccountId, Number(advance.branch_id)],
+      );
+      if (!drawer.rows.length) {
+        throw new BadRequestException('صندوق الصرف المختار غير موجود أو غير نشط في فرع السلفة');
+      }
       const advanceAccount = await requireMapping(client, 'EMPLOYEE_ADVANCE', 'سلف الموظفين');
       const cashGl = await cashAccountGlId(client, cashAccountId);
       if (!cashGl) throw new BadRequestException('صندوق الصرف غير مربوط بحساب محاسبي');
@@ -665,10 +676,22 @@ export class HrService {
         `UPDATE employee_advances SET cash_account_id = $2, gl_journal_id = $3 WHERE advance_id = $1`,
         [id, cashAccountId, journalId],
       );
+      // DAA-22 — mirror the GL cash credit with ONE operational drawer
+      // transaction in the same transaction (never a second journal): the
+      // drawer balance (cash_transactions) must move with the ledger or the
+      // expected-cash figure diverges by the advance amount. Mirrors the
+      // payPayroll pattern; date matches the journal (advance_date).
+      const mirror = await client.query<{ cash_transaction_id: number }>(
+        `INSERT INTO cash_transactions (branch_id, cash_account_id, direction, amount, transaction_date, description, created_by)
+         VALUES ($1,$2,2,$3,$4::date,$5,$6) RETURNING cash_transaction_id`,
+        [Number(advance.branch_id), cashAccountId, Number(advance.amount), advance.advance_date,
+          `صرف سلفة #${id} — موظف #${advance.employee_id}`, user.userId],
+      );
+      const cashTransactionId = Number(mirror.rows[0].cash_transaction_id);
       await this.hrAudit(client, user, branchId, ip, 'hr.advance.pay', 'employee_advance', id, {
-        after: { amount: Number(advance.amount), cash_account_id: cashAccountId, gl_journal_id: journalId },
+        after: { amount: Number(advance.amount), cash_account_id: cashAccountId, gl_journal_id: journalId, cash_transaction_id: cashTransactionId },
       });
-      return { advanceId: id, journalId, paid: true };
+      return { advanceId: id, journalId, paid: true, cashTransactionId };
     });
   }
   async cancelAdvance(id: number, branchId: number, user: AuthUser, ip: string) {
