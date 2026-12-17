@@ -1128,6 +1128,20 @@ export class HrService {
       const payable = await requireMapping(client, 'SALARY_PAYABLE', 'مرتبات مستحقة');
       const cashGl = await cashAccountGlId(client, cashAccountId);
       if (!cashGl) throw new BadRequestException('صندوق الصرف غير مربوط بحساب محاسبي');
+      // DAA-23 gate: the drawer must be an ACTIVE cash account of the caller's
+      // branch. cashAccountGlId resolves the GL link but never checked branch
+      // ownership or activity, so a foreign or inactive drawer could be credited
+      // by a salary journal of another branch.
+      const drawer = await client.query<any>(
+        `SELECT cash_account_id, branch_id, is_active FROM cash_accounts
+          WHERE cash_account_id = $1::int FOR UPDATE`,
+        [cashAccountId],
+      );
+      if (!drawer.rows.length) throw new BadRequestException('صندوق الصرف غير موجود');
+      if (!drawer.rows[0].is_active) throw new BadRequestException('صندوق الصرف غير نشط');
+      if (Number(drawer.rows[0].branch_id) !== Number(branchId)) {
+        throw new BadRequestException('صندوق الصرف تابع لفرع آخر — اختر صندوقًا من الفرع الحالي');
+      }
       const rows = await client.query<any>(
         `SELECT salary_pay_id AS "salaryPayId", net_pay AS "netPay", period_month AS "periodMonth", branch_id AS "branchId",
                 gl_journal_id AS "glJournalId"
@@ -1140,6 +1154,13 @@ export class HrService {
         [branchId, period, ids],
       );
       if (!rows.rows.length) throw new BadRequestException('لا توجد مرتبات مسودة للصرف');
+      // DAA-23 — every salary in the batch must belong to the drawer's branch:
+      // mixed-branch batches are rejected before any journal, movement, update
+      // or audit row is written.
+      const batchBranches = [...new Set(rows.rows.map((r: any) => Number(r.branchId)))];
+      if (batchBranches.length !== 1) {
+        throw new BadRequestException('لا يمكن صرف مرتبات من أكثر من فرع في طلب واحد');
+      }
       // DAA-19 — payment is accepted only for rows that carry their accrual
       // journal. Paying an unaccrued row would debit SALARY_PAYABLE against
       // an expense that was never recorded.
@@ -1151,6 +1172,8 @@ export class HrService {
       }
       let paid = 0;
       let total = 0;
+      // DAA-23 — per-salary linkage for the batch audit event.
+      const items: { salaryPayId: number; journalId: number; cashTransactionId: number; amount: number }[] = [];
       for (const row of rows.rows) {
         const net = round2(Number(row.netPay));
         if (net <= 0) continue;
@@ -1171,17 +1194,24 @@ export class HrService {
           [row.salaryPayId, cashAccountId, journalId, user.userId],
         );
         // DAA-22 (same flow) — mirror the GL cash credit with an operational
-        // drawer transaction so expected cash agrees with the ledger.
-        await client.query(
+        // drawer transaction so expected cash agrees with the ledger. DAA-23 —
+        // the movement returns its id so the batch audit links each salary to
+        // its journal and drawer movement.
+        const mirror = await client.query<{ cash_transaction_id: number }>(
           `INSERT INTO cash_transactions (branch_id, cash_account_id, direction, amount, transaction_date, description, created_by)
-           VALUES ($1,$2,2,$3,CURRENT_DATE,$4,$5)`,
+           VALUES ($1,$2,2,$3,CURRENT_DATE,$4,$5) RETURNING cash_transaction_id`,
           [Number(row.branchId), cashAccountId, net, `صرف مرتبات ${String(row.periodMonth).slice(0, 7)}`, user.userId],
         );
+        const cashTransactionId = Number(mirror.rows[0].cash_transaction_id);
+        items.push({ salaryPayId: Number(row.salaryPayId), journalId, cashTransactionId, amount: net });
         paid += 1;
         total = round2(total + net);
       }
       await this.hrAudit(client, user, branchId, ip, 'hr.payroll.pay', 'salary_pay', period ? period.slice(0, 7) : '', {
         batch: { paid, total, cash_account_id: cashAccountId },
+        // DAA-23 — each salary is linked to its payment journal and drawer
+        // movement for reconciliation and later investigation.
+        items,
       });
       return { paid, total };
     });
