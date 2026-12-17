@@ -456,7 +456,6 @@ CREATE TABLE IF NOT EXISTS cash_accounts (
     opening_balance numeric(18,2) NOT NULL DEFAULT 0,
     is_active      boolean NOT NULL DEFAULT true,
     notes          text,
-    gl_account_id  integer REFERENCES gl_accounts(account_id),
     client_request_id varchar(80)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_cash_accounts_client_request

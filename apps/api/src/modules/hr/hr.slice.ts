@@ -1,10 +1,12 @@
 import {
   BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param,
-  ParseIntPipe, Post, Put, Query,
+  ParseIntPipe, Post, Put, Query, Req,
 } from '@nestjs/common';
 import { PoolClient } from 'pg';
+import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
+import { logActivity } from '../../common/audit';
 import { cashAccountGlId, postJournal, requireMapping } from '../../common/posting';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 
@@ -77,6 +79,44 @@ function pick(row: Record<string, any>, keys: string[]): string {
 export class HrService {
   constructor(private readonly db: DatabaseService) {}
 
+  // ---------------------------------------------------------------- audit (DAA-21)
+  /**
+   * Every HR write records exactly one audit event INSIDE the same
+   * transaction as the mutation (same client) — the mutation and its audit
+   * row commit together or not at all. Details carry before/after diffs for
+   * substantive fields only; sensitive personal data (national id, phone,
+   * address, free-text notes) is deliberately never copied into the log.
+   */
+  private hrAudit(
+    client: PoolClient, user: AuthUser, branchId: number | null, ip: string,
+    action: string, entity: string, entityId: string | number, details: unknown,
+  ): Promise<void> {
+    return logActivity(client, {
+      userId: user.userId, branchId, action, entity, entityId,
+      details: JSON.stringify(details), ip,
+    });
+  }
+
+  /** Field-level before/after diff over an allow-list of substantive fields. */
+  private auditDiff(before: any, after: any, fields: string[]): Record<string, { from: any; to: any }> {
+    const diff: Record<string, { from: any; to: any }> = {};
+    for (const field of fields) {
+      const from = before?.[field] ?? null;
+      const to = after?.[field] ?? null;
+      if (String(from ?? '') !== String(to ?? '')) diff[field] = { from, to };
+    }
+    return diff;
+  }
+
+  /** Branch-isolation guard: the row must exist IN the caller's branch (locked). */
+  private async requireBranchRow(
+    client: PoolClient, sql: string, params: any[], label: string,
+  ): Promise<any> {
+    const { rows } = await client.query<any>(sql, params);
+    if (!rows.length) throw new BadRequestException(`${label} غير موجود في الفرع الحالي`);
+    return rows[0];
+  }
+
   // ---------------------------------------------------------------- departments
   async listDepartments(branchId: number) {
     return this.db.query<any>(
@@ -86,26 +126,51 @@ export class HrService {
       [branchId],
     );
   }
-  async createDepartment(dto: any, branchId: number) {
+  async createDepartment(dto: any, branchId: number, user: AuthUser, ip: string) {
     if (!String(dto.name ?? '').trim()) throw new BadRequestException('اسم الإدارة مطلوب');
-    return this.db.one<any>(
-      `INSERT INTO departments (branch_id, name, is_active) VALUES ($1,$2,$3) RETURNING department_id AS "departmentId"`,
-      [branchId, String(dto.name).trim(), dto.isActive ?? true],
-    );
+    return this.db.transaction(async (client) => {
+      const row = (await client.query<any>(
+        `INSERT INTO departments (branch_id, name, is_active) VALUES ($1,$2,$3) RETURNING department_id AS "departmentId"`,
+        [branchId, String(dto.name).trim(), dto.isActive ?? true],
+      )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.department.create', 'department', row.departmentId, {
+        after: { name: String(dto.name).trim(), is_active: dto.isActive ?? true },
+      });
+      return row;
+    });
   }
-  async updateDepartment(id: number, dto: any) {
-    await this.db.query(
-      `UPDATE departments SET name = COALESCE($2, name), is_active = COALESCE($3, is_active) WHERE department_id = $1`,
-      [id, dto.name ?? null, dto.isActive ?? null],
-    );
-    return { departmentId: id };
+  async updateDepartment(id: number, dto: any, branchId: number, user: AuthUser, ip: string) {
+    return this.db.transaction(async (client) => {
+      const before = await this.requireBranchRow(client,
+        'SELECT * FROM departments WHERE department_id = $1 AND branch_id = $2 FOR UPDATE',
+        [id, branchId], 'الإدارة');
+      await client.query(
+        `UPDATE departments SET name = COALESCE($2, name), is_active = COALESCE($3, is_active) WHERE department_id = $1`,
+        [id, dto.name ?? null, dto.isActive ?? null],
+      );
+      const after = { name: dto.name ?? before.name, is_active: dto.isActive ?? before.is_active };
+      await this.hrAudit(client, user, branchId, ip, 'hr.department.update', 'department', id, {
+        before: { name: before.name, is_active: before.is_active },
+        after,
+        diff: this.auditDiff(before, after, ['name', 'is_active']),
+      });
+      return { departmentId: id };
+    });
   }
-  async removeDepartment(id: number) {
+  async removeDepartment(id: number, branchId: number, user: AuthUser, ip: string) {
     await assertDeletionAllowed(this.db, 'hrDepartments');
-    const used = await this.db.one<any>(`SELECT count(*)::int AS n FROM employees WHERE department_id = $1`, [id]);
-    if (Number(used?.n ?? 0) > 0) throw new BadRequestException('لا يمكن حذف إدارة بها موظفون');
-    await this.db.query(`DELETE FROM departments WHERE department_id = $1`, [id]);
-    return { departmentId: id, deleted: true };
+    return this.db.transaction(async (client) => {
+      const before = await this.requireBranchRow(client,
+        'SELECT * FROM departments WHERE department_id = $1 AND branch_id = $2 FOR UPDATE',
+        [id, branchId], 'الإدارة');
+      const used = await client.query<any>(`SELECT count(*)::int AS n FROM employees WHERE department_id = $1`, [id]);
+      if (Number(used.rows[0]?.n ?? 0) > 0) throw new BadRequestException('لا يمكن حذف إدارة بها موظفون');
+      await client.query(`DELETE FROM departments WHERE department_id = $1`, [id]);
+      await this.hrAudit(client, user, branchId, ip, 'hr.department.delete', 'department', id, {
+        before: { name: before.name, is_active: before.is_active },
+      });
+      return { departmentId: id, deleted: true };
+    });
   }
 
   // ---------------------------------------------------------------- employees
@@ -148,40 +213,77 @@ export class HrService {
     if (!row) throw new BadRequestException('الموظف غير موجود');
     return row;
   }
-  async createEmployee(dto: any, branchId: number) {
+  async createEmployee(dto: any, branchId: number, user: AuthUser, ip: string) {
     if (!String(dto.name ?? '').trim()) throw new BadRequestException('اسم الموظف مطلوب');
-    return this.db.one<any>(
-      `INSERT INTO employees (code, name, branch_id, department_id, job_title, national_id, phone, mobile,
-                              address, hire_date, birth_date, basic_salary, allowances, deductions,
-                              work_days_mask, user_id, is_active, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11::date,$12,$13,$14,$15,$16,$17,$18)
-       RETURNING employee_id AS "employeeId"`,
-      [dto.code ?? null, String(dto.name).trim(), branchId, dto.departmentId ?? null,
-       dto.jobTitle ?? null, dto.nationalId ?? null, dto.phone ?? null, dto.mobile ?? null,
-       dto.address ?? null, dto.hireDate ?? null, dto.birthDate ?? null,
-       dto.basicSalary ?? 0, dto.allowances ?? 0, dto.deductions ?? 0,
-       dto.workDaysMask ?? 31, dto.userId ?? null, dto.isActive ?? true, dto.notes ?? null],
-    );
+    return this.db.transaction(async (client) => {
+      if (dto.departmentId) {
+        await this.requireBranchRow(client,
+          'SELECT department_id FROM departments WHERE department_id = $1::int AND branch_id = $2::int',
+          [Number(dto.departmentId), branchId], 'الإدارة');
+      }
+      const row = (await client.query<any>(
+        `INSERT INTO employees (code, name, branch_id, department_id, job_title, national_id, phone, mobile,
+                                address, hire_date, birth_date, basic_salary, allowances, deductions,
+                                work_days_mask, user_id, is_active, notes)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11::date,$12,$13,$14,$15,$16,$17,$18)
+         RETURNING employee_id AS "employeeId"`,
+        [dto.code ?? null, String(dto.name).trim(), branchId, dto.departmentId ?? null,
+         dto.jobTitle ?? null, dto.nationalId ?? null, dto.phone ?? null, dto.mobile ?? null,
+         dto.address ?? null, dto.hireDate ?? null, dto.birthDate ?? null,
+         dto.basicSalary ?? 0, dto.allowances ?? 0, dto.deductions ?? 0,
+         dto.workDaysMask ?? 31, dto.userId ?? null, dto.isActive ?? true, dto.notes ?? null],
+      )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.employee.create', 'employee', row.employeeId, {
+        after: {
+          code: dto.code ?? null, name: String(dto.name).trim(), department_id: dto.departmentId ?? null,
+          job_title: dto.jobTitle ?? null, basic_salary: dto.basicSalary ?? 0,
+          allowances: dto.allowances ?? 0, deductions: dto.deductions ?? 0, is_active: dto.isActive ?? true,
+        },
+      });
+      return row;
+    });
   }
-  async updateEmployee(id: number, dto: any) {
-    await this.db.query(
-      `UPDATE employees SET name = COALESCE($2, name), code = COALESCE($3, code),
-              department_id = COALESCE($4, department_id), job_title = COALESCE($5, job_title),
-              national_id = COALESCE($6, national_id), phone = COALESCE($7, phone),
-              mobile = COALESCE($8, mobile), address = COALESCE($9, address),
-              hire_date = COALESCE($10::date, hire_date), birth_date = COALESCE($11::date, birth_date),
-              basic_salary = COALESCE($12, basic_salary), allowances = COALESCE($13, allowances),
-              deductions = COALESCE($14, deductions), work_days_mask = COALESCE($15, work_days_mask),
-              user_id = COALESCE($16, user_id), is_active = COALESCE($17, is_active),
-              notes = COALESCE($18, notes)
-        WHERE employee_id = $1`,
-      [id, dto.name ?? null, dto.code ?? null, dto.departmentId ?? null, dto.jobTitle ?? null,
-       dto.nationalId ?? null, dto.phone ?? null, dto.mobile ?? null, dto.address ?? null,
-       dto.hireDate ?? null, dto.birthDate ?? null, dto.basicSalary ?? null, dto.allowances ?? null,
-       dto.deductions ?? null, dto.workDaysMask ?? null, dto.userId ?? null,
-       dto.isActive ?? null, dto.notes ?? null],
-    );
-    return { employeeId: id };
+  async updateEmployee(id: number, dto: any, branchId: number, user: AuthUser, ip: string) {
+    return this.db.transaction(async (client) => {
+      const before = await this.requireBranchRow(client,
+        'SELECT * FROM employees WHERE employee_id = $1 AND branch_id = $2 FOR UPDATE',
+        [id, branchId], 'الموظف');
+      if (dto.departmentId) {
+        await this.requireBranchRow(client,
+          'SELECT department_id FROM departments WHERE department_id = $1::int AND branch_id = $2::int',
+          [Number(dto.departmentId), branchId], 'الإدارة');
+      }
+      await client.query(
+        `UPDATE employees SET name = COALESCE($2, name), code = COALESCE($3, code),
+                department_id = COALESCE($4, department_id), job_title = COALESCE($5, job_title),
+                national_id = COALESCE($6, national_id), phone = COALESCE($7, phone),
+                mobile = COALESCE($8, mobile), address = COALESCE($9, address),
+                hire_date = COALESCE($10::date, hire_date), birth_date = COALESCE($11::date, birth_date),
+                basic_salary = COALESCE($12, basic_salary), allowances = COALESCE($13, allowances),
+                deductions = COALESCE($14, deductions), work_days_mask = COALESCE($15, work_days_mask),
+                user_id = COALESCE($16, user_id), is_active = COALESCE($17, is_active),
+                notes = COALESCE($18, notes)
+          WHERE employee_id = $1`,
+        [id, dto.name ?? null, dto.code ?? null, dto.departmentId ?? null, dto.jobTitle ?? null,
+         dto.nationalId ?? null, dto.phone ?? null, dto.mobile ?? null, dto.address ?? null,
+         dto.hireDate ?? null, dto.birthDate ?? null, dto.basicSalary ?? null, dto.allowances ?? null,
+         dto.deductions ?? null, dto.workDaysMask ?? null, dto.userId ?? null,
+         dto.isActive ?? null, dto.notes ?? null],
+      );
+      const after = {
+        name: dto.name ?? before.name, code: dto.code ?? before.code,
+        department_id: dto.departmentId ?? before.department_id, job_title: dto.jobTitle ?? before.job_title,
+        basic_salary: dto.basicSalary ?? before.basic_salary, allowances: dto.allowances ?? before.allowances,
+        deductions: dto.deductions ?? before.deductions, work_days_mask: dto.workDaysMask ?? before.work_days_mask,
+        user_id: dto.userId ?? before.user_id, is_active: dto.isActive ?? before.is_active,
+        hire_date: dto.hireDate ?? before.hire_date,
+      };
+      await this.hrAudit(client, user, branchId, ip, 'hr.employee.update', 'employee', id, {
+        diff: this.auditDiff(before, after,
+          ['name', 'code', 'department_id', 'job_title', 'basic_salary', 'allowances', 'deductions', 'work_days_mask', 'user_id', 'is_active', 'hire_date']),
+      });
+      return { employeeId: id };
+    });
   }
 
   // ---------------------------------------------------------------- salary components
@@ -194,33 +296,62 @@ export class HrService {
          FROM salary_components ORDER BY component_type, name`,
     );
   }
-  async createComponent(dto: any) {
+  async createComponent(dto: any, branchId: number, user: AuthUser, ip: string) {
     if (!String(dto.name ?? '').trim()) throw new BadRequestException('اسم المكوّن مطلوب');
     const type = Number(dto.componentType ?? 1);
     if (![1, 2, 3].includes(type)) throw new BadRequestException('نوع المكوّن غير صحيح');
     const calc = Number(dto.calcType ?? 1);
     if (![1, 2].includes(calc)) throw new BadRequestException('طريقة الحساب غير صحيحة');
-    return this.db.one<any>(
-      `INSERT INTO salary_components (name, component_type, calc_type, amount, is_active, notes)
-       VALUES ($1,$2,$3,$4,$5,$6) RETURNING component_id AS "componentId"`,
-      [String(dto.name).trim(), type, calc, dto.amount ?? 0, dto.isActive ?? true, dto.notes ?? null],
-    );
+    return this.db.transaction(async (client) => {
+      const row = (await client.query<any>(
+        `INSERT INTO salary_components (name, component_type, calc_type, amount, is_active, notes)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING component_id AS "componentId"`,
+        [String(dto.name).trim(), type, calc, dto.amount ?? 0, dto.isActive ?? true, dto.notes ?? null],
+      )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.salary_component.create', 'salary_component', row.componentId, {
+        after: { name: String(dto.name).trim(), component_type: type, calc_type: calc, amount: dto.amount ?? 0, is_active: dto.isActive ?? true },
+      });
+      return row;
+    });
   }
-  async updateComponent(id: number, dto: any) {
-    await this.db.query(
-      `UPDATE salary_components SET name = COALESCE($2, name), component_type = COALESCE($3, component_type),
-              calc_type = COALESCE($4, calc_type), amount = COALESCE($5, amount),
-              is_active = COALESCE($6, is_active), notes = COALESCE($7, notes)
-        WHERE component_id = $1`,
-      [id, dto.name ?? null, dto.componentType ?? null, dto.calcType ?? null,
-       dto.amount ?? null, dto.isActive ?? null, dto.notes ?? null],
-    );
-    return { componentId: id };
+  async updateComponent(id: number, dto: any, branchId: number, user: AuthUser, ip: string) {
+    return this.db.transaction(async (client) => {
+      const before = (await client.query<any>(
+        'SELECT * FROM salary_components WHERE component_id = $1 FOR UPDATE', [id],
+      )).rows[0];
+      if (!before) throw new BadRequestException('المكوّن غير موجود');
+      await client.query(
+        `UPDATE salary_components SET name = COALESCE($2, name), component_type = COALESCE($3, component_type),
+                calc_type = COALESCE($4, calc_type), amount = COALESCE($5, amount),
+                is_active = COALESCE($6, is_active), notes = COALESCE($7, notes)
+          WHERE component_id = $1`,
+        [id, dto.name ?? null, dto.componentType ?? null, dto.calcType ?? null,
+         dto.amount ?? null, dto.isActive ?? null, dto.notes ?? null],
+      );
+      const after = {
+        name: dto.name ?? before.name, component_type: dto.componentType ?? before.component_type,
+        calc_type: dto.calcType ?? before.calc_type, amount: dto.amount ?? before.amount,
+        is_active: dto.isActive ?? before.is_active,
+      };
+      await this.hrAudit(client, user, branchId, ip, 'hr.salary_component.update', 'salary_component', id, {
+        diff: this.auditDiff(before, after, ['name', 'component_type', 'calc_type', 'amount', 'is_active']),
+      });
+      return { componentId: id };
+    });
   }
-  async removeComponent(id: number) {
+  async removeComponent(id: number, branchId: number, user: AuthUser, ip: string) {
     await assertDeletionAllowed(this.db, 'hrComponents');
-    await this.db.query(`DELETE FROM salary_components WHERE component_id = $1`, [id]);
-    return { componentId: id, deleted: true };
+    return this.db.transaction(async (client) => {
+      const before = (await client.query<any>(
+        'SELECT * FROM salary_components WHERE component_id = $1 FOR UPDATE', [id],
+      )).rows[0];
+      if (!before) throw new BadRequestException('المكوّن غير موجود');
+      await client.query(`DELETE FROM salary_components WHERE component_id = $1`, [id]);
+      await this.hrAudit(client, user, branchId, ip, 'hr.salary_component.delete', 'salary_component', id, {
+        before: { name: before.name, component_type: before.component_type, calc_type: before.calc_type, amount: before.amount, is_active: before.is_active },
+      });
+      return { componentId: id, deleted: true };
+    });
   }
   async listEmployeeComponents(employeeId: number) {
     return this.db.query<any>(
@@ -235,9 +366,17 @@ export class HrService {
       [employeeId],
     );
   }
-  async setEmployeeComponents(employeeId: number, dto: any) {
+  async setEmployeeComponents(employeeId: number, dto: any, branchId: number, user: AuthUser, ip: string) {
     const rows: any[] = Array.isArray(dto?.components) ? dto.components : [];
     await this.db.transaction(async (client) => {
+      // DAA-21: the employee must belong to the caller's branch.
+      await this.requireBranchRow(client,
+        'SELECT employee_id FROM employees WHERE employee_id = $1 AND branch_id = $2 FOR UPDATE',
+        [employeeId, branchId], 'الموظف');
+      const before = (await client.query<any>(
+        'SELECT component_id, amount_override, is_active FROM employee_salary_components WHERE employee_id = $1 ORDER BY component_id',
+        [employeeId],
+      )).rows;
       await client.query(`DELETE FROM employee_salary_components WHERE employee_id = $1`, [employeeId]);
       for (const row of rows) {
         if (!row?.componentId) continue;
@@ -249,6 +388,14 @@ export class HrService {
           [employeeId, Number(row.componentId), row.amountOverride ?? null, row.assigned !== false],
         );
       }
+      await this.hrAudit(client, user, branchId, ip, 'hr.employee_components.set', 'employee', employeeId, {
+        before: { assignments: before.map((r: any) => ({ component_id: r.component_id, amount_override: r.amount_override, is_active: r.is_active })) },
+        after: {
+          assignments: rows.filter((r: any) => r?.componentId).map((r: any) => ({
+            component_id: Number(r.componentId), amount_override: r.amountOverride ?? null, is_active: r.assigned !== false,
+          })),
+        },
+      });
     });
     return { employeeId, saved: rows.length };
   }
@@ -270,14 +417,19 @@ export class HrService {
   }
   private async upsertAttendanceRow(client: PoolClient, dto: any, branchId: number) {
     const existing = await client.query<any>(
-      `SELECT attendance_id FROM attendances WHERE employee_id = $1 AND work_date = $2::date`,
+      `SELECT * FROM attendances WHERE employee_id = $1 AND work_date = $2::date FOR UPDATE`,
       [Number(dto.employeeId), dto.workDate],
     );
     const values = [
       dto.status ?? 1, dto.overtimeMinutes ?? 0, dto.lateMinutes ?? 0,
       dto.notes ?? null, dto.checkIn ?? null, dto.checkOut ?? null,
     ];
+    const snapshot = (r: any) => r ? {
+      status: r.status, overtime_minutes: r.overtime_minutes, late_minutes: r.late_minutes,
+      check_in: r.check_in, check_out: r.check_out,
+    } : null;
     if (existing.rows.length) {
+      const before = snapshot(existing.rows[0]);
       await client.query(
         `UPDATE attendances SET status = $2, overtime_minutes = $3, late_minutes = $4, notes = $5,
                 check_in = COALESCE($6::timestamptz, check_in),
@@ -285,7 +437,7 @@ export class HrService {
           WHERE attendance_id = $1`,
         [existing.rows[0].attendance_id, ...values],
       );
-      return { attendanceId: Number(existing.rows[0].attendance_id), updated: true };
+      return { attendanceId: Number(existing.rows[0].attendance_id), updated: true, before };
     }
     const row = await client.query<any>(
       `INSERT INTO attendances (employee_id, branch_id, work_date, status, overtime_minutes, late_minutes,
@@ -294,16 +446,34 @@ export class HrService {
        RETURNING attendance_id`,
       [Number(dto.employeeId), branchId, dto.workDate, ...values],
     );
-    return { attendanceId: Number(row.rows[0].attendance_id), updated: false };
+    return { attendanceId: Number(row.rows[0].attendance_id), updated: false, before: null };
   }
-  async upsertAttendance(dto: any, branchId: number) {
+  async upsertAttendance(dto: any, branchId: number, user: AuthUser, ip: string) {
     if (!dto.employeeId) throw new BadRequestException('الموظف مطلوب');
     if (!dto.workDate) throw new BadRequestException('تاريخ اليوم مطلوب');
-    return this.db.transaction((client) => this.upsertAttendanceRow(client, dto, branchId));
+    return this.db.transaction(async (client) => {
+      // DAA-21: the employee must belong to the caller's branch.
+      await this.requireBranchRow(client,
+        'SELECT employee_id FROM employees WHERE employee_id = $1::int AND branch_id = $2::int',
+        [Number(dto.employeeId), branchId], 'الموظف');
+      const saved = await this.upsertAttendanceRow(client, dto, branchId);
+      await this.hrAudit(client, user, branchId, ip, 'hr.attendance.upsert', 'attendance', saved.attendanceId, {
+        before: saved.before,
+        after: {
+          employee_id: Number(dto.employeeId), work_date: dto.workDate, status: dto.status ?? 1,
+          overtime_minutes: dto.overtimeMinutes ?? 0, late_minutes: dto.lateMinutes ?? 0,
+        },
+        updated_existing: saved.updated,
+      });
+      return { attendanceId: saved.attendanceId, updated: saved.updated };
+    });
   }
 
-  /** Imports a fingerprint / Excel CSV export. */
-  async importAttendance(dto: any, branchId: number) {
+  /** Imports a fingerprint / Excel CSV export.
+   *  DAA-21: rows for employees of OTHER branches are rejected per-row
+   *  (reported in errors, never written); one batch audit event records the
+   *  outcome inside the same transaction as the import itself. */
+  async importAttendance(dto: any, branchId: number, user: AuthUser, ip: string) {
     const rows: Record<string, any>[] = Array.isArray(dto?.rows)
       ? dto.rows
       : parseCsv(String(dto?.csv ?? ''));
@@ -329,6 +499,10 @@ export class HrService {
         const employee = (idCell && byId.get(Number(idCell))) || (code && byCode.get(code.toLowerCase()));
         const workDate = pick(raw, ['date', 'work_date', 'workdate', 'day', 'التاريخ']);
         if (!employee) { errors.push(`صف ${index + 2}: موظف غير معروف (${code || idCell || '—'})`); continue; }
+        if (Number(employee.branchId) !== Number(branchId)) {
+          errors.push(`صف ${index + 2}: الموظف تابع لفرع آخر (${code || idCell || employee.name})`);
+          continue;
+        }
         if (!workDate) { errors.push(`صف ${index + 2}: التاريخ مفقود`); continue; }
 
         const statusCell = pick(raw, ['status', 'state', 'الحالة', 'حالة']);
@@ -349,12 +523,16 @@ export class HrService {
             checkIn: time(pick(raw, ['check_in', 'checkin', 'in', 'الحضور'])),
             checkOut: time(pick(raw, ['check_out', 'checkout', 'out', 'الانصراف'])),
             notes: pick(raw, ['notes', 'note', 'ملاحظات']) || null,
-          }, employee.branchId ?? branchId);
+          }, branchId);
           if (saved.attendanceId) imported += 1;
         } catch (error: any) {
           errors.push(`صف ${index + 2}: ${error?.message ?? 'خطأ غير معروف'}`);
         }
       }
+      await this.hrAudit(client, user, branchId, ip, 'hr.attendance.import', 'attendance', '', {
+        batch: { total_rows: rows.length, imported, skipped: rows.length - imported, error_count: errors.length },
+        errors: errors.slice(0, 20),
+      });
     });
     return { imported, skipped: rows.length - imported, errors };
   }
@@ -373,24 +551,47 @@ export class HrService {
       [params.branchId, params.employeeId ?? 0, params.status ?? 0],
     );
   }
-  async createLeave(dto: any, user: AuthUser) {
+  async createLeave(dto: any, user: AuthUser, branchId: number, ip: string) {
     if (!dto.employeeId || !dto.startDate || !dto.endDate) {
       throw new BadRequestException('الموظف وتاريخ البداية والنهاية مطلوبون');
     }
     const start = new Date(`${dto.startDate}T00:00:00Z`);
     const end = new Date(`${dto.endDate}T00:00:00Z`);
     const days = dto.days ?? Math.max(1, Math.round((end.getTime() - start.getTime()) / 86400000) + 1);
-    const row = await this.db.one<any>(
-      `INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, days, status, notes, created_by)
-       VALUES ($1,$2,$3::date,$4::date,$5,$6,$7,$8) RETURNING leave_request_id AS "leaveId"`,
-      [dto.employeeId, dto.leaveType ?? 1, dto.startDate, dto.endDate, days, dto.status ?? 1, dto.notes ?? null, user.userId],
-    );
-    return { ...row, days };
+    return this.db.transaction(async (client) => {
+      await this.requireBranchRow(client,
+        'SELECT employee_id FROM employees WHERE employee_id = $1::int AND branch_id = $2::int',
+        [Number(dto.employeeId), branchId], 'الموظف');
+      const row = (await client.query<any>(
+        `INSERT INTO leave_requests (employee_id, leave_type, start_date, end_date, days, status, notes, created_by)
+         VALUES ($1,$2,$3::date,$4::date,$5,$6,$7,$8) RETURNING leave_request_id AS "leaveId"`,
+        [dto.employeeId, dto.leaveType ?? 1, dto.startDate, dto.endDate, days, dto.status ?? 1, dto.notes ?? null, user.userId],
+      )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.leave.create', 'leave_request', row.leaveId, {
+        after: {
+          employee_id: Number(dto.employeeId), leave_type: dto.leaveType ?? 1,
+          start_date: dto.startDate, end_date: dto.endDate, days, status: dto.status ?? 1,
+        },
+      });
+      return { ...row, days };
+    });
   }
-  async updateLeaveStatus(id: number, status: number) {
+  async updateLeaveStatus(id: number, status: number, branchId: number, user: AuthUser, ip: string) {
     if (![1, 2, 3].includes(Number(status))) throw new BadRequestException('حالة الإجازة غير صحيحة');
-    await this.db.query(`UPDATE leave_requests SET status = $2 WHERE leave_request_id = $1`, [id, status]);
-    return { leaveId: id, status };
+    return this.db.transaction(async (client) => {
+      const before = await this.requireBranchRow(client,
+        `SELECT l.leave_request_id, l.status, e.branch_id AS employee_branch_id
+           FROM leave_requests l JOIN employees e ON e.employee_id = l.employee_id
+          WHERE l.leave_request_id = $1 AND e.branch_id = $2 FOR UPDATE OF l`,
+        [id, branchId], 'طلب الإجازة');
+      if (Number(before.status) === Number(status)) return { leaveId: id, status, unchanged: true };
+      await client.query(`UPDATE leave_requests SET status = $2 WHERE leave_request_id = $1`, [id, status]);
+      await this.hrAudit(client, user, branchId, ip, 'hr.leave.status', 'leave_request', id, {
+        before: { status: Number(before.status) },
+        after: { status: Number(status) },
+      });
+      return { leaveId: id, status };
+    });
   }
 
   // ---------------------------------------------------------------- advances
@@ -408,20 +609,29 @@ export class HrService {
       [params.branchId, params.employeeId ?? 0, params.status ?? 0],
     );
   }
-  async createAdvance(dto: any, user: AuthUser, branchId: number) {
+  async createAdvance(dto: any, user: AuthUser, branchId: number, ip: string) {
     const amount = round2(Number(dto.amount ?? 0));
     if (!dto.employeeId || amount <= 0) throw new BadRequestException('الموظف والمبلغ مطلوبان');
     const monthly = round2(Number(dto.monthlyDeduction ?? 0));
     if (monthly < 0) throw new BadRequestException('الخصم الشهري غير صحيح');
-    return this.db.one<any>(
-      `INSERT INTO employee_advances (employee_id, branch_id, advance_date, amount, monthly_deduction, notes, created_by)
-       VALUES ($1,$2,COALESCE($3::date,CURRENT_DATE),$4,$5,$6,$7)
-       RETURNING advance_id AS "advanceId"`,
-      [dto.employeeId, branchId, dto.advanceDate ?? null, amount, monthly, dto.notes ?? null, user.userId],
-    );
+    return this.db.transaction(async (client) => {
+      await this.requireBranchRow(client,
+        'SELECT employee_id FROM employees WHERE employee_id = $1::int AND branch_id = $2::int',
+        [Number(dto.employeeId), branchId], 'الموظف');
+      const row = (await client.query<any>(
+        `INSERT INTO employee_advances (employee_id, branch_id, advance_date, amount, monthly_deduction, notes, created_by)
+         VALUES ($1,$2,COALESCE($3::date,CURRENT_DATE),$4,$5,$6,$7)
+         RETURNING advance_id AS "advanceId"`,
+        [dto.employeeId, branchId, dto.advanceDate ?? null, amount, monthly, dto.notes ?? null, user.userId],
+      )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.advance.create', 'employee_advance', row.advanceId, {
+        after: { employee_id: Number(dto.employeeId), amount, monthly_deduction: monthly, advance_date: dto.advanceDate ?? null },
+      });
+      return row;
+    });
   }
   /** Pays the advance out of a cash account (Dr Employee Advances / Cr Cash). */
-  async payAdvance(id: number, dto: any, user: AuthUser) {
+  async payAdvance(id: number, dto: any, user: AuthUser, branchId: number, ip: string) {
     const cashAccountId = Number(dto?.cashAccountId);
     if (!cashAccountId) throw new BadRequestException('اختر صندوق الصرف');
     return this.db.transaction(async (client) => {
@@ -432,6 +642,9 @@ export class HrService {
       );
       if (!rows.length) throw new BadRequestException('السلفة غير موجودة');
       const advance = rows[0];
+      if (Number(advance.branch_id) !== Number(branchId)) {
+        throw new BadRequestException('السلفة غير موجودة في الفرع الحالي');
+      }
       if (Number(advance.status) !== 1) throw new BadRequestException('السلفة ليست مفتوحة');
       if (advance.gl_journal_id) throw new BadRequestException('تم صرف السلفة بالفعل');
       const advanceAccount = await requireMapping(client, 'EMPLOYEE_ADVANCE', 'سلف الموظفين');
@@ -452,19 +665,28 @@ export class HrService {
         `UPDATE employee_advances SET cash_account_id = $2, gl_journal_id = $3 WHERE advance_id = $1`,
         [id, cashAccountId, journalId],
       );
+      await this.hrAudit(client, user, branchId, ip, 'hr.advance.pay', 'employee_advance', id, {
+        after: { amount: Number(advance.amount), cash_account_id: cashAccountId, gl_journal_id: journalId },
+      });
       return { advanceId: id, journalId, paid: true };
     });
   }
-  async cancelAdvance(id: number) {
+  async cancelAdvance(id: number, branchId: number, user: AuthUser, ip: string) {
     await assertDeletionAllowed(this.db, 'hrAdvances');
-    const row = await this.db.one<any>(
-      `SELECT advance_id, deducted_amount, gl_journal_id FROM employee_advances WHERE advance_id = $1`, [id],
-    );
-    if (!row) throw new BadRequestException('السلفة غير موجودة');
-    if (Number(row.deducted_amount) > 0) throw new BadRequestException('لا يمكن إلغاء سلفة بدأ خصمها');
-    if (row.gl_journal_id) throw new BadRequestException('لا يمكن إلغاء سلفة مصروفة — اعمل قيد عكسي');
-    await this.db.query(`UPDATE employee_advances SET status = 3 WHERE advance_id = $1`, [id]);
-    return { advanceId: id, status: 3 };
+    return this.db.transaction(async (client) => {
+      const row = await this.requireBranchRow(client,
+        `SELECT advance_id, deducted_amount, gl_journal_id, status, amount
+           FROM employee_advances WHERE advance_id = $1 AND branch_id = $2 FOR UPDATE`,
+        [id, branchId], 'السلفة');
+      if (Number(row.deducted_amount) > 0) throw new BadRequestException('لا يمكن إلغاء سلفة بدأ خصمها');
+      if (row.gl_journal_id) throw new BadRequestException('لا يمكن إلغاء سلفة مصروفة — اعمل قيد عكسي');
+      await client.query(`UPDATE employee_advances SET status = 3 WHERE advance_id = $1`, [id]);
+      await this.hrAudit(client, user, branchId, ip, 'hr.advance.cancel', 'employee_advance', id, {
+        before: { status: Number(row.status), amount: Number(row.amount) },
+        after: { status: 3 },
+      });
+      return { advanceId: id, status: 3 };
+    });
   }
 
   // ---------------------------------------------------------------- salaries
@@ -488,7 +710,7 @@ export class HrService {
     );
   }
 
-  async createSalaryPay(dto: any, user: AuthUser, branchId: number) {
+  async createSalaryPay(dto: any, user: AuthUser, branchId: number, ip: string) {
     // DAA-19 — a manually created salary must carry its accrual journal in the
     // same transaction (mirroring generatePayroll), otherwise payPayroll would
     // debit SALARY_PAYABLE with no prior credit and the expense never records.
@@ -507,6 +729,9 @@ export class HrService {
     const netPay = round2(gross - deductions - insEmp - advDed);
 
     return this.db.transaction(async (client) => {
+      await this.requireBranchRow(client,
+        'SELECT employee_id FROM employees WHERE employee_id = $1::int AND branch_id = $2::int',
+        [Number(dto.employeeId), branchId], 'الموظف');
       const inserted = await client.query<{ salary_pay_id: number }>(
         `INSERT INTO salary_pays (employee_id, branch_id, period_month, basic_salary, allowances,
                 overtime_amount, deductions, bonus, insurance_employee, insurance_employer,
@@ -547,6 +772,12 @@ export class HrService {
         await client.query('UPDATE salary_pays SET gl_journal_id = $2 WHERE salary_pay_id = $1', [salaryPayId, glJournalId]);
       }
 
+      await this.hrAudit(client, user, branchId, ip, 'hr.salary.create', 'salary_pay', salaryPayId, {
+        after: {
+          employee_id: Number(dto.employeeId), period_month: String(periodMonth).slice(0, 7),
+          gross_pay: dto.grossPay ?? gross, net_pay: netPay, gl_journal_id: glJournalId, status: 1,
+        },
+      });
       return { salaryPayId, netPay, glJournalId };
     });
   }
@@ -555,7 +786,7 @@ export class HrService {
    * Generates the whole month's payroll: components, overtime, unpaid leave,
    * insurance and open advances, then posts the accrual journal.
    */
-  async generatePayroll(dto: any, user: AuthUser, branchId: number) {
+  async generatePayroll(dto: any, user: AuthUser, branchId: number, ip: string) {
     const period = monthStart(dto?.periodMonth);
     const end = monthEnd(dto?.periodMonth);
     const next = nextMonthStart(dto?.periodMonth);
@@ -854,12 +1085,17 @@ export class HrService {
         generated += 1;
       }
 
+      // DAA-21: one batch audit event for the whole generation run, inside
+      // the same transaction as every salary row and accrual journal above.
+      await this.hrAudit(client, user, branchId, ip, 'hr.payroll.generate', 'salary_pay', period.slice(0, 7), {
+        batch: { generated, skipped, zero_salary: zeroSalary, total_gross: totalGross, total_net: totalNet },
+      });
       return { periodMonth: period.slice(0, 7), generated, skipped, zeroSalary, totalGross, totalNet };
     });
   }
 
   /** Marks drafts as paid and posts Dr Salaries Payable / Cr Cash. */
-  async payPayroll(dto: any, user: AuthUser, branchId: number) {
+  async payPayroll(dto: any, user: AuthUser, branchId: number, ip: string) {
     const cashAccountId = Number(dto?.cashAccountId);
     if (!cashAccountId) throw new BadRequestException('اختر صندوق صرف المرتبات');
     const period = dto?.periodMonth ? monthStart(dto.periodMonth) : null;
@@ -921,6 +1157,9 @@ export class HrService {
         paid += 1;
         total = round2(total + net);
       }
+      await this.hrAudit(client, user, branchId, ip, 'hr.payroll.pay', 'salary_pay', period ? period.slice(0, 7) : '', {
+        batch: { paid, total, cash_account_id: cashAccountId },
+      });
       return { paid, total };
     });
   }
@@ -951,22 +1190,29 @@ export class HrService {
     return { ...salary, lines };
   }
 
-  async updateSalaryPayStatus(id: number, status: number) {
+  async updateSalaryPayStatus(id: number, status: number, branchId: number, user: AuthUser, ip: string) {
     // DAA-20 — "paid" is reachable only through payPayroll, which posts the
     // payment journal. A bare status flip recorded paid money that never moved.
     if (![1, 2].includes(Number(status))) throw new BadRequestException('حالة المرتب غير صحيحة');
     if (Number(status) === 2) {
       throw new BadRequestException('الحالة «مدفوع» تتم فقط عبر صرف المرتبات الذي ينشئ قيد الصرف');
     }
-    const row = await this.db.one<any>(
-      'SELECT status, payment_journal_id AS "paymentJournalId" FROM salary_pays WHERE salary_pay_id = $1', [id],
-    );
-    if (!row) throw new BadRequestException('المرتب غير موجود');
-    if (row.paymentJournalId) {
-      throw new BadRequestException('مرتب مدفوع بقيد صرف — استخدم القيد العكسي للتراجع بدل تغيير الحالة');
-    }
-    await this.db.query(`UPDATE salary_pays SET status = $2 WHERE salary_pay_id = $1`, [id, status]);
-    return { salaryPayId: id, status };
+    return this.db.transaction(async (client) => {
+      const row = await this.requireBranchRow(client,
+        `SELECT status, payment_journal_id AS "paymentJournalId"
+           FROM salary_pays WHERE salary_pay_id = $1 AND branch_id = $2 FOR UPDATE`,
+        [id, branchId], 'المرتب');
+      if (row.paymentJournalId) {
+        throw new BadRequestException('مرتب مدفوع بقيد صرف — استخدم القيد العكسي للتراجع بدل تغيير الحالة');
+      }
+      if (Number(row.status) === Number(status)) return { salaryPayId: id, status, unchanged: true };
+      await client.query(`UPDATE salary_pays SET status = $2 WHERE salary_pay_id = $1`, [id, status]);
+      await this.hrAudit(client, user, branchId, ip, 'hr.salary.status', 'salary_pay', id, {
+        before: { status: Number(row.status) },
+        after: { status: Number(status) },
+      });
+      return { salaryPayId: id, status };
+    });
   }
 
   // ---------------------------------------------------------------- HR reports
@@ -1015,16 +1261,19 @@ export class HrService {
   // ------------------------------------------------------------------ //
 
   /** Quick punch: registers attendance/checkout for TODAY for the employee. */
-  async punch(dto: any, branchId: number) {
+  async punch(dto: any, branchId: number, user: AuthUser, ip: string) {
     const employeeId = Number(dto?.employeeId ?? 0);
     if (!employeeId) throw new BadRequestException('الموظف مطلوب');
     const type = String(dto?.type ?? '');
     if (!['in', 'out'].includes(type)) throw new BadRequestException('نوع التسجيل غير صحيح — in أو out');
     const employee = await this.db.one<any>(
-      'SELECT employee_id, name FROM employees WHERE employee_id = $1::int AND is_active = true',
+      'SELECT employee_id, name, branch_id FROM employees WHERE employee_id = $1::int AND is_active = true',
       [employeeId],
     );
     if (!employee) throw new BadRequestException('الموظف غير موجود أو موقوف');
+    if (Number(employee.branch_id) !== Number(branchId)) {
+      throw new BadRequestException('الموظف غير موجود في الفرع الحالي');
+    }
 
     return this.db.transaction(async (client) => {
       const existing = (await client.query<any>(
@@ -1065,6 +1314,9 @@ export class HrService {
           WHERE a.attendance_id = $1::bigint`,
         [attendanceId],
       )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.attendance.punch', 'attendance', attendanceId, {
+        after: { employee_id: employeeId, type, check_in: row?.checkIn ?? null, check_out: row?.checkOut ?? null, status: row?.status ?? null },
+      });
       return row;
     });
   }
@@ -1078,25 +1330,28 @@ export class HrService {
     );
   }
 
-  async createTier(dto: any) {
+  async createTier(dto: any, branchId: number, user: AuthUser, ip: string) {
     const from = Number(dto?.fromMinutes);
     const to = dto?.toMinutes === null || dto?.toMinutes === '' || dto?.toMinutes === undefined ? null : Number(dto.toMinutes);
     const percent = Number(dto?.percent);
     if (!Number.isFinite(from) || from < 0) throw new BadRequestException('«من دقيقة» مطلوب ويجب أن يكون ≥ 0');
     if (to !== null && (!Number.isFinite(to) || to < from)) throw new BadRequestException('«إلى دقيقة» يجب أن تكون أكبر من أو مساوية «من دقيقة»');
     if (!Number.isFinite(percent) || percent < 0 || percent > 100) throw new BadRequestException('النسبة يجب أن تكون بين 0 و100');
-    const row = await this.db.one<any>(
-      `INSERT INTO latency_deduction_tiers (branch_id, from_minutes, to_minutes, percent, sort_order)
-       VALUES (0,$1::int,$2::int,$3::numeric,COALESCE($4::int,0))
-       RETURNING tier_id AS "tierId"`,
-      [from, to, percent, dto?.sortOrder ?? 0],
-    );
-    return row;
+    return this.db.transaction(async (client) => {
+      const row = (await client.query<any>(
+        `INSERT INTO latency_deduction_tiers (branch_id, from_minutes, to_minutes, percent, sort_order)
+         VALUES (0,$1::int,$2::int,$3::numeric,COALESCE($4::int,0))
+         RETURNING tier_id AS "tierId"`,
+        [from, to, percent, dto?.sortOrder ?? 0],
+      )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.latency_tier.create', 'latency_tier', row.tierId, {
+        after: { from_minutes: from, to_minutes: to, percent, sort_order: dto?.sortOrder ?? 0 },
+      });
+      return row;
+    });
   }
 
-  async updateTier(id: number, dto: any) {
-    const tier = await this.db.one<any>('SELECT tier_id FROM latency_deduction_tiers WHERE tier_id = $1::int', [id]);
-    if (!tier) throw new BadRequestException('الشريحة غير موجودة');
+  async updateTier(id: number, dto: any, branchId: number, user: AuthUser, ip: string) {
     const fromProvided = dto?.fromMinutes !== undefined;
     const toProvided = dto?.toMinutes !== undefined;
     const percentProvided = dto?.percent !== undefined;
@@ -1110,22 +1365,46 @@ export class HrService {
       throw new BadRequestException('«إلى» يجب أن تكون أكبر من أو مساوية «من»');
     }
     if (percentProvided && (!Number.isFinite(percent) || (percent as number) < 0 || (percent as number) > 100)) throw new BadRequestException('النسبة يجب أن تكون بين 0 و100');
-    await this.db.query(
-      `UPDATE latency_deduction_tiers SET
-         from_minutes = CASE WHEN $2::boolean THEN $3::int ELSE from_minutes END,
-         to_minutes = CASE WHEN $4::boolean THEN $5::int ELSE to_minutes END,
-         percent = CASE WHEN $6::boolean THEN $7::numeric ELSE percent END,
-         sort_order = CASE WHEN $8::boolean THEN $9::int ELSE sort_order END
-       WHERE tier_id = $1::int`,
-      [id, fromProvided, from, toProvided, to, percentProvided, percent, sortProvided, sortOrder],
-    );
-    return { tierId: id };
+    return this.db.transaction(async (client) => {
+      const before = (await client.query<any>(
+        'SELECT * FROM latency_deduction_tiers WHERE tier_id = $1::int FOR UPDATE', [id],
+      )).rows[0];
+      if (!before) throw new BadRequestException('الشريحة غير موجودة');
+      await client.query(
+        `UPDATE latency_deduction_tiers SET
+           from_minutes = CASE WHEN $2::boolean THEN $3::int ELSE from_minutes END,
+           to_minutes = CASE WHEN $4::boolean THEN $5::int ELSE to_minutes END,
+           percent = CASE WHEN $6::boolean THEN $7::numeric ELSE percent END,
+           sort_order = CASE WHEN $8::boolean THEN $9::int ELSE sort_order END
+         WHERE tier_id = $1::int`,
+        [id, fromProvided, from, toProvided, to, percentProvided, percent, sortProvided, sortOrder],
+      );
+      const after = {
+        from_minutes: fromProvided ? from : before.from_minutes,
+        to_minutes: toProvided ? to : before.to_minutes,
+        percent: percentProvided ? percent : before.percent,
+        sort_order: sortProvided ? sortOrder : before.sort_order,
+      };
+      await this.hrAudit(client, user, branchId, ip, 'hr.latency_tier.update', 'latency_tier', id, {
+        diff: this.auditDiff(before, after, ['from_minutes', 'to_minutes', 'percent', 'sort_order']),
+      });
+      return { tierId: id };
+    });
   }
 
-  async removeTier(id: number) {
+  async removeTier(id: number, branchId: number, user: AuthUser, ip: string) {
     await assertDeletionAllowed(this.db, 'hrLatencyTiers');
-    await this.db.query('DELETE FROM latency_deduction_tiers WHERE tier_id = $1::int', [id]);
-    return { tierId: id, deleted: true };
+    return this.db.transaction(async (client) => {
+      const before = (await client.query<any>(
+        'SELECT * FROM latency_deduction_tiers WHERE tier_id = $1::int FOR UPDATE', [id],
+      )).rows[0];
+      if (!before) throw new BadRequestException('الشريحة غير موجودة');
+      await client.query('DELETE FROM latency_deduction_tiers WHERE tier_id = $1::int', [id]);
+      await this.hrAudit(client, user, branchId, ip, 'hr.latency_tier.delete', 'latency_tier', id, {
+        before: { from_minutes: before.from_minutes, to_minutes: before.to_minutes, percent: before.percent, sort_order: before.sort_order },
+      });
+      return { tierId: id, deleted: true };
+    });
   }
 
   // ---- early permissions (أذونات الانصراف المبكر) ----
@@ -1156,53 +1435,68 @@ export class HrService {
     );
   }
 
-  async createPermission(dto: any, user: AuthUser, branchId: number) {
+  async createPermission(dto: any, user: AuthUser, branchId: number, ip: string) {
     if (!dto?.employeeId || !dto?.permissionDate || !dto?.fromTime || !dto?.toTime) {
       throw new BadRequestException('الموظف والتاريخ ووقت من وإلى مطلوبون');
     }
     const employeeId = Number(dto.employeeId);
-    const employee = await this.db.one<any>(
-      'SELECT name FROM employees WHERE employee_id = $1::int AND is_active = true',
-      [employeeId],
-    );
-    if (!employee) throw new BadRequestException('الموظف غير موجود أو موقوف');
     const fromMin = this.parseTimeToMinutes(dto.fromTime, 'وقت من');
     const toMin = this.parseTimeToMinutes(dto.toTime, 'وقت إلى');
     if (toMin <= fromMin) throw new BadRequestException('وقت «إلى» يجب أن يكون بعد «من»');
     const minutes = toMin - fromMin;
-    const row = await this.db.one<any>(
-      `INSERT INTO early_permissions (branch_id, employee_id, permission_date, from_time, to_time, minutes, reason, deduct_from_salary, status, notes, created_by)
-       VALUES ($1::int,$2::int,$3::date,$4::time,$5::time,$6::int,$7::text,$8::boolean,1,$9::text,$10::int)
-       ON CONFLICT (employee_id, permission_date) DO NOTHING
-       RETURNING permission_id AS "permissionId"`,
-      [branchId, employeeId, dto.permissionDate, dto.fromTime, dto.toTime, minutes,
-        String(dto.reason ?? '').trim() || null, !!dto.deductFromSalary, String(dto.notes ?? '').trim() || null, user.userId],
-    );
-    if (!row) throw new BadRequestException('للموظف إذن انصراف مسجل بالفعل في هذا اليوم');
-    return row;
+    return this.db.transaction(async (client) => {
+      await this.requireBranchRow(client,
+        'SELECT employee_id FROM employees WHERE employee_id = $1::int AND branch_id = $2::int AND is_active = true',
+        [employeeId, branchId], 'الموظف');
+      const row = (await client.query<any>(
+        `INSERT INTO early_permissions (branch_id, employee_id, permission_date, from_time, to_time, minutes, reason, deduct_from_salary, status, notes, created_by)
+         VALUES ($1::int,$2::int,$3::date,$4::time,$5::time,$6::int,$7::text,$8::boolean,1,$9::text,$10::int)
+         ON CONFLICT (employee_id, permission_date) DO NOTHING
+         RETURNING permission_id AS "permissionId"`,
+        [branchId, employeeId, dto.permissionDate, dto.fromTime, dto.toTime, minutes,
+          String(dto.reason ?? '').trim() || null, !!dto.deductFromSalary, String(dto.notes ?? '').trim() || null, user.userId],
+      )).rows[0];
+      if (!row) throw new BadRequestException('للموظف إذن انصراف مسجل بالفعل في هذا اليوم');
+      await this.hrAudit(client, user, branchId, ip, 'hr.permission.create', 'early_permission', row.permissionId, {
+        after: { employee_id: employeeId, permission_date: dto.permissionDate, minutes, deduct_from_salary: !!dto.deductFromSalary, status: 1 },
+      });
+      return row;
+    });
   }
 
-  async setPermissionStatus(id: number, status: number) {
+  async setPermissionStatus(id: number, status: number, branchId: number, user: AuthUser, ip: string) {
     if (![1, 2, 3].includes(Number(status))) throw new BadRequestException('حالة الإذن غير صحيحة');
-    const row = await this.db.one<any>(
-      `UPDATE early_permissions SET status = $2::smallint WHERE permission_id = $1::int
-       RETURNING permission_id AS "permissionId", status`,
-      [id, status],
-    );
-    if (!row) throw new BadRequestException('الإذن غير موجود');
-    return row;
+    return this.db.transaction(async (client) => {
+      const before = await this.requireBranchRow(client,
+        'SELECT permission_id, status FROM early_permissions WHERE permission_id = $1::int AND branch_id = $2::int FOR UPDATE',
+        [id, branchId], 'الإذن');
+      if (Number(before.status) === Number(status)) return { permissionId: id, status, unchanged: true };
+      const row = (await client.query<any>(
+        `UPDATE early_permissions SET status = $2::smallint WHERE permission_id = $1::int
+         RETURNING permission_id AS "permissionId", status`,
+        [id, status],
+      )).rows[0];
+      await this.hrAudit(client, user, branchId, ip, 'hr.permission.status', 'early_permission', id, {
+        before: { status: Number(before.status) },
+        after: { status: Number(status) },
+      });
+      return row;
+    });
   }
 
-  async removePermission(id: number) {
+  async removePermission(id: number, branchId: number, user: AuthUser, ip: string) {
     await assertDeletionAllowed(this.db, 'hrEarlyPermissions');
-    const row = await this.db.one<any>(
-      'SELECT status FROM early_permissions WHERE permission_id = $1::int',
-      [id],
-    );
-    if (!row) throw new BadRequestException('الإذن غير موجود');
-    if (Number(row.status) !== 1) throw new BadRequestException('يُحذف فقط الإذن «قيد الانتظار» — المعتمد لا يُحذف');
-    await this.db.query('DELETE FROM early_permissions WHERE permission_id = $1::int', [id]);
-    return { permissionId: id, deleted: true };
+    return this.db.transaction(async (client) => {
+      const row = await this.requireBranchRow(client,
+        'SELECT permission_id, status, employee_id, permission_date, minutes FROM early_permissions WHERE permission_id = $1::int AND branch_id = $2::int FOR UPDATE',
+        [id, branchId], 'الإذن');
+      if (Number(row.status) !== 1) throw new BadRequestException('يُحذف فقط الإذن «قيد الانتظار» — المعتمد لا يُحذف');
+      await client.query('DELETE FROM early_permissions WHERE permission_id = $1::int', [id]);
+      await this.hrAudit(client, user, branchId, ip, 'hr.permission.delete', 'early_permission', id, {
+        before: { status: Number(row.status), employee_id: row.employee_id, permission_date: row.permission_date, minutes: row.minutes },
+      });
+      return { permissionId: id, deleted: true };
+    });
   }
 
   // ---- reports (تقارير الحضور والانصراف / الانصراف المبكر / الإضافي / الإجازات) ----
@@ -1340,66 +1634,66 @@ export class HrController {
   @RequirePermissions('hr.view')
   @Get('departments') listDepartments(@CurrentBranch() branchId: number) { return this.service.listDepartments(branchId); }
   @RequirePermissions('hr.manage')
-  @Post('departments') createDepartment(@Body() dto: any, @CurrentBranch() branchId: number) { return this.service.createDepartment(dto, branchId); }
+  @Post('departments') createDepartment(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createDepartment(dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Put('departments/:id') updateDepartment(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.updateDepartment(id, dto); }
+  @Put('departments/:id') updateDepartment(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.updateDepartment(id, dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Delete('departments/:id') removeDepartment(@Param('id', ParseIntPipe) id: number) { return this.service.removeDepartment(id); }
+  @Delete('departments/:id') removeDepartment(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.removeDepartment(id, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('employees') listEmployees(@CurrentBranch() branchId: number, @Query('search') search: string) { return this.service.listEmployees(branchId, search); }
   @RequirePermissions('hr.view')
   @Get('employees/:id') getEmployee(@Param('id', ParseIntPipe) id: number) { return this.service.getEmployee(id); }
   @RequirePermissions('hr.manage')
-  @Post('employees') createEmployee(@Body() dto: any, @CurrentBranch() branchId: number) { return this.service.createEmployee(dto, branchId); }
+  @Post('employees') createEmployee(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createEmployee(dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Put('employees/:id') updateEmployee(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.updateEmployee(id, dto); }
+  @Put('employees/:id') updateEmployee(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.updateEmployee(id, dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.view')
   @Get('employees/:id/components') listEmployeeComponents(@Param('id', ParseIntPipe) id: number) { return this.service.listEmployeeComponents(id); }
   @RequirePermissions('hr.manage')
-  @Put('employees/:id/components') setEmployeeComponents(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.setEmployeeComponents(id, dto); }
+  @Put('employees/:id/components') setEmployeeComponents(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.setEmployeeComponents(id, dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('components') listComponents() { return this.service.listComponents(); }
   @RequirePermissions('hr.manage')
-  @Post('components') createComponent(@Body() dto: any) { return this.service.createComponent(dto); }
+  @Post('components') createComponent(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createComponent(dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Put('components/:id') updateComponent(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.updateComponent(id, dto); }
+  @Put('components/:id') updateComponent(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.updateComponent(id, dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Delete('components/:id') removeComponent(@Param('id', ParseIntPipe) id: number) { return this.service.removeComponent(id); }
+  @Delete('components/:id') removeComponent(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.removeComponent(id, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('attendance') listAttendance(@CurrentBranch() branchId: number, @Query('employeeId') employeeId: string, @Query('from') from: string, @Query('to') to: string) {
     return this.service.listAttendance({ branchId, employeeId: employeeId ? Number(employeeId) : undefined, from, to });
   }
   @RequirePermissions('hr.manage')
-  @Post('attendance') upsertAttendance(@Body() dto: any, @CurrentBranch() branchId: number) { return this.service.upsertAttendance(dto, branchId); }
+  @Post('attendance') upsertAttendance(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.upsertAttendance(dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Post('attendance/import') importAttendance(@Body() dto: any, @CurrentBranch() branchId: number) { return this.service.importAttendance(dto, branchId); }
+  @Post('attendance/import') importAttendance(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.importAttendance(dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   // D11 — punch / tiers / early permissions / reports
   @RequirePermissions('hr.manage')
-  @Post('attendance/punch') punch(@Body() dto: any, @CurrentBranch() branchId: number) { return this.service.punch(dto, branchId); }
+  @Post('attendance/punch') punch(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.punch(dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('latency-tiers') listTiers() { return this.service.listTiers(); }
   @RequirePermissions('hr.manage')
-  @Post('latency-tiers') createTier(@Body() dto: any) { return this.service.createTier(dto); }
+  @Post('latency-tiers') createTier(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createTier(dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Put('latency-tiers/:id') updateTier(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.updateTier(id, dto); }
+  @Put('latency-tiers/:id') updateTier(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.updateTier(id, dto, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Delete('latency-tiers/:id') removeTier(@Param('id', ParseIntPipe) id: number) { return this.service.removeTier(id); }
+  @Delete('latency-tiers/:id') removeTier(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.removeTier(id, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('early-permissions') listPermissions(@CurrentBranch() branchId: number, @Query('employeeId') employeeId: string, @Query('from') from: string, @Query('to') to: string, @Query('status') status: string) {
     return this.service.listPermissions({ branchId, employeeId: employeeId ? Number(employeeId) : undefined, from, to, status: status ? Number(status) : undefined });
   }
   @RequirePermissions('hr.manage')
-  @Post('early-permissions') createPermission(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number) { return this.service.createPermission(dto, user, branchId); }
+  @Post('early-permissions') createPermission(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createPermission(dto, user, branchId, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Put('early-permissions/:id/status') setPermissionStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.setPermissionStatus(id, Number(dto?.status)); }
+  @Put('early-permissions/:id/status') setPermissionStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.setPermissionStatus(id, Number(dto?.status), branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Delete('early-permissions/:id') removePermission(@Param('id', ParseIntPipe) id: number) { return this.service.removePermission(id); }
+  @Delete('early-permissions/:id') removePermission(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.removePermission(id, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('reports/attendance') attendanceReport(@CurrentBranch() branchId: number, @Query('from') from: string, @Query('to') to: string, @Query('employeeId') employeeId: string) {
@@ -1419,20 +1713,20 @@ export class HrController {
     return this.service.listLeaves({ branchId, employeeId: employeeId ? Number(employeeId) : undefined, status: status ? Number(status) : undefined });
   }
   @RequirePermissions('hr.manage')
-  @Post('leaves') createLeave(@Body() dto: any, @CurrentUser() user: AuthUser) { return this.service.createLeave(dto, user); }
+  @Post('leaves') createLeave(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createLeave(dto, user, branchId, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Put('leaves/:id/status') updateLeaveStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.updateLeaveStatus(id, dto.status); }
+  @Put('leaves/:id/status') updateLeaveStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.updateLeaveStatus(id, dto.status, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('advances') listAdvances(@CurrentBranch() branchId: number, @Query('employeeId') employeeId: string, @Query('status') status: string) {
     return this.service.listAdvances({ branchId, employeeId: employeeId ? Number(employeeId) : undefined, status: status ? Number(status) : undefined });
   }
   @RequirePermissions('hr.manage')
-  @Post('advances') createAdvance(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number) { return this.service.createAdvance(dto, user, branchId); }
+  @Post('advances') createAdvance(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createAdvance(dto, user, branchId, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Post('advances/:id/pay') payAdvance(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser) { return this.service.payAdvance(id, dto, user); }
+  @Post('advances/:id/pay') payAdvance(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.payAdvance(id, dto, user, branchId, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Delete('advances/:id') cancelAdvance(@Param('id', ParseIntPipe) id: number) { return this.service.cancelAdvance(id); }
+  @Delete('advances/:id') cancelAdvance(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.cancelAdvance(id, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('salaries') listSalaryPays(@CurrentBranch() branchId: number, @Query('employeeId') employeeId: string, @Query('month') month: string) {
@@ -1441,13 +1735,13 @@ export class HrController {
   @RequirePermissions('hr.view')
   @Get('salaries/:id/payslip') getPayslip(@Param('id', ParseIntPipe) id: number) { return this.service.getPayslip(id); }
   @RequirePermissions('hr.manage')
-  @Post('salary') createSalaryPay(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number) { return this.service.createSalaryPay(dto, user, branchId); }
+  @Post('salary') createSalaryPay(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.createSalaryPay(dto, user, branchId, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Post('payroll/generate') generatePayroll(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number) { return this.service.generatePayroll(dto, user, branchId); }
+  @Post('payroll/generate') generatePayroll(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.generatePayroll(dto, user, branchId, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Post('payroll/pay') payPayroll(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number) { return this.service.payPayroll(dto, user, branchId); }
+  @Post('payroll/pay') payPayroll(@Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.payPayroll(dto, user, branchId, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
   @RequirePermissions('hr.manage')
-  @Put('salaries/:id/status') updateSalaryPayStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: any) { return this.service.updateSalaryPayStatus(id, dto.status); }
+  @Put('salaries/:id/status') updateSalaryPayStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.updateSalaryPayStatus(id, dto.status, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
   @RequirePermissions('hr.view')
   @Get('reports/payroll-summary') payrollSummary(@CurrentBranch() branchId: number, @Query('month') month: string) { return this.service.payrollSummary(branchId, month); }
