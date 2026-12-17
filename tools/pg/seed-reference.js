@@ -8,11 +8,19 @@
  *
  *   node tools/pg/seed-reference.js <database>          # local PG via PGHOST/PGPORT
  *   DATABASE_URL=... node tools/pg/seed-reference.js    # managed DB (Supabase/Neon/...)
+ *   node tools/pg/seed-reference.js <database> --schema=tenant_main
+ *        # seed a company schema instead of public (CI/provisioning parity)
  */
 const path = require('path');
 const { Client } = require(path.join(__dirname, '..', '..', 'apps', 'api', 'node_modules', 'pg'));
 
 const DATABASE = process.argv[2] ?? 'wasel';
+const SCHEMA_ARG = process.argv.find((a) => a.startsWith('--schema='));
+const SCHEMA = SCHEMA_ARG ? SCHEMA_ARG.slice('--schema='.length) : null;
+if (SCHEMA && !/^[a-z_][a-z0-9_]{0,62}$/.test(SCHEMA)) {
+  console.error(`[seed-ref] invalid --schema value: ${SCHEMA}`);
+  process.exit(1);
+}
 
 const BANKS = [
   ['NBE', 'البنك الأهلي المصري', 'National Bank of Egypt'],
@@ -99,6 +107,10 @@ async function seedIfEmpty(client, table, insert, rows, label) {
 async function main() {
   const client = new Client(clientConfig());
   await client.connect();
+  if (SCHEMA) {
+    await client.query(`SET search_path TO "${SCHEMA}"`);
+    console.log(`[seed-ref] schema=${SCHEMA}`);
+  }
 
   await seedIfEmpty(
     client,

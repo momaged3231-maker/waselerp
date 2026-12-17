@@ -67,15 +67,22 @@ jobs:
       - name: Check schema ordering
         run: node tools/pg/check-schema-order.js
 
-      - name: Apply schema
-        run: node tools/pg/run-sql.js "$PGDATABASE" db/schema.postgres.sql
+      # Provision exactly like production (AGENTS.md §12): full schema +
+      # every migration for `public` (platform registry) and for the MAIN
+      # company schema, then seed MAIN. The old baseline-only path broke on
+      # fresh databases (seed wrote to migration-only tables such as
+      # tax_categories, and login MAIN resolves via tenant_main).
+      - name: Apply schema + migrations (public + tenant_main)
+        run: |
+          node tools/pg/migrate-all.js "$PGDATABASE"
+          node tools/pg/migrate-all.js "$PGDATABASE" --schema=tenant_main
 
-      - name: Seed baseline data
+      - name: Seed baseline data (tenant_main)
         working-directory: apps/api
-        run: npx ts-node --transpile-only src/cli/seed.ts
+        run: npx ts-node --transpile-only src/cli/seed.ts --schema=tenant_main
 
-      - name: Seed reference masters
-        run: node tools/pg/seed-reference.js "$PGDATABASE"
+      - name: Seed reference masters (tenant_main)
+        run: node tools/pg/seed-reference.js "$PGDATABASE" --schema=tenant_main
 
       # ---------------- Tests ----------------
       - name: Start API
