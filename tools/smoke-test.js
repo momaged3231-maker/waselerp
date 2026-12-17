@@ -2049,6 +2049,93 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   const paidRow = paidSalaries.find((row) => Number(row.salaryPayId) === Number(salaryRow.salaryPayId));
   check('payroll row marked as paid', Number(paidRow?.status) === 2, String(paidRow?.status));
 
+  // 48b. DAA-23 — branch-safe payroll payments: drawer ownership/activity,
+  // whole-batch rejection of mixed branches, and the no-branch-context path.
+  {
+    const callBranch = async (method, path, body, branch, tok) => {
+      const headers = { 'Content-Type': 'application/json' };
+      if ((tok ?? token)) headers.Authorization = `Bearer ${tok ?? token}`;
+      if (branch) headers['x-branch-id'] = String(branch);
+      const response = await fetch(`${BASE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      const text = await response.text();
+      let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+      return { status: response.status, ok: response.ok, data };
+    };
+    const callNoBranch = async (method, path, body, tok) => {
+      const headers = { 'Content-Type': 'application/json' };
+      if ((tok ?? token)) headers.Authorization = `Bearer ${tok ?? token}`;
+      const response = await fetch(`${BASE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      const text = await response.text();
+      let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+      return { status: response.status, ok: response.ok, data };
+    };
+    const stampHr = `${Date.now()}`.slice(-6);
+    const hrPassword = 'Test$12345';
+
+    // fixtures: branch 2 + its own GL-linked drawer
+    const branch2 = await call('POST', '/admin/branches', { name: `فرع DAA23 ${stampHr}`, code: `D23${stampHr}`, city: 'الجيزة', isActive: true });
+    const branch2Id = branch2.branchId;
+    check('DAA-23: second branch created', !!branch2Id, String(branch2Id));
+    // the admin of a fresh company is restricted to its branches — grant branch 2
+    const adminRow = (await call('GET', '/admin/users')).find((u) => u.userName === 'admin');
+    const granted = await call('PUT', `/admin/users/${adminRow.userId}/branches`, { branchIds: [branchId, branch2Id] });
+    check('DAA-23: admin granted branch-2 access', Number(granted?.branchCount) === 2, JSON.stringify(granted));
+    const gl2 = await callBranch('POST', '/accounting/accounts', { code: `1101D23${stampHr}`, name: `صندوق DAA23 ${stampHr}`, accountType: 1, normalSide: 1 }, branch2Id);
+    const cash2 = await callBranch('POST', '/treasury/accounts', { name: `خزينة DAA23 ${stampHr}`, type: 1, glAccountId: gl2.data.accountId, openingBalance: 5000 }, branch2Id);
+    const cash2Id = cash2.data.cashAccountId;
+    check('DAA-23: drawer of branch 2 created', !!cash2Id, String(cash2Id));
+
+    // fixtures: one draft salary per branch (manual creation posts the accrual — DAA-19)
+    const empB1 = await call('POST', '/hr/employees', { code: `E23A${stampHr}`, name: 'موظف DAA23 فرع1', basicSalary: 3000 });
+    const empB2 = await callBranch('POST', '/hr/employees', { code: `E23B${stampHr}`, name: 'موظف DAA23 فرع2', basicSalary: 2500 }, branch2Id);
+    const salB1 = await call('POST', '/hr/salary', { employeeId: empB1.employeeId, periodMonth: currentMonth, basicSalary: 2000 });
+    const salB2 = await callBranch('POST', '/hr/salary', { employeeId: empB2.data.employeeId, periodMonth: currentMonth, basicSalary: 1500 }, branch2Id);
+    check('DAA-23: draft salaries created in both branches', !!salB1.salaryPayId && !!salB2.data.salaryPayId);
+
+    // T1 — a batch spanning two branches is rejected WHOLE (no silent narrowing)
+    const mixed = await raw('POST', '/hr/payroll/pay', { cashAccountId, salaryPayIds: [salB1.salaryPayId, salB2.data.salaryPayId] });
+    check('DAA-23: mixed-branch batch rejected', mixed.status === 400, JSON.stringify(mixed.data));
+    const salB1After = (await call('GET', `/hr/salaries?month=${currentMonth}`)).find((r) => Number(r.salaryPayId) === Number(salB1.salaryPayId));
+    check('DAA-23: mixed batch left the branch-1 salary unpaid', Number(salB1After?.status) === 1, String(salB1After?.status));
+
+    // T2 — a drawer of ANOTHER branch is rejected before any effect
+    const foreignDrawer = await raw('POST', '/hr/payroll/pay', { cashAccountId: cash2Id, salaryPayIds: [salB1.salaryPayId] });
+    check('DAA-23: foreign-branch drawer rejected', foreignDrawer.status === 400, JSON.stringify(foreignDrawer.data));
+    const salB1After2 = (await call('GET', `/hr/salaries?month=${currentMonth}`)).find((r) => Number(r.salaryPayId) === Number(salB1.salaryPayId));
+    check('DAA-23: foreign-drawer rejection left zero effects', Number(salB1After2?.status) === 1, String(salB1After2?.status));
+
+    // T3 — happy path: branch-2 drawer pays branch-2 salaries (explicit ids)
+    const paidB2 = await callBranch('POST', '/hr/payroll/pay', { cashAccountId: cash2Id, salaryPayIds: [salB2.data.salaryPayId] }, branch2Id);
+    check('DAA-23: branch-2 drawer pays branch-2 salary', paidB2.status === 201 && paidB2.data?.paid === 1, JSON.stringify(paidB2.data));
+
+    // T4 — NO branch context (defaultBranchId null + no allowed branches → 0):
+    // an unrestricted user's batch adopts the drawer's own branch.
+    const rolesHr = await call('GET', '/admin/roles');
+    const adminRoleIdHr = rolesHr.find((r) => r.nameEn === 'Administrator')?.roleId;
+    await call('POST', '/admin/users', { userName: `hrsuper23_${stampHr}`, fullName: 'HR DAA23 بلا فرع', password: hrPassword, roleIds: [adminRoleIdHr] });
+    const superTok = (await loginAs(`hrsuper23_${stampHr}`, hrPassword)).accessToken;
+    const salB2b = await callBranch('POST', '/hr/salary', { employeeId: empB2.data.employeeId, periodMonth: currentMonth, basicSalary: 1100 }, branch2Id);
+    const adopted = await callNoBranch('POST', '/hr/payroll/pay', { cashAccountId: cash2Id, salaryPayIds: [salB2b.data.salaryPayId] }, superTok);
+    check('DAA-23: no-branch context adopts the drawer branch', adopted.status === 201 && adopted.data?.paid === 1, JSON.stringify(adopted.data));
+
+    // T5 — user scoped to branch 1 only: the resolved context (branch 1) can
+    // never pay through branch-2's drawer — rejected with zero effects.
+    const hrUser = await call('POST', '/admin/users', { userName: `hr23_${stampHr}`, fullName: 'مدير HR DAA23', password: hrPassword, roleIds: [adminRoleIdHr] });
+    await call('PUT', `/admin/users/${hrUser.userId}/branches`, { branchIds: [branchId] });
+    const hrTok = (await loginAs(`hr23_${stampHr}`, hrPassword)).accessToken;
+    const salB2c = await callBranch('POST', '/hr/salary', { employeeId: empB2.data.employeeId, periodMonth: currentMonth, basicSalary: 900 }, branch2Id);
+    const denied = await callNoBranch('POST', '/hr/payroll/pay', { cashAccountId: cash2Id, salaryPayIds: [salB2c.data.salaryPayId] }, hrTok);
+    check('DAA-23: scoped user cannot pay branch-2 salaries via its drawer', denied.status === 400, JSON.stringify(denied.data));
+
+    // T6 — the rejected batch moved NO cash: drawer balance untouched
+    const balOf = async () => Number((await callBranch('GET', '/treasury/accounts', undefined, branch2Id))
+      .data.find((a) => Number(a.cashAccountId) === Number(cash2Id))?.balance);
+    const balBefore = await balOf();
+    const denied2 = await callNoBranch('POST', '/hr/payroll/pay', { cashAccountId: cash2Id, salaryPayIds: [salB2c.data.salaryPayId] }, hrTok);
+    const balAfter = await balOf();
+    check('DAA-23: rejected batch moved no drawer cash', denied2.status === 400 && balBefore === balAfter, `${balBefore} -> ${balAfter}`);
+  }
+
   const payrollSummary = await call('GET', `/hr/reports/payroll-summary?month=${currentMonth}`);
   check('payroll summary reports the month', Array.isArray(payrollSummary.items) && payrollSummary.items.length > 0,
     JSON.stringify(payrollSummary.totals));

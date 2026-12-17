@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param,
+  BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Injectable, Module, Param,
   ParseIntPipe, Post, Put, Query, Req,
 } from '@nestjs/common';
 import { PoolClient } from 'pg';
@@ -1128,10 +1128,10 @@ export class HrService {
       const payable = await requireMapping(client, 'SALARY_PAYABLE', 'مرتبات مستحقة');
       const cashGl = await cashAccountGlId(client, cashAccountId);
       if (!cashGl) throw new BadRequestException('صندوق الصرف غير مربوط بحساب محاسبي');
-      // DAA-23 gate: the drawer must be an ACTIVE cash account of the caller's
-      // branch. cashAccountGlId resolves the GL link but never checked branch
-      // ownership or activity, so a foreign or inactive drawer could be credited
-      // by a salary journal of another branch.
+      // DAA-23 gate: the drawer must be an ACTIVE cash account. With a branch
+      // context it must belong to that branch; with NO branch context (0) the
+      // drawer's own branch is adopted as the batch branch — but only when the
+      // caller is allowed to operate on it (the same rule CurrentBranch uses).
       const drawer = await client.query<any>(
         `SELECT cash_account_id, branch_id, is_active FROM cash_accounts
           WHERE cash_account_id = $1::int FOR UPDATE`,
@@ -1139,26 +1139,43 @@ export class HrService {
       );
       if (!drawer.rows.length) throw new BadRequestException('صندوق الصرف غير موجود');
       if (!drawer.rows[0].is_active) throw new BadRequestException('صندوق الصرف غير نشط');
-      if (Number(drawer.rows[0].branch_id) !== Number(branchId)) {
-        throw new BadRequestException('صندوق الصرف تابع لفرع آخر — اختر صندوقًا من الفرع الحالي');
+      const drawerBranchId = Number(drawer.rows[0].branch_id);
+      if (branchId > 0) {
+        if (drawerBranchId !== Number(branchId)) {
+          throw new BadRequestException('صندوق الصرف تابع لفرع آخر — اختر صندوقًا من الفرع الحالي');
+        }
+      } else if (user.branchIds.length > 0 && !user.branchIds.includes(drawerBranchId)) {
+        throw new ForbiddenException('هذا الفرع غير مسموح لك');
       }
+      const batchBranchId = branchId > 0 ? Number(branchId) : drawerBranchId;
       const rows = await client.query<any>(
         `SELECT salary_pay_id AS "salaryPayId", net_pay AS "netPay", period_month AS "periodMonth", branch_id AS "branchId",
                 gl_journal_id AS "glJournalId"
            FROM salary_pays
           WHERE status = 1
-            AND ($1::int = 0 OR branch_id = $1::int)
+            AND branch_id = $1::int
             AND ($2::date IS NULL OR period_month = $2::date)
             AND (cardinality($3::int[]) = 0 OR salary_pay_id = ANY($3::int[]))
           FOR UPDATE`,
-        [branchId, period, ids],
+        [batchBranchId, period, ids],
       );
       if (!rows.rows.length) throw new BadRequestException('لا توجد مرتبات مسودة للصرف');
-      // DAA-23 — every salary in the batch must belong to the drawer's branch:
-      // mixed-branch batches are rejected before any journal, movement, update
-      // or audit row is written.
+      // DAA-23 — explicit ids are NEVER silently narrowed by the branch filter:
+      // every requested id must be present in the selectable set, so a batch
+      // spanning branches (or holding paid/unknown ids) is rejected whole,
+      // before any journal, movement, update or audit row.
+      if (ids.length) {
+        const found = new Set(rows.rows.map((r: any) => Number(r.salaryPayId)));
+        const missing = ids.filter((id) => !found.has(id));
+        if (missing.length) {
+          throw new BadRequestException(
+            `مرتبات ضمن الطلب غير متاحة للصرف في فرع الصندوق (أرقام: ${missing.join(', ')}) — الدفعة مرفوضة بالكامل`,
+          );
+        }
+      }
+      // DAA-23 — every salary in the batch must belong to the drawer's branch.
       const batchBranches = [...new Set(rows.rows.map((r: any) => Number(r.branchId)))];
-      if (batchBranches.length !== 1) {
+      if (batchBranches.length !== 1 || batchBranches[0] !== batchBranchId) {
         throw new BadRequestException('لا يمكن صرف مرتبات من أكثر من فرع في طلب واحد');
       }
       // DAA-19 — payment is accepted only for rows that carry their accrual
@@ -1207,8 +1224,8 @@ export class HrService {
         paid += 1;
         total = round2(total + net);
       }
-      await this.hrAudit(client, user, branchId, ip, 'hr.payroll.pay', 'salary_pay', period ? period.slice(0, 7) : '', {
-        batch: { paid, total, cash_account_id: cashAccountId },
+      await this.hrAudit(client, user, batchBranchId, ip, 'hr.payroll.pay', 'salary_pay', period ? period.slice(0, 7) : '', {
+        batch: { paid, total, cash_account_id: cashAccountId, branch_id: batchBranchId },
         // DAA-23 — each salary is linked to its payment journal and drawer
         // movement for reconciliation and later investigation.
         items,
