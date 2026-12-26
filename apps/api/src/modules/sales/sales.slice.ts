@@ -9,7 +9,7 @@ import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../co
 import { getBooleanSetting, assertClientRequestId } from '../../common/settings';
 import { asIsoDate, todayIso } from '../../common/dates';
 import { resolveTaxCategory } from '../../common/tax';
-import { postInvoiceJournal, reverseJournal, resolveMapping } from '../../common/posting';
+import { postInvoiceJournal, resolveMapping, resolvePeriod, reverseJournal } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { resolvePrices, asRunner } from '../../common/pricing';
 import { getEffectivePrice } from '../../common/price-list-versions';
@@ -62,6 +62,8 @@ export interface InvoiceInput {
   repId?: number;
   /** Document timestamp (date + clock). Displayed on the invoice/receipt. */
   invoiceDate?: string;
+  /** F2 — payment due date (`YYYY-MM-DD`); defaults to the document date plus the party's terms. */
+  dueDate?: string;
   /** Accounting/business date (`YYYY-MM-DD`); defaults to the date part of invoiceDate. */
   businessDate?: string;
   paymentType: number;     // 1 cash, 2 credit, 3 mixed
@@ -519,6 +521,9 @@ export class SalesService {
       let partyId = dto.partyId ? Number(dto.partyId) : undefined;
       // DAA-07 — for purchase returns, whether the parent invoice has GRN links.
       let parentHasGrnLinks = false;
+      // F1 — whether the parent document actually put the goods into inventory
+      // (a GRN, or an invoice-first purchase posted after this fix).
+      let parentDebitedInventory = false;
       if (isReturn || isCreditNote) {
         if (!dto.parentInvoiceId) {
           throw new BadRequestException(isCreditNote
@@ -579,6 +584,19 @@ export class SalesService {
             [dto.parentInvoiceId],
           );
           parentHasGrnLinks = Number(links.rows[0].c) > 0;
+          parentDebitedInventory = parentHasGrnLinks;
+          if (!parentHasGrnLinks) {
+            // F1 — an invoice-first purchase now writes its own inbound stock
+            // movement, so its return reverses INVENTORY and takes the goods
+            // out. Documents posted before F1 have no such movement and keep
+            // crediting GRNI, which is what they debited.
+            const moved = await client.query<{ c: number }>(
+              `SELECT count(*)::int AS c FROM stock_movements
+                WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text`,
+              [Number(parent.invoice_id), String(parent.invoice_no)],
+            );
+            parentDebitedInventory = Number(moved.rows[0].c) > 0;
+          }
         }
 
       }
@@ -589,14 +607,19 @@ export class SalesService {
       let creditLimit = 0;
       let partyBalance = 0;
       let repId = dto.repId ? Number(dto.repId) : undefined;
+      // F2 — the credit days the party was granted; the due date is the
+      // document date plus these days (0 = due on issue, as before).
+      let partyTermsDays = 0;
       if (partyId) {
         const party = await client.query<any>(
           `SELECT p.party_type, p.credit_limit, p.sales_rep_id,
+                  COALESCE(p.payment_terms_days, 0) AS payment_terms_days,
                   COALESCE((SELECT SUM(CASE WHEN l.direction = 1 THEN l.amount ELSE -l.amount END)
                               FROM ledger_entries l WHERE l.party_id = p.party_id), p.opening_balance) AS balance
              FROM parties p WHERE p.party_id = $1`,
           [partyId],
         );
+        partyTermsDays = Number(party.rows[0]?.payment_terms_days ?? 0);
         if (!party.rows.length) throw new BadRequestException('العميل/المورد غير موجود');
         const partyType = Number(party.rows[0].party_type);
         const expectedTypes = isPurchase ? [2, 3] : [1, 3];
@@ -616,8 +639,8 @@ export class SalesService {
         ?? asIsoDate(dto.invoiceDate)
         ?? asIsoDate(editedInvoice?.invoice_date)
         ?? todayIso();
-      const period = await client.query<{ period_id: number; is_closed: boolean; name: string | null }>(
-        `SELECT period_id, is_closed, name FROM periods
+      const period = await client.query<{ period_id: number; is_closed: boolean; manual_lock: boolean; name: string | null }>(
+        `SELECT period_id, is_closed, manual_lock, name FROM periods
           WHERE branch_id = $1
             AND start_date <= $2::date
             AND (end_date IS NULL OR end_date >= $2::date)
@@ -626,8 +649,19 @@ export class SalesService {
         [effectiveBranch, businessDate],
       );
       const periodId = period.rows.length ? Number(period.rows[0].period_id) : null;
-      if (period.rows.length && period.rows[0].is_closed) {
-        throw new BadRequestException(`الفترة المحاسبية «${period.rows[0].name}» مقفلة ولا تقبل مستندات جديدة`);
+      // F3b — a document dated inside a closed period is allowed for a user
+      // holding the backpost permission, and refused for everyone else. The
+      // authority to touch a closed period is the permission itself, not a
+      // blanket rule; every use is written to the activity log as
+      // `period.backpost` by assertPeriodOpen.
+      let documentBackpostReason: string | null = null;
+      if (period.rows.length && (period.rows[0].is_closed || period.rows[0].manual_lock)) {
+        if (!user.permissions.includes('accounting.backpost')) {
+          throw new BadRequestException(
+            `الفترة المحاسبية «${period.rows[0].name}» مقفلة — الترحيل فيها يحتاج صلاحية «ترحيل إلى فترة مقفلة» (accounting.backpost)`,
+          );
+        }
+        documentBackpostReason = `مستند بتاريخ ${businessDate} داخل فترة مقفلة «${period.rows[0].name}» بتصريح`;
       }
 
       const itemIds = [...new Set(dto.lines.map((l) => Number(l.itemId)))];
@@ -1288,9 +1322,10 @@ export class SalesService {
             sub_total, discount_amount, discount_pct, tax_amount, total_amount, paid_amount, cost_total, profit_amount,
             cash_account_id, cashier_id, created_by, notes, is_posted, posted_at, client_request_id, parent_invoice_id,
             coupon_code, order_type, delivery_address, delivery_fee, service_charge, driver_name, driver_phone, table_ref, rep_id,
-             supplier_e_invoice_uuid, supplier_tax_registration)
+             supplier_e_invoice_uuid, supplier_tax_registration, due_date)
          VALUES ($1,$2,$3,$4,$5, COALESCE($6, now()), $7, 2, $8, $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20, true, now(), $21, $22, $23,
-                 $24::smallint, $25::text, $26::numeric, $27::numeric, $28::text, $29::text, $30::text, $31::int, $32::text, $33::text)
+                 $24::smallint, $25::text, $26::numeric, $27::numeric, $28::text, $29::text, $30::text, $31::int, $32::text, $33::text,
+                 COALESCE($34::date, COALESCE($6::date, CURRENT_DATE) + $35::int))
          RETURNING invoice_id`,
         [
           invoiceNo, invoiceType, effectiveBranch, dto.warehouseId, partyId ?? null,
@@ -1303,6 +1338,8 @@ export class SalesService {
           dto.driverName ?? null, dto.driverPhone ?? null, dto.tableRef ?? null, repId ?? null,
            invoiceType === 2 ? (String(dto.supplierEInvoiceUuid ?? '').trim() || null) : null,
            invoiceType === 2 ? (String(dto.supplierTaxRegistration ?? '').trim() || null) : null,
+           // F2 — an explicit due date wins; otherwise the party's terms.
+           asIsoDate(dto.dueDate) ?? null, partyTermsDays,
         ],
       );
       const invoiceId = Number(invoice.rows[0].invoice_id);
@@ -1323,6 +1360,9 @@ export class SalesService {
       // same item. grnProvisional = Σ(link.qty × receipt_line.unit_cost).
       // purchase_invoice_links records every link (partial/multiple supported).
       let grnProvisional = 0;
+      // F1 — how much of each item was already received through a GRN. The
+      // invoice adds only the rest to stock, so nothing is counted twice.
+      const grnMatchedByItem = new Map<number, number>();
       if (invoiceType === 2) {
         const links = Array.isArray(dto.receiptLinks) ? dto.receiptLinks : [];
         if (links.length) {
@@ -1331,7 +1371,7 @@ export class SalesService {
             const qty = round6(Number(link.qty ?? 0));
             if (!receiptLineId || !(qty > 0)) throw new BadRequestException('بيانات ربط الاستلام غير صحيحة');
             const rl = await client.query<any>(
-              `SELECT prl.receipt_id, prl.item_id, prl.accepted_qty, prl.unit_cost,
+              `SELECT prl.receipt_id, prl.item_id, prl.unit_id, prl.accepted_qty, prl.unit_cost,
                       pr.branch_id, pr.party_id, pr.status, pr.posting_status
                  FROM purchase_receipt_lines prl
                  JOIN purchase_receipts pr ON pr.receipt_id = prl.receipt_id
@@ -1376,13 +1416,22 @@ export class SalesService {
                 [invoiceId, row.receipt_id, receiptLineId, row.item_id, matchQty],
               );
               grnProvisional = round2(grnProvisional + round2(matchQty * Number(row.unit_cost)));
+              // F1 — receipt lines are stated in their own unit; stock is base
+              // units, so convert before deciding what the invoice still owes.
+              const matchedBase = await toBaseUnits(
+                client, Number(row.item_id), Number(row.unit_id), matchQty,
+              );
+              grnMatchedByItem.set(
+                Number(row.item_id),
+                round6((grnMatchedByItem.get(Number(row.item_id)) ?? 0) + matchedBase),
+              );
             }
           }
         } else {
           // FIFO: oldest open GRN line per invoice item, same branch + supplier.
           for (const line of computed) {
             const open = await client.query<any>(
-              `SELECT prl.line_id, prl.receipt_id, prl.item_id, prl.unit_cost, pr.posting_status,
+              `SELECT prl.line_id, prl.receipt_id, prl.item_id, prl.unit_id, prl.unit_cost, pr.posting_status,
                       prl.accepted_qty - COALESCE((SELECT SUM(pil.invoiced_qty) FROM purchase_invoice_links pil
                         WHERE pil.receipt_line_id = prl.line_id AND pil.voided_at IS NULL), 0) AS open_qty
                  FROM purchase_receipt_lines prl
@@ -1408,9 +1457,33 @@ export class SalesService {
                 [invoiceId, r.receipt_id, r.line_id, r.item_id, take],
               );
               grnProvisional = round2(grnProvisional + round2(take * Number(r.unit_cost)));
+              const matchedBase = await toBaseUnits(
+                client, Number(r.item_id), Number(r.unit_id), take,
+              );
+              grnMatchedByItem.set(
+                Number(r.item_id),
+                round6((grnMatchedByItem.get(Number(r.item_id)) ?? 0) + matchedBase),
+              );
               need = round6(need - take);
             }
           }
+        }
+      }
+
+      // F1 — spread the matched receipt quantities over the invoice lines so
+      // each line knows what part of it is already in stock.
+      const matchedQtyByLine = new Map<number, number>();
+      let purchaseMatchedValue = 0;
+      if (invoiceType === 2 && grnMatchedByItem.size) {
+        const left = new Map(grnMatchedByItem);
+        for (const line of computed) {
+          const available = left.get(Number(line.itemId)) ?? 0;
+          if (available <= 1e-6) continue;
+          const take = round6(Math.min(Number(line.baseQty), available));
+          if (take <= 1e-6) continue;
+          matchedQtyByLine.set(line.lineNumber, take);
+          left.set(Number(line.itemId), round6(available - take));
+          purchaseMatchedValue = round2(purchaseMatchedValue + round2(take * Number(line.baseUnitCost)));
         }
       }
 
@@ -1445,12 +1518,18 @@ export class SalesService {
         );
         insertedLineIds.push(Number(insertedLine.rows[0].invoice_line_id));
 
-        // B2 — purchase invoices do NOT move stock. Stock is added only by the
-        // GRN slice (B1). The invoice settles GRNI + posts PPV via the journal.
-        // DAA-07 — purchase returns on invoice-first (no GRN) also skip stock
-        // movement because the original invoice debited GRNI, not INVENTORY.
-           if (line.trackQuantity && invoiceType !== 2 && !isCreditNote
-               && !(invoiceType === 4 && !parentHasGrnLinks)) {
+        // F1 — a purchase invoice brings in the goods it was not already
+        // handed through a GRN. The receipt already added the matched
+        // quantity, so moving it again would double count; the unmatched part
+        // is the invoice's own goods-in, at the invoice price.
+        // DAA-07 — a purchase return moves stock only when the parent put the
+        // goods into inventory (a GRN, or an invoice-first purchase after F1).
+        const matchedBaseQty = matchedQtyByLine.get(line.lineNumber) ?? 0;
+        const purchaseMoveQty = invoiceType === 2 ? round6(line.baseQty - matchedBaseQty) : 0;
+        const movesOther = invoiceType !== 2 && line.trackQuantity && !isCreditNote
+          && !(invoiceType === 4 && !parentDebitedInventory);
+        const movesPurchase = invoiceType === 2 && line.trackQuantity && purchaseMoveQty > 1e-6;
+        if (!isCreditNote && (movesOther || movesPurchase)) {
           await applyMovement(client, {
             branchId: effectiveBranch,
             warehouseId: dto.warehouseId,
@@ -1459,7 +1538,7 @@ export class SalesService {
             baseUnitId: line.baseUnitId,
             moveType: TYPE_MOVE[invoiceType] ?? 'sales',
             ip,
-            quantity: isReturn ? line.goodBaseQty : line.baseQty,
+            quantity: movesPurchase ? purchaseMoveQty : (isReturn ? line.goodBaseQty : line.baseQty),
             unitCost: line.baseUnitCost,
             referenceType: 1,
             referenceId: invoiceId,
@@ -1484,6 +1563,19 @@ export class SalesService {
         }
 
       }
+      // F5 — a credit sale must name its customer. The journal debits the
+      // receivables control account (1103) whether or not a party is set, so a
+      // sale left with a balance and no customer grew AR with nobody on the
+      // other side of it: the balance sheet showed receivables no statement
+      // could explain. A cash sale paid in full is unaffected.
+      // Scope: the credit sale (payment type 3, "آجل"). A cash invoice that
+      // happens to be partly paid is a normal POS flow in this app and is left
+      // as it is; the credit document is the one that must name its customer.
+      if (!partyId && remaining !== 0 && invoiceType === 1 && Number(dto.paymentType ?? 1) === 3) {
+        throw new BadRequestException(
+          'البيع الآجل يتطلب تحديد العميل — لا يمكن ترك مبلغ مستحق على فاتورة بلا عميل',
+        );
+      }
       // customer / supplier ledger
       if (partyId && remaining !== 0) {
         const partyDebit = invoiceType === 1 || invoiceType === 4;
@@ -1491,10 +1583,13 @@ export class SalesService {
           `INSERT INTO ledger_entries
              (branch_id, party_id, entry_date, direction, entry_type, amount, invoice_id, cash_account_id,
               reference_no, notes, created_by)
-           VALUES ($1,$2, now(), $3, 1, $4, $5, $6, $7, $8, $9)`,
+           VALUES ($1,$2,$10::date, $3, 1, $4, $5, $6, $7, $8, $9)`,
           [
             effectiveBranch, partyId, partyDebit ? 1 : 2, remaining, invoiceId, cashAccountId,
             invoiceNo, dto.notes ?? null, user.userId,
+            // F4 — the subsidiary ledger is dated by the document, never by the
+            // moment it was typed, or the statement disagrees with the GL.
+            businessDate,
           ],
         );
       }
@@ -1514,11 +1609,12 @@ export class SalesService {
           `INSERT INTO cash_transactions
              (branch_id, cash_account_id, direction, amount, transaction_date, description, party_id, invoice_id,
               period_id, shift_id, created_by)
-           VALUES ($1,$2,$3,$4, now(), $5, $6, $7, $8, $9, $10)`,
+           VALUES ($1,$2,$3,$4, $11::date, $5, $6, $7, $8, $9, $10)`,
           [
             effectiveBranch, payment.cashAccountId, cashIn ? 1 : 2, payment.amount,
             `فاتورة ${invoiceNo}`, partyId ?? null, invoiceId, periodId,
             payment.cashAccountId === shiftAccountId ? shiftId : null, user.userId,
+            businessDate,
           ],
         );
         const glAccount = await client.query<{ gl_account_id: number | null }>(
@@ -1552,10 +1648,15 @@ export class SalesService {
         costTotal,
         damagedCost: isReturn ? damagedCostTotal : 0,
         grnProvisional: invoiceType === 2 ? grnProvisional : 0,
+        // F1 — value of the invoice net that a GRN did not already cover: it
+        // debits INVENTORY (and moves stock) instead of GRNI.
+        matchedInvoiceValue: invoiceType === 2 ? purchaseMatchedValue : 0,
         parentHasGrnLinks: invoiceType === 4 ? parentHasGrnLinks : undefined,
+        parentDebitedInventory: invoiceType === 4 ? parentDebitedInventory : undefined,
         landedCostAmount: invoiceType === 4 ? landedReturnTotal : undefined,
         userId: user.userId,
         journalDate: businessDate,
+        backpostReason: documentBackpostReason,
       });
       if (journalId) {
         await client.query('UPDATE invoices SET gl_journal_id = $2::bigint WHERE invoice_id = $1::bigint',
@@ -1683,29 +1784,34 @@ export class SalesService {
     );
     const reverseType: Record<number, MoveType> = { 1: 'salesReturn', 2: 'purchaseReturn', 3: 'sales', 4: 'purchase' };
 
-    // Backward-compat (B2/Q2): detect whether the original invoice applied stock.
-    // stock_movements has no `source_type`; use reference_type=1 + original reference_no.
-    const stockApplied = await client.query<{ c: number }>(
-      `SELECT COUNT(*)::int AS c FROM stock_movements
-        WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text`,
+    // F1 — reverse exactly the movements this invoice wrote. An invoice-first
+    // purchase only moved the quantity no GRN had already received, so
+    // reversing the whole line quantity would take stock that never came from
+    // the invoice. Documents with no movement of their own reverse nothing.
+    const written = await client.query<any>(
+      `SELECT item_id, unit_id, move_type, quantity, unit_cost
+         FROM stock_movements
+        WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text
+        ORDER BY stock_movement_id`,
       [invoiceId, invoice.invoice_no],
     );
-    const shouldReverseStock = Number(stockApplied.rows[0].c) > 0;
-
-    for (const line of lines.rows) {
-      if (!shouldReverseStock) break;
-      const quantity = Number(line.quantity);
-      const baseQty = await toBaseUnits(client, Number(line.item_id), Number(line.unit_id), quantity);
-      const lineCost = Number(line.unit_cost) * quantity;
-      const baseUnitCost = baseQty > 0 ? lineCost / baseQty : 0;
+    // move_type holds MOVE_CODE (1 purchase, 2 sales, 3 sales return,
+    // 4 purchase return); quantity is signed, so the mirror is by code and
+    // the size is the absolute value.
+    const mirrorByCode: Record<number, MoveType> = {
+      1: 'purchaseReturn', 2: 'salesReturn', 3: 'purchase', 4: 'sales',
+    };
+    for (const row of written.rows) {
+      const movedQty = Math.abs(Number(row.quantity));
+      if (!(movedQty > 0)) continue;
       await applyMovement(client, {
         branchId: Number(invoice.branch_id),
         warehouseId: Number(invoice.warehouse_id),
-        itemId: Number(line.item_id),
-        unitId: Number(line.unit_id),
-        moveType: reverseType[invoiceType] ?? 'adjustmentOut',
-        quantity: baseQty,
-        unitCost: baseUnitCost,
+        itemId: Number(row.item_id),
+        unitId: Number(row.unit_id),
+        moveType: mirrorByCode[Number(row.move_type)] ?? reverseType[invoiceType] ?? 'adjustmentOut',
+        quantity: movedQty,
+        unitCost: Number(row.unit_cost),
         referenceType: 1,
         referenceId: invoiceId,
         referenceNo: `${invoice.invoice_no}-E`,
@@ -1721,11 +1827,11 @@ export class SalesService {
       `INSERT INTO ledger_entries
          (branch_id, party_id, entry_date, direction, entry_type, amount, invoice_id, cash_account_id,
           reference_no, notes, created_by)
-       SELECT branch_id, party_id, now(), CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
+       SELECT branch_id, party_id, $4::date, CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
               invoice_id, cash_account_id, COALESCE(reference_no, '') || '-E', $2, $3
          FROM ledger_entries
         WHERE invoice_id = $1 AND entry_type <> 5`,
-      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId],
+      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId, invoice.invoice_date],
     );
 
     await client.query(
@@ -1733,10 +1839,10 @@ export class SalesService {
          (branch_id, cash_account_id, direction, category_id, amount, transaction_date, description,
           party_id, invoice_id, transfer_group_id, period_id, shift_id, created_by)
        SELECT branch_id, cash_account_id, CASE WHEN direction = 1 THEN 2 ELSE 1 END, category_id, amount,
-              now(), $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
+              $4::date, $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
          FROM cash_transactions
         WHERE invoice_id = $1 AND COALESCE(description, '') NOT LIKE 'عكس%'`,
-      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId],
+      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId, invoice.invoice_date],
     );
 
     // The payments of the previous version are superseded.
@@ -1751,11 +1857,26 @@ export class SalesService {
       );
     }
 
-    // The accounting journal is reversed with a mirror entry.
+    // The accounting journal is reversed with a mirror entry, dated on the
+    // document. When that period is closed the reversal needs the backpost
+    // permission: the same authority that lets a user touch a closed period.
+    let editBackpostReason: string | null = null;
     if (invoice.gl_journal_id) {
+      const originalPeriod = await resolvePeriod(
+        client, Number(invoice.branch_id), asIsoDate(invoice.invoice_date) ?? todayIso(),
+      );
+      if (originalPeriod.isClosed || originalPeriod.manualLock) {
+        if (!user.permissions.includes('accounting.backpost')) {
+          throw new BadRequestException(
+            `الفاتورة في فترة مقفلة «${originalPeriod.name}» — تعديلها يحتاج صلاحية «ترحيل إلى فترة مقفلة» (accounting.backpost)`,
+          );
+        }
+        editBackpostReason = `عكس تعديل فاتورة ${invoice.invoice_no} داخل فترة مقفلة «${originalPeriod.name}» بتصريح`;
+      }
       await reverseJournal(client, Number(invoice.gl_journal_id), {
         userId: user.userId,
         description: `عكس تعديل فاتورة ${invoice.invoice_no}`,
+        backpostReason: editBackpostReason,
       });
     }
 
@@ -1921,12 +2042,20 @@ export class SalesService {
         : user.permissions.includes('sales.manage');
       if (!canCancel) throw new ForbiddenException('ليس لديك صلاحية إلغاء هذه الفاتورة');
 
-      if (header.period_id) {
-        const period = await client.query<{ is_closed: boolean }>(
-          'SELECT is_closed FROM periods WHERE period_id = $1',
-          [header.period_id],
-        );
-        if (period.rows[0]?.is_closed) throw new BadRequestException('لا يمكن إلغاء فاتورة في فترة مقفلة');
+      // F3b — cancelling a document whose period is closed needs the backpost
+      // permission; the reversal is dated on the document, so it lands inside
+      // that period and assertPeriodOpen demands a documented authority.
+      let cancelBackpostReason: string | null = null;
+      const documentPeriod = await resolvePeriod(
+        client, Number(header.branch_id), asIsoDate(header.invoice_date) ?? todayIso(),
+      );
+      if (documentPeriod.isClosed || documentPeriod.manualLock) {
+        if (!user.permissions.includes('accounting.backpost')) {
+          throw new BadRequestException(
+            `الفاتورة في فترة مقفلة «${documentPeriod.name}» — إلغاؤها يحتاج صلاحية «ترحيل إلى فترة مقفلة» (accounting.backpost)`,
+          );
+        }
+        cancelBackpostReason = `عكس إلغاء فاتورة ${header.invoice_no} داخل فترة مقفلة «${documentPeriod.name}» بتصريح`;
       }
 
       // DAA-04 — an invoice with a live voucher allocation must not be
@@ -1941,32 +2070,49 @@ export class SalesService {
         throw new BadRequestException('الفاتورة مخصصة لسند — ألغِ السند أولًا');
       }
 
+      // F8 — an invoice already reported to a tax authority cannot be edited
+      // (PUT refuses it), so cancelling it must be refused too: cancelling a
+      // reported invoice leaves the authority holding a document the books no
+      // longer carry. A credit note is the way out.
+      const taxDocs = await client.query<{ zatca: number; eta: number }>(
+        `SELECT (SELECT count(*)::int FROM zatca_invoices WHERE invoice_id = $1::bigint) AS zatca,
+                (SELECT count(*)::int FROM eta_invoices WHERE invoice_id = $1::bigint) AS eta`,
+        [id],
+      );
+      if (Number(taxDocs.rows[0]?.zatca ?? 0) > 0 || Number(taxDocs.rows[0]?.eta ?? 0) > 0) {
+        throw new BadRequestException(
+          'الفاتورة مرتبطة بمستند ضريبي مُبلَّغ للهيئة — لا يمكن إلغاؤها. أصدر إشعار دائن بدلًا من ذلك',
+        );
+      }
+
       const lines = await client.query<any>('SELECT * FROM invoice_lines WHERE invoice_id = $1', [id]);
       const reverseType: Record<number, MoveType> = { 1: 'salesReturn', 2: 'purchaseReturn', 3: 'sales', 4: 'purchase' };
 
-      // Backward-compat (B2/Q2): only reverse stock if the original invoice applied it.
-      const stockApplied = await client.query<{ c: number }>(
-        `SELECT COUNT(*)::int AS c FROM stock_movements
-          WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text`,
+      // F1 — reverse exactly the movements this invoice wrote: an invoice-first
+      // purchase only moved the quantity no receipt had already brought in, so
+      // reversing the whole line quantity would take stock that never came from
+      // it. Documents with no movement of their own reverse nothing.
+      const writtenMovements = await client.query<any>(
+        `SELECT item_id, unit_id, move_type, quantity, unit_cost
+           FROM stock_movements
+          WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text
+          ORDER BY stock_movement_id`,
         [id, header.invoice_no],
       );
-      const shouldReverseStock = Number(stockApplied.rows[0].c) > 0;
-
-      for (const line of lines.rows) {
-        if (!shouldReverseStock) break;
-        const quantity = Number(line.quantity);
-        const baseQty = await toBaseUnits(client, Number(line.item_id), Number(line.unit_id), quantity);
-        const lineCost = Number(line.unit_cost) * quantity;
-        const baseUnitCost = baseQty > 0 ? lineCost / baseQty : 0;
-
+      const mirrorByCode: Record<number, MoveType> = {
+        1: 'purchaseReturn', 2: 'salesReturn', 3: 'purchase', 4: 'sales',
+      };
+      for (const row of writtenMovements.rows) {
+        const movedQty = Math.abs(Number(row.quantity));
+        if (!(movedQty > 0)) continue;
         await applyMovement(client, {
           branchId: Number(header.branch_id),
           warehouseId: Number(header.warehouse_id),
-          itemId: Number(line.item_id),
-          unitId: Number(line.unit_id),
-          moveType: reverseType[invoiceType] ?? 'adjustmentOut',
-          quantity: baseQty,
-          unitCost: baseUnitCost,
+          itemId: Number(row.item_id),
+          unitId: Number(row.unit_id),
+          moveType: mirrorByCode[Number(row.move_type)] ?? reverseType[invoiceType] ?? 'adjustmentOut',
+          quantity: movedQty,
+          unitCost: Number(row.unit_cost),
           referenceType: 1,
           referenceId: id,
           referenceNo: `${header.invoice_no}-C`,
@@ -1981,11 +2127,11 @@ export class SalesService {
         `INSERT INTO ledger_entries
            (branch_id, party_id, entry_date, direction, entry_type, amount, invoice_id, cash_account_id,
             reference_no, notes, created_by)
-         SELECT branch_id, party_id, now(), CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
+         SELECT branch_id, party_id, $4::date, CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
                 invoice_id, cash_account_id, COALESCE(reference_no, '') || '-C', $2, $3
            FROM ledger_entries
           WHERE invoice_id = $1 AND entry_type <> 5`,
-        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId],
+        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId, header.invoice_date],
       );
 
       await client.query(
@@ -1993,10 +2139,10 @@ export class SalesService {
            (branch_id, cash_account_id, direction, category_id, amount, transaction_date, description,
             party_id, invoice_id, transfer_group_id, period_id, shift_id, created_by)
          SELECT branch_id, cash_account_id, CASE WHEN direction = 1 THEN 2 ELSE 1 END, category_id, amount,
-                now(), $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
+                $4::date, $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
            FROM cash_transactions
           WHERE invoice_id = $1 AND COALESCE(description, '') NOT LIKE 'عكس%'`,
-        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId],
+        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId, header.invoice_date],
       );
 
       await client.query(
@@ -2020,6 +2166,7 @@ export class SalesService {
         const reversal = await reverseJournal(client, Number(header.gl_journal_id), {
           userId: user.userId,
           description: `عكس فاتورة ${header.invoice_no}`,
+          backpostReason: cancelBackpostReason,
         });
         if (reversal) {
           await client.query(

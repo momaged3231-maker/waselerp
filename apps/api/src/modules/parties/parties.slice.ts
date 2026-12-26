@@ -27,6 +27,8 @@ export interface PartyDto {
   customerGroupId?: number | null;
   classificationId?: number | null;
   salesRepId?: number | null;
+  /** F2 — credit days granted to this party; drives the invoice due date. */
+  paymentTermsDays?: number;
   /** SALES-020 — per-customer settlement discount terms (null = disabled by default). */
   settlementDiscountTerms?: { basis: string; percent: number; days: number; grace_days?: number } | null;
 }
@@ -61,6 +63,7 @@ export class PartiesService {
       `SELECT p.party_id AS "partyId", p.code, p.name, p.name_en AS "nameEn", p.party_type AS "partyType",
               p.phone, p.mobile, p.address, p.tax_number AS "taxNumber",
               p.credit_limit AS "creditLimit", p.credit_unlimited AS "creditUnlimited", p.discount_pct AS "discountPct", p.is_active AS "isActive",
+              p.payment_terms_days AS "paymentTermsDays",
               p.price_list_id AS "priceListId", pl.name AS "priceListName",
               p.customer_group_id AS "customerGroupId", cg.name AS "customerGroupName",
               p.classification_id AS "classificationId", cc.name AS "classificationName",
@@ -85,6 +88,7 @@ export class PartiesService {
       `SELECT p.party_id AS "partyId", p.code, p.name, p.name_en AS "nameEn", p.party_type AS "partyType",
               p.phone, p.mobile, p.address, p.tax_number AS "taxNumber", p.city, p.area,
               p.credit_limit AS "creditLimit", p.credit_unlimited AS "creditUnlimited", p.discount_pct AS "discountPct", p.is_active AS "isActive",
+              p.payment_terms_days AS "paymentTermsDays",
               p.price_list_id AS "priceListId", pl.name AS "priceListName",
               p.customer_group_id AS "customerGroupId", cg.name AS "customerGroupName",
               p.classification_id AS "classificationId", cc.name AS "classificationName",
@@ -115,8 +119,9 @@ export class PartiesService {
   async create(dto: PartyDto, user: AuthUser) {
     const row = await this.db.one(
       `INSERT INTO parties (code, name, name_en, party_type, branch_id, address, phone, mobile, tax_number,
-                            credit_limit, credit_unlimited, discount_pct, is_active, notes, price_list_id, customer_group_id, classification_id, sales_rep_id)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING party_id`,
+                            credit_limit, credit_unlimited, discount_pct, is_active, notes, price_list_id, customer_group_id, classification_id, sales_rep_id,
+                            payment_terms_days)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING party_id`,
       [
         dto.code ?? null, dto.name, dto.nameEn ?? null, dto.partyType, user.defaultBranchId,
         dto.address ?? null, dto.phone ?? null, dto.mobile ?? null, dto.taxNumber ?? null,
@@ -125,6 +130,7 @@ export class PartiesService {
         dto.customerGroupId ? Number(dto.customerGroupId) : null,
         dto.classificationId ? Number(dto.classificationId) : null,
         dto.salesRepId ? Number(dto.salesRepId) : null,
+        Number(dto.paymentTermsDays ?? 0),
       ],
     );
     return { partyId: row.party_id };
@@ -135,7 +141,7 @@ export class PartiesService {
       `UPDATE parties SET code=$2, name=$3, name_en=$4, party_type=$5, address=$6, phone=$7, mobile=$8,
               tax_number=$9, credit_limit=$10, credit_unlimited=$11, discount_pct=$12, is_active=$13, notes=$14,
               price_list_id=$15, customer_group_id=$16, classification_id=$17, sales_rep_id=$18, version = version + 1,
-              settlement_discount_terms=$19
+              settlement_discount_terms=$19, payment_terms_days=$20
         WHERE party_id=$1`,
       [
         id, dto.code ?? null, dto.name, dto.nameEn ?? null, dto.partyType, dto.address ?? null,
@@ -146,6 +152,7 @@ export class PartiesService {
         dto.classificationId === undefined ? null : (dto.classificationId ? Number(dto.classificationId) : null),
         dto.salesRepId === undefined ? null : (dto.salesRepId ? Number(dto.salesRepId) : null),
         this.validateSettlementTerms(dto.settlementDiscountTerms),
+        Number(dto.paymentTermsDays ?? 0),
       ],
     );
     return { partyId: id };

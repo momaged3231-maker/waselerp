@@ -10,6 +10,9 @@ import { Pool, PoolClient } from 'pg';
 import { SupplierStatementService } from '../../src/modules/purchases/supplier-statement.slice';
 import { PurchaseReceiptService } from '../../src/modules/purchases/purchase-receipt.slice';
 
+// F7 — the seed no longer sets a published password; use the same value it was given.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'admin123';
+
 const CONNECTION = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/wasel';
 const API = process.env.API_BASE ?? 'http://localhost:4000/api';
 const round2 = (v: number) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
@@ -148,7 +151,7 @@ async function main() {
       JSON.stringify({ ap: d5.ap_aging.total, grni: d5.grni_memo.total, adv: d5.advances.available, net: d5.net_position }));
 
     // B4-06 — CSV via HTTP → BOM + 3 sections
-    const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userName: 'admin', password: 'admin123' }) });
+    const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userName: 'admin', password: ADMIN_PASSWORD }) });
     const token = (await login.json()).accessToken;
     const csvRes = await http(`/purchases/suppliers/${s5}/statement?from=${from}&to=${to}&format=csv`, token);
     const buf = csvRes.buf;

@@ -346,7 +346,11 @@ export async function postJournal(client: PoolClient, input: JournalInput): Prom
 export async function reverseJournal(
   client: PoolClient,
   journalId: number,
-  options: { userId?: number | null; date?: string; description?: string; journalType?: number } = {},
+  options: {
+    userId?: number | null; date?: string; description?: string; journalType?: number;
+    /** F3b — documented authority to post into a closed period. */
+    backpostReason?: string | null;
+  } = {},
 ): Promise<number | null> {
   const { rows } = await client.query<any>(
     `SELECT j.journal_id, j.branch_id, j.journal_date, j.description,
@@ -361,12 +365,18 @@ export async function reverseJournal(
   const header = rows[0];
   return postJournal(client, {
     branchId: Number(header.branch_id),
-    journalDate: options.date ?? new Date().toISOString().slice(0, 10),
+    // F3 — a reversal belongs to the period of the journal it reverses. Dating
+    // it today moved an old document's correction into the current month: a
+    // 15 September invoice edited in December changed September and December
+    // while the year total stayed right. A caller that genuinely wants a
+    // different date passes one explicitly.
+    journalDate: options.date ?? String(header.journal_date).slice(0, 10),
     journalType: options.journalType ?? header.journal_type,
     description: options.description ?? `عكس قيد ${header.description ?? ''}`.trim(),
     sourceType: 'reversal',
     sourceId: journalId,
     userId: options.userId ?? null,
+    backpostReason: options.backpostReason ?? null,
     lines: rows.map((row: any) => ({
       accountId: Number(row.account_id),
       debit: Number(row.credit),
@@ -423,6 +433,18 @@ export interface InvoicePostingInput {
    */
   grnProvisional?: number;
   /**
+   * F1 — the part of a purchase invoice's net that a GRN did NOT already
+   * receive, i.e. the goods the invoice itself brings into stock. It debits
+   * INVENTORY instead of GRNI, and PPV is measured on the matched part only.
+   */
+  matchedInvoiceValue?: number;
+  /**
+   * F1 — for a purchase return, whether the parent document actually put the
+   * goods into inventory (a GRN, or an invoice-first purchase after F1).
+   * Falls back to `parentHasGrnLinks` when absent.
+   */
+  parentDebitedInventory?: boolean;
+  /**
    * DAA-07 — for purchase returns (type 4), whether the parent purchase invoice
    * had GRN links. If false (invoice-first), the return credits GRNI instead of
    * INVENTORY, because the original invoice debited GRNI not INVENTORY.
@@ -436,6 +458,8 @@ export interface InvoicePostingInput {
   landedCostAmount?: number;
   userId?: number | null;
   journalDate?: string;
+  /** F3b — documented authority to post into a closed period. */
+  backpostReason?: string | null;
 }
 
 export async function cashAccountGlId(client: PoolClient, cashAccountId?: number | null): Promise<number | null> {
@@ -553,9 +577,16 @@ export async function postInvoiceJournal(
     //  PPV = invoice net − matched GRN value (Dr if >0, Cr if <0).
     const invoiceNet = input.costTotal;
     const matched = Number(input.grnProvisional ?? 0);
-    const grniDebit = matched > 0 ? matched : invoiceNet;
-    const ppvAmount = round2(invoiceNet - grniDebit);
-    pushDebit(grniDebit, grni.accountId, 'GRNI — فاتورة شراء', input.partyId);
+    // F1 — the invoice's own goods-in (no GRN behind it) goes straight to
+    // inventory at the invoice price; only the quantity a GRN already
+    // received settles GRNI, so a receipt plus an invoice never counts twice.
+    const matchedInvoice = Math.min(Math.max(Number(input.matchedInvoiceValue ?? 0), 0), invoiceNet);
+    const inventoryDebit = round2(invoiceNet - matchedInvoice);
+    const ppvAmount = round2(matchedInvoice - matched);
+    if (inventoryDebit > 0.005) {
+      pushDebit(inventoryDebit, stock.accountId, 'مخزون — فاتورة شراء بلا محضر استلام');
+    }
+    if (matched > 0.005) pushDebit(matched, grni.accountId, 'GRNI — فاتورة شراء', input.partyId);
     if (ppvAmount > 0.005) pushDebit(ppvAmount, ppv.accountId, 'فروق أسعار الشراء');
     else if (ppvAmount < -0.005) pushCredit(-ppvAmount, ppv.accountId, 'فروق أسعار الشراء (دائن)');
     pushDebit(input.taxTotal, vat.accountId, 'ضريبة القيمة المضافة (مدخلات)');
@@ -597,7 +628,8 @@ export async function postInvoiceJournal(
     // DAA-07 — if parent had no GRN links (invoice-first), the original
     // purchase debited GRNI (not INVENTORY). The return must credit GRNI
     // to reverse it, not INVENTORY.
-    const useGrni = !input.parentHasGrnLinks;
+    // F1 — the return reverses whichever account the parent debited.
+    const useGrni = !(input.parentDebitedInventory ?? input.parentHasGrnLinks);
     for (const payment of paymentLines) {
       pushDebit(payment.amount, payment.glAccountId, 'استرداد');
     }
@@ -628,6 +660,7 @@ export async function postInvoiceJournal(
     sourceId: input.invoiceId,
     lines,
     userId: input.userId,
+    backpostReason: input.backpostReason ?? null,
   });
 }
 

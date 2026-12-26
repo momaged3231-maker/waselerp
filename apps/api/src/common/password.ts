@@ -12,6 +12,15 @@ export function hashPassword(password: string): { hash: string; salt: string } {
   return { hash, salt };
 }
 
+/**
+ * F7 — passwords that have been published in this repository (README, seed
+ * data, docs) or are trivially guessable. They are refused when a user picks
+ * a password for themselves, and the seed no longer sets one of them.
+ */
+export const PUBLISHED_PASSWORDS = new Set([
+  'admin123', 'admin', 'password', '12345678', 'wasel123', 'changeme',
+]);
+
 export function verifyPassword(password: string, hash: string, salt: string): boolean {
   const expected = Buffer.from(hash, 'hex');
   const actual = scryptSync(password, salt, 64);

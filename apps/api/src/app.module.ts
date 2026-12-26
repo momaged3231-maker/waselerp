@@ -47,6 +47,7 @@ import { LandedCostModule } from './modules/purchases/landed-cost.slice';
 import { TaxCategoriesModule } from './modules/catalog/tax-categories.slice';
 import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice';
 import { PlatformModule } from './modules/platform/platform.slice';
+import { resolveJwtSecret } from './common/jwt-secret';
 
 @Module({
   imports: [
@@ -56,7 +57,9 @@ import { PlatformModule } from './modules/platform/platform.slice';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('JWT_SECRET') ?? 'wasel-dev-secret-change-me',
+        // F6 — throws at boot when the secret is missing, published or too
+        // short, instead of signing tokens with a value from the repo.
+        secret: resolveJwtSecret(config),
         signOptions: { expiresIn: config.get<string>('JWT_EXPIRES') ?? '15m' },
       }),
     }),

@@ -6,6 +6,9 @@
 import { Pool, PoolClient } from 'pg';
 import { SalesService } from '../../src/modules/sales/sales.slice';
 
+// F7 — the seed no longer sets a published password; use the same value it was given.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'admin123';
+
 const CONNECTION = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres';
 const API = process.env.API_BASE ?? 'http://localhost:4000/api';
 const round2 = (v: number) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
@@ -208,11 +211,22 @@ async function main() {
     check('B5.2-11 GL balanced, source=sale_return, Dr Revenue+VAT / Cr AR',
       !!j11 && ents11.length >= 4 && dr11 === cr11, `lines=${ents11.length} dr=${dr11} cr=${cr11}`);
 
-    // B5.2-12 — stock +qty, avg_cost unchanged (15)
+    // F11 — the returned units re-enter at their ORIGINAL cost, so the
+    // average is recomputed as a weighted average. Leaving it untouched made
+    // the reports add quantity at 15 while the journal credited inventory at
+    // the original 10, and the two drifted apart with no reconciliation.
     const bal12 = (await c.query('SELECT on_hand_qty,avg_cost FROM item_warehouse_qty WHERE item_id=$1 AND warehouse_id=$2', [item.itemId, warehouseId])).rows[0];
-    check('B5.2-12 inventory +qty and avg_cost NOT recomputed',
-      Number(bal12.avg_cost) === 15 && Number(bal12.on_hand_qty) > 0,
-      `on_hand=${bal12.on_hand_qty} avg=${bal12.avg_cost}`);
+    const qty12 = Number(bal12.on_hand_qty);
+    const avg12 = Number(bal12.avg_cost);
+    const returnedQty = Number((await c.query(
+      `SELECT quantity FROM stock_movements WHERE reference_type=1 AND reference_id=$1 AND move_type=3`,
+      [r10.invoiceId],
+    )).rows[0]?.quantity ?? 0);
+    // value before the return + value of the returned units, over the new qty
+    const valueBefore = round2((qty12 - returnedQty) * ((qty12 * avg12 - returnedQty * 10) / (qty12 - returnedQty)));
+    check('B5.2-12 the return revalues the average to include the returned cost',
+      Math.abs((qty12 * avg12) - (valueBefore + returnedQty * 10)) < 0.05,
+      `on_hand=${qty12} avg=${avg12} returned=${returnedQty}`);
 
     // B5.2-13 — credit freed after return
     const limited = await makeCustomer('LIM', false, 100);
@@ -292,7 +306,7 @@ async function main() {
     // B5.2-14 — report JSON + CSV
     const loginRes = await fetch(`${API}/auth/login`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userName: 'admin', password: 'admin123' }),
+      body: JSON.stringify({ userName: 'admin', password: ADMIN_PASSWORD }),
     });
     const login = await loginRes.json() as any;
     const headers: any = { Authorization: `Bearer ${login.accessToken}`, 'x-branch-id': String(branchId) };

@@ -1,7 +1,8 @@
 /**
  * B2 — Purchase invoice (type 2) → GRNI/PPV path — permanent test suite.
  *
- * Verifies: no stock movement on invoice, GRNI posting, PPV Dr/Cr,
+ * Verifies: invoice-first stock + INVENTORY posting (F1), GRNI posting for a
+ * received quantity, PPV Dr/Cr,
  * GRN settlement via receipt_links + FIFO, Σ invoiced ≤ accepted,
  * backward-compat cancel (old vs new), and regression of B1 slice.
  *
@@ -62,8 +63,12 @@ async function main() {
     const j1 = await jline(Number((await c.query('SELECT gl_journal_id FROM invoices WHERE invoice_id=$1', [r1.invoiceId])).rows[0].gl_journal_id));
     const afterStock = Number((await c.query('SELECT COALESCE(on_hand_qty,0) q FROM item_warehouse_qty WHERE item_id=$1 AND warehouse_id=$2 AND unit_id=$3', [item.item_id, warehouseId, unitId])).rows[0]?.q ?? 0);
     const mv1 = (await c.query('SELECT COUNT(*)::int c FROM stock_movements WHERE reference_type=1 AND reference_id=$1', [r1.invoiceId])).rows[0].c;
-    check('B2-01 no-GRN journal Dr2107/Dr1105/Cr2101', j1.some((x:any)=>x.code==='2107'&&Number(x.debit)===100) && j1.some((x:any)=>x.code==='1105'&&Number(x.debit)===15) && j1.some((x:any)=>x.code==='2101'&&Number(x.credit)===115), JSON.stringify(j1.map((x:any)=>`${x.code} Dr${x.debit} Cr${x.credit}`)));
-    check('B2-01 no stock movement + avg unchanged', Number(mv1)===0 && afterStock===beforeStock, `mv=${mv1} stock ${beforeStock}->${afterStock}`);
+    // F1 — an invoice with no receipt behind it IS the goods-in: it debits
+    // inventory and moves stock, and never touches GRNI (which only a
+    // received-but-uninvoiced quantity belongs in).
+    check('B2-01 no-GRN journal Dr1104/Dr1105/Cr2101', j1.some((x:any)=>x.code==='1104'&&Number(x.debit)===100) && j1.some((x:any)=>x.code==='1105'&&Number(x.debit)===15) && j1.some((x:any)=>x.code==='2101'&&Number(x.credit)===115), JSON.stringify(j1.map((x:any)=>`${x.code} Dr${x.debit} Cr${x.credit}`)));
+    check('B2-01 no-GRN: GRNI untouched', !j1.some((x:any)=>x.code==='2107'), JSON.stringify(j1.filter((x:any)=>x.code==='2107')));
+    check('B2-01 no-GRN invoice moves stock +10', Number(mv1)===1 && afterStock===beforeStock+10, `mv=${mv1} stock ${beforeStock}->${afterStock}`);
     check('B2-06 sourceType purchase_invoice', Number((await c.query("SELECT COUNT(*)::int c FROM gl_journals WHERE journal_id=(SELECT gl_journal_id FROM invoices WHERE invoice_id=$1) AND source_type='purchase_invoice'", [r1.invoiceId])).rows[0].c)===1);
 
     // ---- B2-02: GRN 10@10 then invoice 10@10 with receipt_links ----

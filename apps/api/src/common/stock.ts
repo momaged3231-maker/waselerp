@@ -218,13 +218,19 @@ export async function applyMovement(client: PoolClient, input: MovementInput): P
      VALUES ($1, $2, $3, $4, $5, now())
      ON CONFLICT (item_id, warehouse_id, unit_id) DO UPDATE SET
        on_hand_qty = item_warehouse_qty.on_hand_qty + $4,
+       -- F11 — every inbound movement is valued into the average, including a
+       -- sales return at its ORIGINAL cost. Skipping the return (the old
+       -- preserveAvgCost behaviour) added quantity at the current average to
+       -- the reports while the journal credited inventory at the original
+       -- cost, so inventory value drifted away from account 1104 a little on
+       -- every return and nothing reconciled the two.
        avg_cost = CASE
-                   WHEN $4 > 0 AND $5 > 0 AND $6::boolean
+                   WHEN $4 > 0 AND $5 > 0
                    THEN ((item_warehouse_qty.on_hand_qty * item_warehouse_qty.avg_cost) + ($4 * $5))
                         / NULLIF(item_warehouse_qty.on_hand_qty + $4, 0)
                    ELSE item_warehouse_qty.avg_cost END,
        last_move_at = now()`,
-    [input.itemId, input.warehouseId, baseUnitId, signed, input.unitCost, input.preserveAvgCost !== true],
+    [input.itemId, input.warehouseId, baseUnitId, signed, input.unitCost],
   );
 
   // Keep the item's headline cost aligned with the latest purchase / opening cost.

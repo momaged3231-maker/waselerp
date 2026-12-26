@@ -3,8 +3,24 @@ const BASE = process.env.API_BASE ?? 'http://localhost:4000/api';
 // Multi-tenant: every login targets one company schema (code `MAIN` by default).
 const COMPANY_CODE = process.env.COMPANY_CODE ?? 'MAIN';
 
+// F7 — the seed no longer sets a published password; CI and local runs pass
+// the same value to the seed (SEED_ADMIN_PASSWORD) and to this suite.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'admin123';
+
 let token = null;
 let branchId = null;
+// F5 — a sale left with a balance must name its customer. The suite exercises
+// dozens of flows that are not about the customer at all, so they name the
+// customer fixture by default; set this to null to test the refusal itself.
+let creditPartyId = null;
+
+/** Injects the customer fixture into a credit sale that does not name one. */
+function withCreditParty(path, body) {
+  if (!creditPartyId || !body || typeof body !== 'object') return body;
+  if (!/^\/sales\/invoices(\/|$)/.test(path)) return body;
+  if (Number(body.invoiceType ?? 1) !== 1 || body.partyId) return body;
+  return { ...body, partyId: creditPartyId };
+}
 
 async function call(method, path, body) {
   const headers = { 'Content-Type': 'application/json' };
@@ -13,7 +29,7 @@ async function call(method, path, body) {
   const response = await fetch(`${BASE}${path}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? JSON.stringify(withCreditParty(path, body)) : undefined,
   });
   const text = await response.text();
   let data = null;
@@ -49,7 +65,7 @@ async function raw(method, path, body, authToken) {
   const response = await fetch(`${BASE}${path}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? JSON.stringify(withCreditParty(path, body)) : undefined,
   });
   const text = await response.text();
   let data = null;
@@ -90,7 +106,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
 (async () => {
   // TD-45 — close any shift left open by an earlier run before the invoice flow.
   // 1. login
-  const login = await call('POST', '/auth/login', { userName: 'admin', password: 'admin123', companyCode: COMPANY_CODE });
+  const login = await call('POST', '/auth/login', { userName: 'admin', password: ADMIN_PASSWORD, companyCode: COMPANY_CODE });
   token = login.accessToken;
   branchId = login.activeBranchId;
   check('login returns token', !!token);
@@ -98,11 +114,28 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('branch resolved', !!branchId, String(branchId));
   check('login resolves the company', login.tenant?.code === COMPANY_CODE.toUpperCase(), login.tenant?.code);
 
+  // F7 — a user can change their own password, and only with the current one.
+  const tempPassword = 'smoke-temp-pass-2f7';
+  const wrongCurrent = await raw('POST', '/auth/change-password', { currentPassword: 'not-the-password', newPassword: tempPassword });
+  check('F7: change-password refuses a wrong current password (401)', wrongCurrent.status === 401, String(wrongCurrent.status));
+  const shortNew = await raw('POST', '/auth/change-password', { currentPassword: ADMIN_PASSWORD, newPassword: 'short' });
+  check('F7: change-password refuses a short new password (400)', shortNew.status === 400, String(shortNew.status));
+  const publishedNew = await raw('POST', '/auth/change-password', { currentPassword: ADMIN_PASSWORD, newPassword: 'admin123' });
+  check('F7: change-password refuses a published password (400)', publishedNew.status === 400, String(publishedNew.status));
+  const changed = await raw('POST', '/auth/change-password', { currentPassword: ADMIN_PASSWORD, newPassword: tempPassword });
+  check('F7: change-password succeeds with the current password', changed.status === 200 || changed.status === 201, String(changed.status));
+  const loginTemp = await raw('POST', '/auth/login', { userName: 'admin', password: tempPassword, companyCode: COMPANY_CODE });
+  check('F7: the new password works', loginTemp.status === 200 || loginTemp.status === 201, String(loginTemp.status));
+  const restored = await raw('POST', '/auth/change-password', { currentPassword: tempPassword, newPassword: ADMIN_PASSWORD });
+  check('F7: the password can be changed back', restored.status === 200 || restored.status === 201, String(restored.status));
+  token = login.accessToken;
+
   // 2. create customer
   const party = await call('POST', '/parties', {
     name: 'عميل اختبار', partyType: 1, phone: '0100000000', creditLimit: 5000,
   });
   check('customer created', !!party.partyId, String(party.partyId));
+  creditPartyId = party.partyId;
 
   // 3. create items
   const itemA = await call('POST', '/items', {
@@ -154,6 +187,16 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('purchase invoice posted', !!purchase.invoiceId, purchase.invoiceNo);
   // Superseded: B1 tests cover GRN stock/cost effects; B2 removes cost update on invoice
 
+  // F5 — a sale left with a balance and no customer is refused: the journal
+  // would debit 1103 with no statement line behind it.
+  creditPartyId = null;
+  const noCustomerCredit = await raw('POST', '/sales/invoices', {
+    invoiceType: 1, branchId, warehouseId, paymentType: 3, paidAmount: 0,
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9 }],
+  });
+  creditPartyId = party.partyId;
+  check('F5: credit sale without a customer is refused (400)', noCustomerCredit.status === 400, String(noCustomerCredit.status));
+
   // 5. sale invoice
   const sale = await call('POST', '/sales/invoices', {
     invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 20, cashAccountId,
@@ -169,12 +212,14 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
 
   // 6. idempotency
   const requestId = `smoke-${Date.now()}`;
+  // F5 — a credit sale (nothing paid) must name its customer, so this pair
+  // carries the party; the point of the test is the idempotency key.
   const first = await call('POST', '/sales/invoices', {
-    invoiceType: 1, branchId, warehouseId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
     lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9 }],
   });
   const second = await call('POST', '/sales/invoices', {
-    invoiceType: 1, branchId, warehouseId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
     lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9 }],
   });
   check('idempotency works', first.invoiceId === second.invoiceId, `${first.invoiceId} == ${second.invoiceId}`);
@@ -192,6 +237,42 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   const statement = await call('GET', `/parties/${party.partyId}/statement`);
   check('ledger entry recorded', statement.lines.length > 0, `${statement.lines.length} entries`);
   check('ledger balance positive', Number(statement.closingBalance) > 0, String(statement.closingBalance));
+
+  // F2/F3/F4 — the document's own date drives the due date, the reversal and
+  // the statement line. Ten days back is still an open period, and it is not
+  // today, so "written with now()" fails these checks.
+  const datedIso = daysAgoIso(10);
+  const termsParty = await call('POST', '/parties', {
+    name: 'عميل شروط سداد', partyType: 1, creditLimit: 10000, paymentTermsDays: 30,
+  });
+  const datedInvoice = await call('POST', '/sales/invoices', {
+    invoiceType: 1, branchId, warehouseId, partyId: termsParty.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: datedIso, businessDate: datedIso,
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 100, taxPct: 0 }],
+  });
+  const datedDetail = await call('GET', `/sales/invoices/${datedInvoice.invoiceId}`);
+  const dueExpected = new Date(`${datedIso}T00:00:00Z`);
+  dueExpected.setUTCDate(dueExpected.getUTCDate() + 30);
+  check('F2: due date is the document date plus the payment terms',
+    String(datedDetail.header.dueDate ?? '').slice(0, 10) === dueExpected.toISOString().slice(0, 10),
+    `${String(datedDetail.header.dueDate ?? '').slice(0, 10)} vs ${dueExpected.toISOString().slice(0, 10)}`);
+
+  const datedStatement = await call('GET', `/parties/${termsParty.partyId}/statement`);
+  check('F4: the statement line carries the document date',
+    (datedStatement.lines ?? []).some((row) => String(row.entryDate ?? '').slice(0, 10) === datedIso),
+    JSON.stringify((datedStatement.lines ?? []).map((row) => String(row.entryDate ?? '').slice(0, 10))));
+
+  await raw('PUT', `/sales/invoices/${datedInvoice.invoiceId}`, {
+    invoiceType: 1, branchId, warehouseId, partyId: termsParty.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: datedIso, businessDate: datedIso,
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 2, unitPrice: 100, taxPct: 0 }],
+  });
+  const datedJournals = await call('GET', `/accounting/journals?search=${encodeURIComponent(datedInvoice.invoiceNo)}&limit=50`);
+  const reversalJournal = (datedJournals.items ?? datedJournals.journals ?? datedJournals ?? [])
+    .filter?.((row) => String(row.description ?? '').includes('عكس')) ?? [];
+  check('F3: the edit reversal is dated on the document, not today',
+    reversalJournal.length > 0 && reversalJournal.every((row) => String(row.journalDate ?? '').slice(0, 10) === datedIso),
+    JSON.stringify(reversalJournal.map((row) => String(row.journalDate ?? '').slice(0, 10))));
 
   // 10. treasury
   check('cash account exists', accounts.length > 0, String(accounts[0]?.balance));
@@ -299,6 +380,18 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   const planDetail = await call('GET', `/installments/plans/${plan.planId}`);
   check('installment schedule created', planDetail.schedule.length === 3, `${planDetail.schedule.length}`);
   check('installment amounts sum up', Number(planDetail.schedule.reduce((s, r) => s + Number(r.amount), 0)) === 900);
+
+  // F9 — a plan starting on the 31st stays on month end instead of rolling
+  // into the following month (31 Jan + 1 month used to become 3 March).
+  const monthEndPlan = await call('POST', '/installments/plans', {
+    partyId: party.partyId, title: 'خطة آخر الشهر', totalAmount: 300, downPayment: 0,
+    installmentCount: 3, startDate: '2026-01-31',
+  });
+  const monthEndDetail = await call('GET', `/installments/plans/${monthEndPlan.planId}`);
+  const monthEndDates = monthEndDetail.schedule.map((row) => String(row.dueDate).slice(0, 10));
+  check('F9: month-end installments clamp to month end',
+    JSON.stringify(monthEndDates) === JSON.stringify(['2026-02-28', '2026-03-31', '2026-04-30']),
+    JSON.stringify(monthEndDates));
 
   await call('POST', `/installments/schedule/${planDetail.schedule[0].scheduleId}/pay`, {
     amount: 300, cashAccountId: accounts[0].cashAccountId,
@@ -560,6 +653,29 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
 
   const tax = await call('GET', '/accounting/reports/tax-summary');
   check('tax summary computed', Number.isFinite(tax.netVat), String(tax.netVat));
+  // F8 — the summary reads the accounting mapping, not hardcoded codes, and
+  // says which accounts it read.
+  check('F8: tax summary reads the mapped accounts', !!tax.accounts?.VAT_OUTPUT && !!tax.accounts?.VAT_INPUT,
+    JSON.stringify(tax.accounts ?? null));
+  check('F8: tax summary reports no missing mapping', Array.isArray(tax.warnings) && tax.warnings.length === 0,
+    JSON.stringify(tax.warnings ?? null));
+
+  // F11 — the subsidiary ledgers and their control accounts must agree.
+  const recon = await call('GET', '/accounting/reports/reconciliation');
+  check('F11: reconciliation report returns the three comparisons', Array.isArray(recon.lines) && recon.lines.length === 3,
+    JSON.stringify(recon.lines?.map((row) => row.label)));
+  // Customers and suppliers must tie exactly. Inventory is reported with its
+  // difference rather than asserted: a stock count or adjustment moves stock
+  // without a journal today, and the report's job is to show that, not hide it.
+  const reconLine = (word) => (recon.lines ?? []).find((row) => String(row.label).includes(word));
+  check('F11: customers reconcile with the receivables control account', reconLine('العملاء')?.matches === true,
+    JSON.stringify(reconLine('العملاء')?.difference));
+  check('F11: suppliers reconcile with the payables control account', reconLine('الموردين')?.matches === true,
+    JSON.stringify(reconLine('الموردين')?.difference));
+  check('F11: the report states the inventory difference instead of hiding it',
+    typeof reconLine('المخزون')?.difference === 'number',
+    JSON.stringify(reconLine('المخزون')?.difference));
+
 
   const salesAccount = mappings.find((m) => m.mappingKey === 'SALES');
   const ledger = await call('GET', `/accounting/reports/general-ledger?accountId=${salesAccount.accountId}`);
@@ -2396,12 +2512,15 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     const closedPeriod = { periodId: await ensurePeriod('SMOKE Regression 2026-09', '2026-09-01', '2026-09-30') };
     check('regression close period created', !!closedPeriod.periodId, String(closedPeriod.periodId));
     await call('POST', `/accounting/periods/${closedPeriod.periodId}/manual-lock`, { reason: 'اختبار Regression — قفل الترحيل' });
+    // F3b — refused for a user without accounting.backpost (the admin holds it
+    // and is allowed in by design, so the negative case is the sales rep).
     const inClosedPeriod = await raw('POST', '/sales/invoices', {
       invoiceType: 1, branchId, warehouseId, paymentType: 1, paidAmount: 15,
       cashAccountId: accounts[0].cashAccountId, invoiceDate: '2026-09-15',
       lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9, taxPct: 0 }],
-    });
-    check('invoice in closed period rejected (400)', inClosedPeriod.status === 400, `status=${inClosedPeriod.status} ${JSON.stringify(inClosedPeriod.body?.message ?? '')}`);
+    }, rep.accessToken);
+    check('invoice in a closed period rejected without accounting.backpost (400)',
+      inClosedPeriod.status === 400, `status=${inClosedPeriod.status}`);
     const journalInClosedPeriod = await raw('POST', '/accounting/journals', {
       description: 'محاولة في فترة مقفولة إداريًا', journalDate: '2026-09-15',
       lines: [
@@ -3288,12 +3407,15 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
       Number(plAfter.totalRevenue) === 0 && Number(plAfter.totalExpense) === 0, JSON.stringify(plAfter));
 
     // === Post-closing protection: posting into a closed period is refused
+    // F3b — the refusal is a permission, not a blanket rule: a user without
+    // accounting.backpost cannot post into a closed period.
     const lateInvoice = await raw('POST', '/sales/invoices', {
       invoiceType: 1, branchId, warehouseId, paymentType: 1, cashAccountId: accounts[0].cashAccountId, paidAmount: 114,
       invoiceDate: '2026-05-20',
       lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 100, discountPct: 0, taxPct: 14 }],
-    });
-    check('E6: posting into a closed period is refused (400)', lateInvoice.status === 400, String(lateInvoice.status));
+    }, rep.accessToken);
+    check('E6: posting into a closed period without accounting.backpost is refused (400)',
+      lateInvoice.status === 400, String(lateInvoice.status));
 
     // === Re-closing an already-closed period is refused
     const reClose = await raw('POST', `/accounting/periods/${pProfit}/close-month`, {});
@@ -3442,6 +3564,44 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     check('R: creating a table order works again after re-enabling', !!tableOrderOn.tableOrderId, JSON.stringify(tableOrderOn));
   };
   await phaseRestaurants();
+
+  // F3b — a closed period is permission-gated, not forbidden. Runs last: it
+  // locks the current period, exercises the four paths, and unlocks it.
+  const f3bPeriods = await call('GET', '/accounting/periods');
+  const f3bOpen = (f3bPeriods ?? []).find((row) => !row.isClosed && !row.manualLock
+    && String(row.startDate).slice(0, 10) <= '2026-12-20' && String(row.endDate ?? '9999').slice(0, 10) >= '2026-12-20');
+  const f3bGated = await call('POST', '/sales/invoices', {
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: '2026-12-20', businessDate: '2026-12-20',
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 20, taxPct: 0 }],
+  });
+  check('F3b: invoice created before the period is locked', !!f3bGated.invoiceId, String(f3bGated.invoiceId));
+  const f3bLock = await raw('POST', `/accounting/periods/${f3bOpen.periodId}/manual-lock`, { reason: 'اختبار صلاحية التعديل في فترة مقفولة' });
+  check('F3b: current period manually locked for the test', f3bLock.ok, String(f3bLock.status));
+
+  const repEdit = await raw('PUT', `/sales/invoices/${f3bGated.invoiceId}`, {
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: '2026-12-20', businessDate: '2026-12-20',
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 2, unitPrice: 20, taxPct: 0 }],
+  }, rep.accessToken);
+  check('F3b: editing in a closed period without accounting.backpost is refused (400)',
+    repEdit.status === 400 && /accounting\.backpost/.test(JSON.stringify(repEdit.data)), String(repEdit.status));
+
+  const adminEdit = await raw('PUT', `/sales/invoices/${f3bGated.invoiceId}`, {
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: '2026-12-20', businessDate: '2026-12-20',
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 2, unitPrice: 20, taxPct: 0 }],
+  }, token);
+  check('F3b: the same edit succeeds for a holder of accounting.backpost', adminEdit.ok, String(adminEdit.status));
+
+  const repCancel = await raw('POST', `/sales/invoices/${f3bGated.invoiceId}/cancel`, { reason: 'اختبار F3B' }, rep.accessToken);
+  check('F3b: cancelling in a closed period without accounting.backpost is refused',
+    repCancel.status === 400 || repCancel.status === 403, String(repCancel.status));
+
+  const adminCancel = await raw('POST', `/sales/invoices/${f3bGated.invoiceId}/cancel`, { reason: 'اختبار F3B' }, token);
+  check('F3b: the same cancel succeeds for a holder of accounting.backpost', adminCancel.ok, String(adminCancel.status));
+
+  await raw('POST', `/accounting/periods/${f3bOpen.periodId}/manual-unlock`, { reason: 'انتهى اختبار F3B' });
 
   // Static vs runtime measurement: line-start call sites (regex below) vs
   // runtime results.length — loops execute a site once per iteration.

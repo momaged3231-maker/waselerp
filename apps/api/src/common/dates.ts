@@ -31,3 +31,21 @@ export function asIsoDate(value: unknown): string | undefined {
 export function todayIso(): string {
   return asIsoDate(new Date()) as string;
 }
+
+/**
+ * F9 — adds whole months to an ISO date, clamping to the end of the target
+ * month. `setMonth` rolls over instead: 31 January + 1 month became 3 March,
+ * which made a three-installment plan starting on 31 January due on 3 March,
+ * 31 March and 30 April — a plan that skips February and shifts every date
+ * after it.
+ */
+export function addMonthsClamped(iso: string, months: number): string {
+  const [year, month, day] = String(iso).slice(0, 10).split('-').map(Number);
+  if (!year || !month || !day) return String(iso).slice(0, 10);
+  const zeroBased = (month - 1) + months;
+  const targetYear = year + Math.floor(zeroBased / 12);
+  const targetMonth = ((zeroBased % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const clamped = Math.min(day, lastDay);
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clamped).padStart(2, '0')}`;
+}
