@@ -15,6 +15,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
+import { resolveJwtSecret } from '../../common/jwt-secret';
 import {
   AuthUser,
   CurrentUser,
@@ -281,7 +282,7 @@ export class AuthService {
           ? dto.branchId
           : row.default_branch_id ?? branchIds[0] ?? null;
 
-      const secret = this.config.get<string>('JWT_SECRET') ?? 'wasel-dev-secret-change-me';
+      const secret = resolveJwtSecret(this.config);
       const expiresIn = this.config.get<string>('JWT_EXPIRES') ?? '15m';
       const accessToken = await this.jwt.signAsync(
         {
@@ -330,7 +331,7 @@ export class AuthService {
 
   /** Signs a platform administrator in (no company scope). */
   private async loginPlatform(platformUserId: number, userName: string, fullName: string) {
-    const secret = this.config.get<string>('JWT_SECRET') ?? 'wasel-dev-secret-change-me';
+    const secret = resolveJwtSecret(this.config);
     const expiresIn = this.config.get<string>('JWT_EXPIRES') ?? '15m';
     const accessToken = await this.jwt.signAsync(
       { sub: platformUserId, plat: true, name: fullName },
@@ -366,7 +367,7 @@ export class AuthService {
   }
 
   async refresh(refreshToken: string) {
-    const secret = this.config.get<string>('JWT_SECRET') ?? 'wasel-dev-secret-change-me';
+    const secret = resolveJwtSecret(this.config);
     let payload: any;
     try {
       payload = await this.jwt.verifyAsync(refreshToken, { secret });

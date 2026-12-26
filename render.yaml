@@ -14,5 +14,9 @@ services:
         sync: false
       - key: FRONTEND_URL
         sync: false
+      # F6 — required: the API refuses to boot without a private signing
+      # secret. Generate one (openssl rand -base64 48) and paste it here.
+      - key: JWT_SECRET
+        sync: false
       - key: PORT
         value: "4000"

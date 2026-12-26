@@ -18,7 +18,9 @@ env:
   PGPASSWORD: postgres
   PGDATABASE: wasel
   DATABASE_URL: postgres://postgres:postgres@localhost:5432/wasel
-  JWT_SECRET: ci-secret-not-for-production
+  # F6 — CI must boot with a secret that is not a published value, so the
+  # refusal path is only exercised where it belongs.
+  JWT_SECRET: ci-only-signing-secret-0123456789abcdef
 
 jobs:
   verify:
