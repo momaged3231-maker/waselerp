@@ -62,6 +62,8 @@ export interface InvoiceInput {
   repId?: number;
   /** Document timestamp (date + clock). Displayed on the invoice/receipt. */
   invoiceDate?: string;
+  /** F2 — payment due date (`YYYY-MM-DD`); defaults to the document date plus the party's terms. */
+  dueDate?: string;
   /** Accounting/business date (`YYYY-MM-DD`); defaults to the date part of invoiceDate. */
   businessDate?: string;
   paymentType: number;     // 1 cash, 2 credit, 3 mixed
@@ -605,14 +607,19 @@ export class SalesService {
       let creditLimit = 0;
       let partyBalance = 0;
       let repId = dto.repId ? Number(dto.repId) : undefined;
+      // F2 — the credit days the party was granted; the due date is the
+      // document date plus these days (0 = due on issue, as before).
+      let partyTermsDays = 0;
       if (partyId) {
         const party = await client.query<any>(
           `SELECT p.party_type, p.credit_limit, p.sales_rep_id,
+                  COALESCE(p.payment_terms_days, 0) AS payment_terms_days,
                   COALESCE((SELECT SUM(CASE WHEN l.direction = 1 THEN l.amount ELSE -l.amount END)
                               FROM ledger_entries l WHERE l.party_id = p.party_id), p.opening_balance) AS balance
              FROM parties p WHERE p.party_id = $1`,
           [partyId],
         );
+        partyTermsDays = Number(party.rows[0]?.payment_terms_days ?? 0);
         if (!party.rows.length) throw new BadRequestException('العميل/المورد غير موجود');
         const partyType = Number(party.rows[0].party_type);
         const expectedTypes = isPurchase ? [2, 3] : [1, 3];
@@ -1304,9 +1311,10 @@ export class SalesService {
             sub_total, discount_amount, discount_pct, tax_amount, total_amount, paid_amount, cost_total, profit_amount,
             cash_account_id, cashier_id, created_by, notes, is_posted, posted_at, client_request_id, parent_invoice_id,
             coupon_code, order_type, delivery_address, delivery_fee, service_charge, driver_name, driver_phone, table_ref, rep_id,
-             supplier_e_invoice_uuid, supplier_tax_registration)
+             supplier_e_invoice_uuid, supplier_tax_registration, due_date)
          VALUES ($1,$2,$3,$4,$5, COALESCE($6, now()), $7, 2, $8, $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20, true, now(), $21, $22, $23,
-                 $24::smallint, $25::text, $26::numeric, $27::numeric, $28::text, $29::text, $30::text, $31::int, $32::text, $33::text)
+                 $24::smallint, $25::text, $26::numeric, $27::numeric, $28::text, $29::text, $30::text, $31::int, $32::text, $33::text,
+                 COALESCE($34::date, COALESCE($6::date, CURRENT_DATE) + $35::int))
          RETURNING invoice_id`,
         [
           invoiceNo, invoiceType, effectiveBranch, dto.warehouseId, partyId ?? null,
@@ -1319,6 +1327,8 @@ export class SalesService {
           dto.driverName ?? null, dto.driverPhone ?? null, dto.tableRef ?? null, repId ?? null,
            invoiceType === 2 ? (String(dto.supplierEInvoiceUuid ?? '').trim() || null) : null,
            invoiceType === 2 ? (String(dto.supplierTaxRegistration ?? '').trim() || null) : null,
+           // F2 — an explicit due date wins; otherwise the party's terms.
+           asIsoDate(dto.dueDate) ?? null, partyTermsDays,
         ],
       );
       const invoiceId = Number(invoice.rows[0].invoice_id);
