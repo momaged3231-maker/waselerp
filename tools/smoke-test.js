@@ -238,6 +238,42 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('ledger entry recorded', statement.lines.length > 0, `${statement.lines.length} entries`);
   check('ledger balance positive', Number(statement.closingBalance) > 0, String(statement.closingBalance));
 
+  // F2/F3/F4 — the document's own date drives the due date, the reversal and
+  // the statement line. Ten days back is still an open period, and it is not
+  // today, so "written with now()" fails these checks.
+  const datedIso = daysAgoIso(10);
+  const termsParty = await call('POST', '/parties', {
+    name: 'عميل شروط سداد', partyType: 1, creditLimit: 10000, paymentTermsDays: 30,
+  });
+  const datedInvoice = await call('POST', '/sales/invoices', {
+    invoiceType: 1, branchId, warehouseId, partyId: termsParty.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: datedIso, businessDate: datedIso,
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 100, taxPct: 0 }],
+  });
+  const datedDetail = await call('GET', `/sales/invoices/${datedInvoice.invoiceId}`);
+  const dueExpected = new Date(`${datedIso}T00:00:00Z`);
+  dueExpected.setUTCDate(dueExpected.getUTCDate() + 30);
+  check('F2: due date is the document date plus the payment terms',
+    String(datedDetail.header.dueDate ?? '').slice(0, 10) === dueExpected.toISOString().slice(0, 10),
+    `${String(datedDetail.header.dueDate ?? '').slice(0, 10)} vs ${dueExpected.toISOString().slice(0, 10)}`);
+
+  const datedStatement = await call('GET', `/parties/${termsParty.partyId}/statement`);
+  check('F4: the statement line carries the document date',
+    (datedStatement.lines ?? []).some((row) => String(row.entryDate ?? '').slice(0, 10) === datedIso),
+    JSON.stringify((datedStatement.lines ?? []).map((row) => String(row.entryDate ?? '').slice(0, 10))));
+
+  await raw('PUT', `/sales/invoices/${datedInvoice.invoiceId}`, {
+    invoiceType: 1, branchId, warehouseId, partyId: termsParty.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: datedIso, businessDate: datedIso,
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 2, unitPrice: 100, taxPct: 0 }],
+  });
+  const datedJournals = await call('GET', `/accounting/journals?search=${encodeURIComponent(datedInvoice.invoiceNo)}&limit=50`);
+  const reversalJournal = (datedJournals.items ?? datedJournals.journals ?? datedJournals ?? [])
+    .filter?.((row) => String(row.description ?? '').includes('عكس')) ?? [];
+  check('F3: the edit reversal is dated on the document, not today',
+    reversalJournal.length > 0 && reversalJournal.every((row) => String(row.journalDate ?? '').slice(0, 10) === datedIso),
+    JSON.stringify(reversalJournal.map((row) => String(row.journalDate ?? '').slice(0, 10))));
+
   // 10. treasury
   check('cash account exists', accounts.length > 0, String(accounts[0]?.balance));
   const beforeDeposit = (await call('GET', '/treasury/accounts'))[0];
