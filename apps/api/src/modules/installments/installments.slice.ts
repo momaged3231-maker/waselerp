@@ -3,7 +3,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../../common/database/database.service';
 import { postJournal, resolveMapping } from '../../common/posting';
-import { asIsoDate } from '../../common/dates';
+import { addMonthsClamped, asIsoDate } from '../../common/dates';
 import { AuthUser, CurrentBranch, CurrentUser, RequireAnyPermission, RequirePermissions } from '../../common/security';
 
 export interface InstallmentPlanInput {
@@ -113,13 +113,20 @@ export class InstallmentsService {
       for (let i = 0; i < count; i++) {
         const amount = i === count - 1 ? Math.round((financed - allocated) * 100) / 100 : base;
         allocated += amount;
-        const dueDate = new Date(dto.startDate);
-        if ((dto.frequency ?? 1) === 2) dueDate.setDate(dueDate.getDate() + 7 * (i + 1));
-        else dueDate.setMonth(dueDate.getMonth() + (i + 1));
+        // F9 — month-end dates stay month-end instead of rolling into the
+        // next month (31 Jan + 1 month is 28/29 Feb, never 3 March).
+        let dueDateIso: string;
+        if ((dto.frequency ?? 1) === 2) {
+          const weekly = new Date(`${String(dto.startDate).slice(0, 10)}T00:00:00Z`);
+          weekly.setUTCDate(weekly.getUTCDate() + 7 * (i + 1));
+          dueDateIso = weekly.toISOString().slice(0, 10);
+        } else {
+          dueDateIso = addMonthsClamped(String(dto.startDate), i + 1);
+        }
         await client.query(
           `INSERT INTO installment_schedule (installment_plan_id, installment_no, due_date, amount, paid_amount, status)
            VALUES ($1,$2,$3::date,$4,0,1)`,
-          [planId, i + 1, dueDate.toISOString().slice(0, 10), amount],
+          [planId, i + 1, dueDateIso, amount],
         );
       }
 

@@ -345,6 +345,18 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('installment schedule created', planDetail.schedule.length === 3, `${planDetail.schedule.length}`);
   check('installment amounts sum up', Number(planDetail.schedule.reduce((s, r) => s + Number(r.amount), 0)) === 900);
 
+  // F9 — a plan starting on the 31st stays on month end instead of rolling
+  // into the following month (31 Jan + 1 month used to become 3 March).
+  const monthEndPlan = await call('POST', '/installments/plans', {
+    partyId: party.partyId, title: 'خطة آخر الشهر', totalAmount: 300, downPayment: 0,
+    installmentCount: 3, startDate: '2026-01-31',
+  });
+  const monthEndDetail = await call('GET', `/installments/plans/${monthEndPlan.planId}`);
+  const monthEndDates = monthEndDetail.schedule.map((row) => String(row.dueDate).slice(0, 10));
+  check('F9: month-end installments clamp to month end',
+    JSON.stringify(monthEndDates) === JSON.stringify(['2026-02-28', '2026-03-31', '2026-04-30']),
+    JSON.stringify(monthEndDates));
+
   await call('POST', `/installments/schedule/${planDetail.schedule[0].scheduleId}/pay`, {
     amount: 300, cashAccountId: accounts[0].cashAccountId,
   });
