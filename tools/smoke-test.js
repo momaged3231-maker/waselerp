@@ -5,6 +5,18 @@ const COMPANY_CODE = process.env.COMPANY_CODE ?? 'MAIN';
 
 let token = null;
 let branchId = null;
+// F5 — a sale left with a balance must name its customer. The suite exercises
+// dozens of flows that are not about the customer at all, so they name the
+// customer fixture by default; set this to null to test the refusal itself.
+let creditPartyId = null;
+
+/** Injects the customer fixture into a credit sale that does not name one. */
+function withCreditParty(path, body) {
+  if (!creditPartyId || !body || typeof body !== 'object') return body;
+  if (!/^\/sales\/invoices(\/|$)/.test(path)) return body;
+  if (Number(body.invoiceType ?? 1) !== 1 || body.partyId) return body;
+  return { ...body, partyId: creditPartyId };
+}
 
 async function call(method, path, body) {
   const headers = { 'Content-Type': 'application/json' };
@@ -13,7 +25,7 @@ async function call(method, path, body) {
   const response = await fetch(`${BASE}${path}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? JSON.stringify(withCreditParty(path, body)) : undefined,
   });
   const text = await response.text();
   let data = null;
@@ -49,7 +61,7 @@ async function raw(method, path, body, authToken) {
   const response = await fetch(`${BASE}${path}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined,
+    body: body ? JSON.stringify(withCreditParty(path, body)) : undefined,
   });
   const text = await response.text();
   let data = null;
@@ -103,6 +115,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     name: 'عميل اختبار', partyType: 1, phone: '0100000000', creditLimit: 5000,
   });
   check('customer created', !!party.partyId, String(party.partyId));
+  creditPartyId = party.partyId;
 
   // 3. create items
   const itemA = await call('POST', '/items', {
@@ -154,6 +167,16 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('purchase invoice posted', !!purchase.invoiceId, purchase.invoiceNo);
   // Superseded: B1 tests cover GRN stock/cost effects; B2 removes cost update on invoice
 
+  // F5 — a sale left with a balance and no customer is refused: the journal
+  // would debit 1103 with no statement line behind it.
+  creditPartyId = null;
+  const noCustomerCredit = await raw('POST', '/sales/invoices', {
+    invoiceType: 1, branchId, warehouseId, paymentType: 3, paidAmount: 0,
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9 }],
+  });
+  creditPartyId = party.partyId;
+  check('F5: credit sale without a customer is refused (400)', noCustomerCredit.status === 400, String(noCustomerCredit.status));
+
   // 5. sale invoice
   const sale = await call('POST', '/sales/invoices', {
     invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 20, cashAccountId,
@@ -169,12 +192,14 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
 
   // 6. idempotency
   const requestId = `smoke-${Date.now()}`;
+  // F5 — a credit sale (nothing paid) must name its customer, so this pair
+  // carries the party; the point of the test is the idempotency key.
   const first = await call('POST', '/sales/invoices', {
-    invoiceType: 1, branchId, warehouseId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
     lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9 }],
   });
   const second = await call('POST', '/sales/invoices', {
-    invoiceType: 1, branchId, warehouseId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, clientRequestId: requestId, paymentType: 1, paidAmount: 0,
     lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9 }],
   });
   check('idempotency works', first.invoiceId === second.invoiceId, `${first.invoiceId} == ${second.invoiceId}`);

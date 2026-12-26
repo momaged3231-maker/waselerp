@@ -1552,6 +1552,19 @@ export class SalesService {
         }
 
       }
+      // F5 — a credit sale must name its customer. The journal debits the
+      // receivables control account (1103) whether or not a party is set, so a
+      // sale left with a balance and no customer grew AR with nobody on the
+      // other side of it: the balance sheet showed receivables no statement
+      // could explain. A cash sale paid in full is unaffected.
+      // Scope: the credit sale (payment type 3, "آجل"). A cash invoice that
+      // happens to be partly paid is a normal POS flow in this app and is left
+      // as it is; the credit document is the one that must name its customer.
+      if (!partyId && remaining !== 0 && invoiceType === 1 && Number(dto.paymentType ?? 1) === 3) {
+        throw new BadRequestException(
+          'البيع الآجل يتطلب تحديد العميل — لا يمكن ترك مبلغ مستحق على فاتورة بلا عميل',
+        );
+      }
       // customer / supplier ledger
       if (partyId && remaining !== 0) {
         const partyDebit = invoiceType === 1 || invoiceType === 4;
