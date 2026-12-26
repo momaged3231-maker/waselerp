@@ -361,7 +361,12 @@ export async function reverseJournal(
   const header = rows[0];
   return postJournal(client, {
     branchId: Number(header.branch_id),
-    journalDate: options.date ?? new Date().toISOString().slice(0, 10),
+    // F3 — a reversal belongs to the period of the journal it reverses. Dating
+    // it today moved an old document's correction into the current month: a
+    // 15 September invoice edited in December changed September and December
+    // while the year total stayed right. A caller that genuinely wants a
+    // different date passes one explicitly.
+    journalDate: options.date ?? String(header.journal_date).slice(0, 10),
     journalType: options.journalType ?? header.journal_type,
     description: options.description ?? `عكس قيد ${header.description ?? ''}`.trim(),
     sourceType: 'reversal',
