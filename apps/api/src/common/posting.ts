@@ -346,7 +346,11 @@ export async function postJournal(client: PoolClient, input: JournalInput): Prom
 export async function reverseJournal(
   client: PoolClient,
   journalId: number,
-  options: { userId?: number | null; date?: string; description?: string; journalType?: number } = {},
+  options: {
+    userId?: number | null; date?: string; description?: string; journalType?: number;
+    /** F3b — documented authority to post into a closed period. */
+    backpostReason?: string | null;
+  } = {},
 ): Promise<number | null> {
   const { rows } = await client.query<any>(
     `SELECT j.journal_id, j.branch_id, j.journal_date, j.description,
@@ -372,6 +376,7 @@ export async function reverseJournal(
     sourceType: 'reversal',
     sourceId: journalId,
     userId: options.userId ?? null,
+    backpostReason: options.backpostReason ?? null,
     lines: rows.map((row: any) => ({
       accountId: Number(row.account_id),
       debit: Number(row.credit),
@@ -453,6 +458,8 @@ export interface InvoicePostingInput {
   landedCostAmount?: number;
   userId?: number | null;
   journalDate?: string;
+  /** F3b — documented authority to post into a closed period. */
+  backpostReason?: string | null;
 }
 
 export async function cashAccountGlId(client: PoolClient, cashAccountId?: number | null): Promise<number | null> {
@@ -653,6 +660,7 @@ export async function postInvoiceJournal(
     sourceId: input.invoiceId,
     lines,
     userId: input.userId,
+    backpostReason: input.backpostReason ?? null,
   });
 }
 

@@ -676,6 +676,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     typeof reconLine('المخزون')?.difference === 'number',
     JSON.stringify(reconLine('المخزون')?.difference));
 
+
   const salesAccount = mappings.find((m) => m.mappingKey === 'SALES');
   const ledger = await call('GET', `/accounting/reports/general-ledger?accountId=${salesAccount.accountId}`);
   check('general ledger lists movements', ledger.lines.length > 0, `${ledger.lines.length}`);
@@ -2511,12 +2512,15 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     const closedPeriod = { periodId: await ensurePeriod('SMOKE Regression 2026-09', '2026-09-01', '2026-09-30') };
     check('regression close period created', !!closedPeriod.periodId, String(closedPeriod.periodId));
     await call('POST', `/accounting/periods/${closedPeriod.periodId}/manual-lock`, { reason: 'اختبار Regression — قفل الترحيل' });
+    // F3b — refused for a user without accounting.backpost (the admin holds it
+    // and is allowed in by design, so the negative case is the sales rep).
     const inClosedPeriod = await raw('POST', '/sales/invoices', {
       invoiceType: 1, branchId, warehouseId, paymentType: 1, paidAmount: 15,
       cashAccountId: accounts[0].cashAccountId, invoiceDate: '2026-09-15',
       lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 9, taxPct: 0 }],
-    });
-    check('invoice in closed period rejected (400)', inClosedPeriod.status === 400, `status=${inClosedPeriod.status} ${JSON.stringify(inClosedPeriod.body?.message ?? '')}`);
+    }, rep.accessToken);
+    check('invoice in a closed period rejected without accounting.backpost (400)',
+      inClosedPeriod.status === 400, `status=${inClosedPeriod.status}`);
     const journalInClosedPeriod = await raw('POST', '/accounting/journals', {
       description: 'محاولة في فترة مقفولة إداريًا', journalDate: '2026-09-15',
       lines: [
@@ -3403,12 +3407,15 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
       Number(plAfter.totalRevenue) === 0 && Number(plAfter.totalExpense) === 0, JSON.stringify(plAfter));
 
     // === Post-closing protection: posting into a closed period is refused
+    // F3b — the refusal is a permission, not a blanket rule: a user without
+    // accounting.backpost cannot post into a closed period.
     const lateInvoice = await raw('POST', '/sales/invoices', {
       invoiceType: 1, branchId, warehouseId, paymentType: 1, cashAccountId: accounts[0].cashAccountId, paidAmount: 114,
       invoiceDate: '2026-05-20',
       lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 100, discountPct: 0, taxPct: 14 }],
-    });
-    check('E6: posting into a closed period is refused (400)', lateInvoice.status === 400, String(lateInvoice.status));
+    }, rep.accessToken);
+    check('E6: posting into a closed period without accounting.backpost is refused (400)',
+      lateInvoice.status === 400, String(lateInvoice.status));
 
     // === Re-closing an already-closed period is refused
     const reClose = await raw('POST', `/accounting/periods/${pProfit}/close-month`, {});
@@ -3557,6 +3564,44 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     check('R: creating a table order works again after re-enabling', !!tableOrderOn.tableOrderId, JSON.stringify(tableOrderOn));
   };
   await phaseRestaurants();
+
+  // F3b — a closed period is permission-gated, not forbidden. Runs last: it
+  // locks the current period, exercises the four paths, and unlocks it.
+  const f3bPeriods = await call('GET', '/accounting/periods');
+  const f3bOpen = (f3bPeriods ?? []).find((row) => !row.isClosed && !row.manualLock
+    && String(row.startDate).slice(0, 10) <= '2026-12-20' && String(row.endDate ?? '9999').slice(0, 10) >= '2026-12-20');
+  const f3bGated = await call('POST', '/sales/invoices', {
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: '2026-12-20', businessDate: '2026-12-20',
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 1, unitPrice: 20, taxPct: 0 }],
+  });
+  check('F3b: invoice created before the period is locked', !!f3bGated.invoiceId, String(f3bGated.invoiceId));
+  const f3bLock = await raw('POST', `/accounting/periods/${f3bOpen.periodId}/manual-lock`, { reason: 'اختبار صلاحية التعديل في فترة مقفولة' });
+  check('F3b: current period manually locked for the test', f3bLock.ok, String(f3bLock.status));
+
+  const repEdit = await raw('PUT', `/sales/invoices/${f3bGated.invoiceId}`, {
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: '2026-12-20', businessDate: '2026-12-20',
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 2, unitPrice: 20, taxPct: 0 }],
+  }, rep.accessToken);
+  check('F3b: editing in a closed period without accounting.backpost is refused (400)',
+    repEdit.status === 400 && /accounting\.backpost/.test(JSON.stringify(repEdit.data)), String(repEdit.status));
+
+  const adminEdit = await raw('PUT', `/sales/invoices/${f3bGated.invoiceId}`, {
+    invoiceType: 1, branchId, warehouseId, partyId: party.partyId, paymentType: 3, paidAmount: 0,
+    invoiceDate: '2026-12-20', businessDate: '2026-12-20',
+    lines: [{ itemId: itemB.itemId, unitId: 1, quantity: 2, unitPrice: 20, taxPct: 0 }],
+  }, token);
+  check('F3b: the same edit succeeds for a holder of accounting.backpost', adminEdit.ok, String(adminEdit.status));
+
+  const repCancel = await raw('POST', `/sales/invoices/${f3bGated.invoiceId}/cancel`, { reason: 'اختبار F3B' }, rep.accessToken);
+  check('F3b: cancelling in a closed period without accounting.backpost is refused',
+    repCancel.status === 400 || repCancel.status === 403, String(repCancel.status));
+
+  const adminCancel = await raw('POST', `/sales/invoices/${f3bGated.invoiceId}/cancel`, { reason: 'اختبار F3B' }, token);
+  check('F3b: the same cancel succeeds for a holder of accounting.backpost', adminCancel.ok, String(adminCancel.status));
+
+  await raw('POST', `/accounting/periods/${f3bOpen.periodId}/manual-unlock`, { reason: 'انتهى اختبار F3B' });
 
   // Static vs runtime measurement: line-start call sites (regex below) vs
   // runtime results.length — loops execute a site once per iteration.

@@ -9,7 +9,7 @@ import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../co
 import { getBooleanSetting, assertClientRequestId } from '../../common/settings';
 import { asIsoDate, todayIso } from '../../common/dates';
 import { resolveTaxCategory } from '../../common/tax';
-import { postInvoiceJournal, reverseJournal, resolveMapping } from '../../common/posting';
+import { postInvoiceJournal, resolveMapping, resolvePeriod, reverseJournal } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { resolvePrices, asRunner } from '../../common/pricing';
 import { getEffectivePrice } from '../../common/price-list-versions';
@@ -639,8 +639,8 @@ export class SalesService {
         ?? asIsoDate(dto.invoiceDate)
         ?? asIsoDate(editedInvoice?.invoice_date)
         ?? todayIso();
-      const period = await client.query<{ period_id: number; is_closed: boolean; name: string | null }>(
-        `SELECT period_id, is_closed, name FROM periods
+      const period = await client.query<{ period_id: number; is_closed: boolean; manual_lock: boolean; name: string | null }>(
+        `SELECT period_id, is_closed, manual_lock, name FROM periods
           WHERE branch_id = $1
             AND start_date <= $2::date
             AND (end_date IS NULL OR end_date >= $2::date)
@@ -649,8 +649,19 @@ export class SalesService {
         [effectiveBranch, businessDate],
       );
       const periodId = period.rows.length ? Number(period.rows[0].period_id) : null;
-      if (period.rows.length && period.rows[0].is_closed) {
-        throw new BadRequestException(`الفترة المحاسبية «${period.rows[0].name}» مقفلة ولا تقبل مستندات جديدة`);
+      // F3b — a document dated inside a closed period is allowed for a user
+      // holding the backpost permission, and refused for everyone else. The
+      // authority to touch a closed period is the permission itself, not a
+      // blanket rule; every use is written to the activity log as
+      // `period.backpost` by assertPeriodOpen.
+      let documentBackpostReason: string | null = null;
+      if (period.rows.length && (period.rows[0].is_closed || period.rows[0].manual_lock)) {
+        if (!user.permissions.includes('accounting.backpost')) {
+          throw new BadRequestException(
+            `الفترة المحاسبية «${period.rows[0].name}» مقفلة — الترحيل فيها يحتاج صلاحية «ترحيل إلى فترة مقفلة» (accounting.backpost)`,
+          );
+        }
+        documentBackpostReason = `مستند بتاريخ ${businessDate} داخل فترة مقفلة «${period.rows[0].name}» بتصريح`;
       }
 
       const itemIds = [...new Set(dto.lines.map((l) => Number(l.itemId)))];
@@ -1645,6 +1656,7 @@ export class SalesService {
         landedCostAmount: invoiceType === 4 ? landedReturnTotal : undefined,
         userId: user.userId,
         journalDate: businessDate,
+        backpostReason: documentBackpostReason,
       });
       if (journalId) {
         await client.query('UPDATE invoices SET gl_journal_id = $2::bigint WHERE invoice_id = $1::bigint',
@@ -1845,11 +1857,26 @@ export class SalesService {
       );
     }
 
-    // The accounting journal is reversed with a mirror entry.
+    // The accounting journal is reversed with a mirror entry, dated on the
+    // document. When that period is closed the reversal needs the backpost
+    // permission: the same authority that lets a user touch a closed period.
+    let editBackpostReason: string | null = null;
     if (invoice.gl_journal_id) {
+      const originalPeriod = await resolvePeriod(
+        client, Number(invoice.branch_id), asIsoDate(invoice.invoice_date) ?? todayIso(),
+      );
+      if (originalPeriod.isClosed || originalPeriod.manualLock) {
+        if (!user.permissions.includes('accounting.backpost')) {
+          throw new BadRequestException(
+            `الفاتورة في فترة مقفلة «${originalPeriod.name}» — تعديلها يحتاج صلاحية «ترحيل إلى فترة مقفلة» (accounting.backpost)`,
+          );
+        }
+        editBackpostReason = `عكس تعديل فاتورة ${invoice.invoice_no} داخل فترة مقفلة «${originalPeriod.name}» بتصريح`;
+      }
       await reverseJournal(client, Number(invoice.gl_journal_id), {
         userId: user.userId,
         description: `عكس تعديل فاتورة ${invoice.invoice_no}`,
+        backpostReason: editBackpostReason,
       });
     }
 
@@ -2015,12 +2042,20 @@ export class SalesService {
         : user.permissions.includes('sales.manage');
       if (!canCancel) throw new ForbiddenException('ليس لديك صلاحية إلغاء هذه الفاتورة');
 
-      if (header.period_id) {
-        const period = await client.query<{ is_closed: boolean }>(
-          'SELECT is_closed FROM periods WHERE period_id = $1',
-          [header.period_id],
-        );
-        if (period.rows[0]?.is_closed) throw new BadRequestException('لا يمكن إلغاء فاتورة في فترة مقفلة');
+      // F3b — cancelling a document whose period is closed needs the backpost
+      // permission; the reversal is dated on the document, so it lands inside
+      // that period and assertPeriodOpen demands a documented authority.
+      let cancelBackpostReason: string | null = null;
+      const documentPeriod = await resolvePeriod(
+        client, Number(header.branch_id), asIsoDate(header.invoice_date) ?? todayIso(),
+      );
+      if (documentPeriod.isClosed || documentPeriod.manualLock) {
+        if (!user.permissions.includes('accounting.backpost')) {
+          throw new BadRequestException(
+            `الفاتورة في فترة مقفلة «${documentPeriod.name}» — إلغاؤها يحتاج صلاحية «ترحيل إلى فترة مقفلة» (accounting.backpost)`,
+          );
+        }
+        cancelBackpostReason = `عكس إلغاء فاتورة ${header.invoice_no} داخل فترة مقفلة «${documentPeriod.name}» بتصريح`;
       }
 
       // DAA-04 — an invoice with a live voucher allocation must not be
@@ -2131,6 +2166,7 @@ export class SalesService {
         const reversal = await reverseJournal(client, Number(header.gl_journal_id), {
           userId: user.userId,
           description: `عكس فاتورة ${header.invoice_no}`,
+          backpostReason: cancelBackpostReason,
         });
         if (reversal) {
           await client.query(
