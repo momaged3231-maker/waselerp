@@ -624,6 +624,22 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('F8: tax summary reports no missing mapping', Array.isArray(tax.warnings) && tax.warnings.length === 0,
     JSON.stringify(tax.warnings ?? null));
 
+  // F11 — the subsidiary ledgers and their control accounts must agree.
+  const recon = await call('GET', '/accounting/reports/reconciliation');
+  check('F11: reconciliation report returns the three comparisons', Array.isArray(recon.lines) && recon.lines.length === 3,
+    JSON.stringify(recon.lines?.map((row) => row.label)));
+  // Customers and suppliers must tie exactly. Inventory is reported with its
+  // difference rather than asserted: a stock count or adjustment moves stock
+  // without a journal today, and the report's job is to show that, not hide it.
+  const reconLine = (word) => (recon.lines ?? []).find((row) => String(row.label).includes(word));
+  check('F11: customers reconcile with the receivables control account', reconLine('العملاء')?.matches === true,
+    JSON.stringify(reconLine('العملاء')?.difference));
+  check('F11: suppliers reconcile with the payables control account', reconLine('الموردين')?.matches === true,
+    JSON.stringify(reconLine('الموردين')?.difference));
+  check('F11: the report states the inventory difference instead of hiding it',
+    typeof reconLine('المخزون')?.difference === 'number',
+    JSON.stringify(reconLine('المخزون')?.difference));
+
   const salesAccount = mappings.find((m) => m.mappingKey === 'SALES');
   const ledger = await call('GET', `/accounting/reports/general-ledger?accountId=${salesAccount.accountId}`);
   check('general ledger lists movements', ledger.lines.length > 0, `${ledger.lines.length}`);

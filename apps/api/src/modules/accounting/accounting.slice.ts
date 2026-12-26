@@ -2227,6 +2227,93 @@ export class AccountingService {
     };
   }
 
+  /**
+   * F11 — reconciliation between the subsidiary ledgers and the control
+   * accounts. Nothing in the system compared them, so a divergence (a return
+   * valued at a different cost than the journal used, a party entry dated in
+   * another period, a manual journal to 1103) was only found at the annual
+   * stock count. Three comparisons, each with the difference spelled out:
+   *   inventory value  vs  INVENTORY (1104)
+   *   customer ledger  vs  AR (1103)
+   *   supplier ledger  vs  AP (2101)
+   */
+  async ledgerReconciliation(params: { branchId: number; asOf?: string }) {
+    const rows = await this.accountBalances({ branchId: params.branchId, to: params.asOf });
+    const mapped = await this.db.query<any>(
+      `SELECT m.mapping_key AS "key", a.account_id AS "accountId", a.code
+         FROM gl_mappings m JOIN gl_accounts a ON a.account_id = m.account_id
+        WHERE m.mapping_key = ANY($1::text[])`,
+      [['INVENTORY', 'AR', 'AP']],
+    );
+    const accountOf = new Map<string, { accountId: number; code: string }>();
+    for (const row of mapped) {
+      accountOf.set(String(row.key), { accountId: Number(row.accountId), code: String(row.code) });
+    }
+    const glBalance = (key: string): { amount: number; code: string | null } => {
+      const account = accountOf.get(key);
+      if (!account) return { amount: 0, code: null };
+      const amount = rows
+        .filter((row: any) => Number(row.accountId) === account.accountId)
+        .reduce((sum: number, row: any) => sum + Number(row.debit) - Number(row.credit), 0);
+      return { amount: Math.round(amount * 100) / 100, code: account.code };
+    };
+
+    // Inventory at cost, net of the NRV write-down the reports also net out.
+    const inventoryRow = await this.db.one<any>(
+      `SELECT COALESCE(SUM(q.on_hand_qty * q.avg_cost), 0) AS value,
+              COALESCE(SUM(q.nrv_write_down), 0) AS nrv
+         FROM item_warehouse_qty q
+         JOIN warehouses w ON w.warehouse_id = q.warehouse_id
+        WHERE ($1::int = 0 OR w.branch_id = $1::int)`,
+      [params.branchId],
+    );
+    const inventoryValue = Math.round(
+      (Number(inventoryRow?.value ?? 0) - Number(inventoryRow?.nrv ?? 0)) * 100,
+    ) / 100;
+
+    const partyTotals = await this.db.query<any>(
+      `SELECT p.party_type AS "partyType",
+              COALESCE(SUM(CASE WHEN l.direction = 1 THEN l.amount ELSE -l.amount END), 0) AS balance
+         FROM parties p
+         LEFT JOIN ledger_entries l ON l.party_id = p.party_id
+        WHERE ($1::date IS NULL OR l.entry_date <= $1::date)
+        GROUP BY p.party_type`,
+      [params.asOf ?? null],
+    );
+    const ledgerFor = (types: number[]): number => Math.round(
+      partyTotals
+        .filter((row: any) => types.includes(Number(row.partyType)))
+        .reduce((sum: number, row: any) => sum + Number(row.balance), 0) * 100,
+    ) / 100;
+
+    const inventoryGl = glBalance('INVENTORY');
+    const arGl = glBalance('AR');
+    const apGl = glBalance('AP');
+    const customerLedger = ledgerFor([1, 3]);
+    const supplierLedger = ledgerFor([2, 3]);
+
+    const line = (label: string, subsidiary: number, gl: number, code: string | null) => ({
+      label,
+      subsidiary,
+      gl,
+      account: code,
+      difference: Math.round((subsidiary - gl) * 100) / 100,
+      matches: Math.abs(subsidiary - gl) <= 0.01,
+    });
+
+    const lines = [
+      line('المخزون مقابل حساب المخزون', inventoryValue, inventoryGl.amount, inventoryGl.code),
+      line('ذمم العملاء مقابل حساب الذمم', customerLedger, arGl.amount, arGl.code),
+      line('ذمم الموردين مقابل حساب الذمم', supplierLedger, apGl.amount, apGl.code),
+    ];
+    return {
+      asOf: params.asOf ?? null,
+      branchId: params.branchId,
+      lines,
+      ok: lines.every((row) => row.matches),
+    };
+  }
+
   // ------------------------------------------------------------------ //
   //  GL-10 — Budgets (v1: base currency, revenue + expense only)
   // ------------------------------------------------------------------ //
@@ -2996,6 +3083,15 @@ export class AccountingController {
     @CurrentBranch() branchId: number,
   ) {
     return this.service.taxSummary({ branchId, from, to });
+  }
+
+  @RequirePermissions('accounting.view')
+  @Get('reports/reconciliation')
+  reconciliation(
+    @Query('asOf') asOf: string,
+    @CurrentBranch() branchId: number,
+  ) {
+    return this.service.ledgerReconciliation({ branchId, asOf });
   }
 
   @RequirePermissions('accounting.view')
