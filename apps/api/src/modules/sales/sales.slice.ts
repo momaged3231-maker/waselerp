@@ -1559,10 +1559,13 @@ export class SalesService {
           `INSERT INTO ledger_entries
              (branch_id, party_id, entry_date, direction, entry_type, amount, invoice_id, cash_account_id,
               reference_no, notes, created_by)
-           VALUES ($1,$2, now(), $3, 1, $4, $5, $6, $7, $8, $9)`,
+           VALUES ($1,$2,$10::date, $3, 1, $4, $5, $6, $7, $8, $9)`,
           [
             effectiveBranch, partyId, partyDebit ? 1 : 2, remaining, invoiceId, cashAccountId,
             invoiceNo, dto.notes ?? null, user.userId,
+            // F4 — the subsidiary ledger is dated by the document, never by the
+            // moment it was typed, or the statement disagrees with the GL.
+            businessDate,
           ],
         );
       }
@@ -1582,11 +1585,12 @@ export class SalesService {
           `INSERT INTO cash_transactions
              (branch_id, cash_account_id, direction, amount, transaction_date, description, party_id, invoice_id,
               period_id, shift_id, created_by)
-           VALUES ($1,$2,$3,$4, now(), $5, $6, $7, $8, $9, $10)`,
+           VALUES ($1,$2,$3,$4, $11::date, $5, $6, $7, $8, $9, $10)`,
           [
             effectiveBranch, payment.cashAccountId, cashIn ? 1 : 2, payment.amount,
             `فاتورة ${invoiceNo}`, partyId ?? null, invoiceId, periodId,
             payment.cashAccountId === shiftAccountId ? shiftId : null, user.userId,
+            businessDate,
           ],
         );
         const glAccount = await client.query<{ gl_account_id: number | null }>(
@@ -1798,11 +1802,11 @@ export class SalesService {
       `INSERT INTO ledger_entries
          (branch_id, party_id, entry_date, direction, entry_type, amount, invoice_id, cash_account_id,
           reference_no, notes, created_by)
-       SELECT branch_id, party_id, now(), CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
+       SELECT branch_id, party_id, $4::date, CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
               invoice_id, cash_account_id, COALESCE(reference_no, '') || '-E', $2, $3
          FROM ledger_entries
         WHERE invoice_id = $1 AND entry_type <> 5`,
-      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId],
+      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId, invoice.invoice_date],
     );
 
     await client.query(
@@ -1810,10 +1814,10 @@ export class SalesService {
          (branch_id, cash_account_id, direction, category_id, amount, transaction_date, description,
           party_id, invoice_id, transfer_group_id, period_id, shift_id, created_by)
        SELECT branch_id, cash_account_id, CASE WHEN direction = 1 THEN 2 ELSE 1 END, category_id, amount,
-              now(), $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
+              $4::date, $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
          FROM cash_transactions
         WHERE invoice_id = $1 AND COALESCE(description, '') NOT LIKE 'عكس%'`,
-      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId],
+      [invoiceId, `عكس تعديل فاتورة ${invoice.invoice_no}`, user.userId, invoice.invoice_date],
     );
 
     // The payments of the previous version are superseded.
@@ -2060,11 +2064,11 @@ export class SalesService {
         `INSERT INTO ledger_entries
            (branch_id, party_id, entry_date, direction, entry_type, amount, invoice_id, cash_account_id,
             reference_no, notes, created_by)
-         SELECT branch_id, party_id, now(), CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
+         SELECT branch_id, party_id, $4::date, CASE WHEN direction = 1 THEN 2 ELSE 1 END, 5, amount,
                 invoice_id, cash_account_id, COALESCE(reference_no, '') || '-C', $2, $3
            FROM ledger_entries
           WHERE invoice_id = $1 AND entry_type <> 5`,
-        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId],
+        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId, header.invoice_date],
       );
 
       await client.query(
@@ -2072,10 +2076,10 @@ export class SalesService {
            (branch_id, cash_account_id, direction, category_id, amount, transaction_date, description,
             party_id, invoice_id, transfer_group_id, period_id, shift_id, created_by)
          SELECT branch_id, cash_account_id, CASE WHEN direction = 1 THEN 2 ELSE 1 END, category_id, amount,
-                now(), $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
+                $4::date, $2, party_id, invoice_id, transfer_group_id, period_id, shift_id, $3
            FROM cash_transactions
           WHERE invoice_id = $1 AND COALESCE(description, '') NOT LIKE 'عكس%'`,
-        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId],
+        [id, `عكس إلغاء فاتورة ${header.invoice_no}`, user.userId, header.invoice_date],
       );
 
       await client.query(
