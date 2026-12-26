@@ -2167,20 +2167,49 @@ export class AccountingService {
     };
   }
 
-  /** VAT summary used by the Egyptian tax return and the invoice screens. */  async taxSummary(params: { branchId: number; from?: string; to?: string }) {
+  /**
+   * VAT summary used by the Egyptian tax return and the invoice screens.
+   *
+   * F8 — the accounts are read through the accounting mapping (gl_mappings),
+   * never by hardcoded code. The chart of accounts is editable and the
+   * mapping screen exists precisely so an account can be renumbered or a
+   * second revenue account added; reading '2102'/'1105'/'4101' by code meant
+   * a remapped chart produced a tax return that silently left those entries
+   * out. The response now also names the accounts it read and warns when a
+   * mapping is missing, instead of reporting a quiet zero.
+   */
+  async taxSummary(params: { branchId: number; from?: string; to?: string }) {
     const rows = await this.accountBalances(params);
-    const output = rows
-      .filter((row: any) => row.code === '2102')
-      .reduce((sum: number, row: any) => sum + (Number(row.credit) - Number(row.debit)), 0);
-    const input = rows
-      .filter((row: any) => row.code === '1105')
-      .reduce((sum: number, row: any) => sum + (Number(row.debit) - Number(row.credit)), 0);
-    const sales = rows
-      .filter((row: any) => row.code === '4101')
-      .reduce((sum: number, row: any) => sum + (Number(row.credit) - Number(row.debit)), 0);
-    const purchases = rows
-      .filter((row: any) => row.code === '5102')
-      .reduce((sum: number, row: any) => sum + (Number(row.debit) - Number(row.credit)), 0);
+    const keys = ['VAT_OUTPUT', 'VAT_INPUT', 'SALES', 'PURCHASE_RETURNS'];
+    const mapped = await this.db.query<any>(
+      `SELECT m.mapping_key AS "key", a.account_id AS "accountId", a.code
+         FROM gl_mappings m JOIN gl_accounts a ON a.account_id = m.account_id
+        WHERE m.mapping_key = ANY($1::text[])`,
+      [keys],
+    );
+    const accountOf = new Map<string, { accountId: number; code: string }>();
+    for (const row of mapped) {
+      accountOf.set(String(row.key), { accountId: Number(row.accountId), code: String(row.code) });
+    }
+    const warnings: string[] = [];
+    const balance = (key: string, label: string, side: 'credit' | 'debit'): number => {
+      const account = accountOf.get(key);
+      if (!account) {
+        warnings.push(`لا يوجد ربط محاسبي لـ ${label} (${key}) — الرقم التالي استُثني من الإقرار`);
+        return 0;
+      }
+      return rows
+        .filter((row: any) => Number(row.accountId) === account.accountId)
+        .reduce((sum: number, row: any) => sum
+          + (side === 'credit'
+            ? Number(row.credit) - Number(row.debit)
+            : Number(row.debit) - Number(row.credit)), 0);
+    };
+
+    const output = balance('VAT_OUTPUT', 'ضريبة القيمة المضافة (مخرجات)', 'credit');
+    const input = balance('VAT_INPUT', 'ضريبة القيمة المضافة (مدخلات)', 'debit');
+    const sales = balance('SALES', 'المبيعات', 'credit');
+    const purchases = balance('PURCHASE_RETURNS', 'مردودات المشتريات', 'debit');
 
     const netVat = Math.round((output - input) * 100) / 100;
     return {
@@ -2191,6 +2220,8 @@ export class AccountingService {
       refundable: netVat < 0 ? -netVat : 0,
       sales: Math.round(sales * 100) / 100,
       purchases: Math.round(purchases * 100) / 100,
+      accounts: Object.fromEntries([...accountOf.entries()].map(([key, value]) => [key, value.code])),
+      warnings,
       from: params.from ?? null,
       to: params.to ?? null,
     };

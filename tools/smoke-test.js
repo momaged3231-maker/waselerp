@@ -605,6 +605,12 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
 
   const tax = await call('GET', '/accounting/reports/tax-summary');
   check('tax summary computed', Number.isFinite(tax.netVat), String(tax.netVat));
+  // F8 — the summary reads the accounting mapping, not hardcoded codes, and
+  // says which accounts it read.
+  check('F8: tax summary reads the mapped accounts', !!tax.accounts?.VAT_OUTPUT && !!tax.accounts?.VAT_INPUT,
+    JSON.stringify(tax.accounts ?? null));
+  check('F8: tax summary reports no missing mapping', Array.isArray(tax.warnings) && tax.warnings.length === 0,
+    JSON.stringify(tax.warnings ?? null));
 
   const salesAccount = mappings.find((m) => m.mappingKey === 'SALES');
   const ledger = await call('GET', `/accounting/reports/general-ledger?accountId=${salesAccount.accountId}`);

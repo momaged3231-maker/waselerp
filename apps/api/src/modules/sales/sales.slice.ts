@@ -2035,6 +2035,21 @@ export class SalesService {
         throw new BadRequestException('الفاتورة مخصصة لسند — ألغِ السند أولًا');
       }
 
+      // F8 — an invoice already reported to a tax authority cannot be edited
+      // (PUT refuses it), so cancelling it must be refused too: cancelling a
+      // reported invoice leaves the authority holding a document the books no
+      // longer carry. A credit note is the way out.
+      const taxDocs = await client.query<{ zatca: number; eta: number }>(
+        `SELECT (SELECT count(*)::int FROM zatca_invoices WHERE invoice_id = $1::bigint) AS zatca,
+                (SELECT count(*)::int FROM eta_invoices WHERE invoice_id = $1::bigint) AS eta`,
+        [id],
+      );
+      if (Number(taxDocs.rows[0]?.zatca ?? 0) > 0 || Number(taxDocs.rows[0]?.eta ?? 0) > 0) {
+        throw new BadRequestException(
+          'الفاتورة مرتبطة بمستند ضريبي مُبلَّغ للهيئة — لا يمكن إلغاؤها. أصدر إشعار دائن بدلًا من ذلك',
+        );
+      }
+
       const lines = await client.query<any>('SELECT * FROM invoice_lines WHERE invoice_id = $1', [id]);
       const reverseType: Record<number, MoveType> = { 1: 'salesReturn', 2: 'purchaseReturn', 3: 'sales', 4: 'purchase' };
 
