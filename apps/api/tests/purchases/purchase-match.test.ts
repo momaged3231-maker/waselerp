@@ -13,6 +13,9 @@ import { PurchaseReceiptService } from '../../src/modules/purchases/purchase-rec
 import { PurchaseMatchService } from '../../src/modules/purchases/purchase-match.slice';
 import { SalesService } from '../../src/modules/sales/sales.slice';
 
+// F7 — the seed no longer sets a published password; use the same value it was given.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'admin123';
+
 const CONNECTION = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/wasel';
 const API = process.env.API_BASE ?? 'http://localhost:4000/api';
 const round2 = (v: number) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
@@ -136,7 +139,7 @@ async function main() {
 
     // B3-04 — HTTP 403 without purchases.approve_exception
     // create a cashier (role lacks the permission) via admin API
-    const adminLogin = await http('POST', '/auth/login', { userName: 'admin', password: 'admin123' });
+    const adminLogin = await http('POST', '/auth/login', { userName: 'admin', password: ADMIN_PASSWORD });
     const adminToken = adminLogin.data?.accessToken;
     const cu = await http('POST', '/admin/users', {
       userName: `b3cash_${stamp}`, password: 'Test$12345', fullName: 'B3 cashier',

@@ -9,6 +9,9 @@
 import { Pool, PoolClient } from 'pg';
 import { SalesService } from '../../src/modules/sales/sales.slice';
 
+// F7 — the seed no longer sets a published password; use the same value it was given.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'admin123';
+
 const CONNECTION = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/wasel';
 const API = process.env.API_BASE ?? 'http://localhost:4000/api';
 const round2 = (v: number) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
@@ -147,7 +150,7 @@ async function main() {
     check('B5.1-12 after collect exposure drops 500 (no GL change)', Number(r12.rows[0].uncollected_pdc)===0, JSON.stringify(r12.rows[0]));
 
     // B5.1-13 — report JSON+CSV via HTTP
-    const login=await fetch(`${API}/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userName:'admin',password:'admin123'})});
+    const login=await fetch(`${API}/auth/login`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userName:'admin',password:ADMIN_PASSWORD})});
     const tok=(await login.json()).accessToken;
     const month=new Date().toISOString().slice(0,7);
     const jr=await fetch(`${API}/sales/reports/credit-overrides?month=${month}`,{headers:{Authorization:`Bearer ${tok}`}});

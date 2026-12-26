@@ -5,6 +5,9 @@
 import { Pool, PoolClient } from 'pg';
 import { SalesService } from '../../src/modules/sales/sales.slice';
 
+// F7 — the seed no longer sets a published password; use the same value it was given.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'admin123';
+
 const CONNECTION = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres';
 const API = process.env.API_BASE ?? 'http://localhost:4000/api';
 const r2 = (v: number) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
@@ -200,7 +203,7 @@ async function main() {
     check('CN-21 reject duplicate cancel', b21);
 
     // CN-22
-    const loginRes = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userName: 'admin', password: 'admin123' }) });
+    const loginRes = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userName: 'admin', password: ADMIN_PASSWORD }) });
     const login = await loginRes.json() as any;
     const headers: any = { Authorization: `Bearer ${login.accessToken}`, 'x-branch-id': String(branchId) };
     const j22 = await fetch(`${API}/sales/reports/credit-notes?format=json`, { headers });
