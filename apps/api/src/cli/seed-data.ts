@@ -390,12 +390,26 @@ export async function seedCompany(client: SeedClient, options: SeedOptions = {})
   if (createAdmin) {
     const userCount = await client.query('SELECT count(*)::int AS c FROM users');
     if (userCount.rows[0].c === 0) {
-      const { hash, salt } = hashPassword(options.adminPassword ?? 'admin123');
+      // F7 — never seed a password that is written down in the repository.
+      // The password comes from the caller or SEED_ADMIN_PASSWORD; with
+      // neither, one is generated and printed once so the first login is
+      // possible and every installation has its own.
+      const chosenPassword = options.adminPassword ?? process.env.SEED_ADMIN_PASSWORD;
+      const generatedPassword = chosenPassword ? null : randomBytes(12).toString('base64url');
+      const adminPassword = chosenPassword ?? String(generatedPassword);
+      const { hash, salt } = hashPassword(adminPassword);
       const user = await client.query(
         `INSERT INTO users (user_name, full_name, password_hash, password_salt, max_discount_pct, is_active, is_cashier)
          VALUES ($1,$2,$3,$4,100,true,true) RETURNING user_id`,
         [adminName, options.adminFullName ?? 'مدير النظام', hash, salt],
       );
+      if (generatedPassword) {
+        console.warn(
+          `[seed] كلمة سر المدير المؤقتة للمستخدم «${adminName}»: ${adminPassword}\n`
+          + '[seed] اكتبها الآن — لن تُطبع مرة أخرى. غيّرها من «تغيير كلمة المرور» بعد أول دخول.\n'
+          + '[seed] لتحديدها بنفسك: SEED_ADMIN_PASSWORD=... قبل البذر.',
+        );
+      }
       const role = await client.query("SELECT role_id FROM roles WHERE name = 'مدير النظام'");
       await client.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1,$2)', [
         user.rows[0].user_id,

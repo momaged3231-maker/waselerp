@@ -21,6 +21,8 @@ env:
   # F6 — CI must boot with a secret that is not a published value, so the
   # refusal path is only exercised where it belongs.
   JWT_SECRET: ci-only-signing-secret-0123456789abcdef
+  # F7 — the seed refuses to create a published admin password; CI supplies one.
+  SEED_ADMIN_PASSWORD: ci-admin-password-not-published
 
 jobs:
   verify:

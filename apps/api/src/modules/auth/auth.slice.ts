@@ -16,6 +16,7 @@ import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { resolveJwtSecret } from '../../common/jwt-secret';
+import { hashPassword, PUBLISHED_PASSWORDS } from '../../common/password';
 import {
   AuthUser,
   CurrentUser,
@@ -442,6 +443,49 @@ export class AuthService {
       },
     );
   }
+
+  /** Minimum length for a password a user chooses for themselves. */
+  static readonly MIN_PASSWORD_LENGTH = 10;
+
+  /**
+   * F7 — change your own password. The current password must be proven, the
+   * new one has a floor of 10 characters, and the seeded/published values are
+   * refused so the old README credential cannot be replaced by the next one.
+   */
+  async changePassword(
+    user: AuthUser,
+    body: { currentPassword?: string; newPassword?: string },
+  ): Promise<{ changed: boolean }> {
+    const current = String(body?.currentPassword ?? '');
+    const next = String(body?.newPassword ?? '');
+    if (!current) throw new BadRequestException('كلمة المرور الحالية مطلوبة');
+    if (next.length < AuthService.MIN_PASSWORD_LENGTH) {
+      throw new BadRequestException(
+        `كلمة المرور الجديدة يجب أن تكون ${AuthService.MIN_PASSWORD_LENGTH} أحرف على الأقل`,
+      );
+    }
+    if (next === current) {
+      throw new BadRequestException('كلمة المرور الجديدة يجب أن تختلف عن الحالية');
+    }
+    if (PUBLISHED_PASSWORDS.has(next.toLowerCase())) {
+      throw new BadRequestException('كلمة المرور هذه منشورة في المستودع — اختر غيرها');
+    }
+
+    const row = await this.db.one<any>(
+      'SELECT user_id, password_hash, password_salt FROM users WHERE user_id = $1',
+      [user.userId],
+    );
+    if (!row || !verifyPassword(current, row.password_hash, row.password_salt)) {
+      throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة');
+    }
+
+    const { hash, salt } = hashPassword(next);
+    await this.db.query(
+      'UPDATE users SET password_hash = $2, password_salt = $3 WHERE user_id = $1',
+      [user.userId, hash, salt],
+    );
+    return { changed: true };
+  }
 }
 
 @Controller('auth')
@@ -468,6 +512,20 @@ export class AuthController {
   @Post('refresh')
   refresh(@Body() body: { refreshToken: string }) {
     return this.auth.refresh(body.refreshToken);
+  }
+
+  /**
+   * F7 — a user could not change their own password: only an administrator
+   * could reset it, so the seeded `admin123` (published in the README) had no
+   * way out of the account. Anyone signed in may change their own password
+   * here, and must prove they know the current one.
+   */
+  @Post('change-password')
+  changePassword(
+    @CurrentUser() user: AuthUser,
+    @Body() body: { currentPassword?: string; newPassword?: string },
+  ) {
+    return this.auth.changePassword(user, body);
   }
 
   @Get('me')

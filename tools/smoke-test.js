@@ -3,6 +3,10 @@ const BASE = process.env.API_BASE ?? 'http://localhost:4000/api';
 // Multi-tenant: every login targets one company schema (code `MAIN` by default).
 const COMPANY_CODE = process.env.COMPANY_CODE ?? 'MAIN';
 
+// F7 — the seed no longer sets a published password; CI and local runs pass
+// the same value to the seed (SEED_ADMIN_PASSWORD) and to this suite.
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD ?? 'admin123';
+
 let token = null;
 let branchId = null;
 // F5 — a sale left with a balance must name its customer. The suite exercises
@@ -102,13 +106,29 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
 (async () => {
   // TD-45 — close any shift left open by an earlier run before the invoice flow.
   // 1. login
-  const login = await call('POST', '/auth/login', { userName: 'admin', password: 'admin123', companyCode: COMPANY_CODE });
+  const login = await call('POST', '/auth/login', { userName: 'admin', password: ADMIN_PASSWORD, companyCode: COMPANY_CODE });
   token = login.accessToken;
   branchId = login.activeBranchId;
   check('login returns token', !!token);
   check('admin has 23 permissions', login.permissions.length >= 23, `${login.permissions.length}`);
   check('branch resolved', !!branchId, String(branchId));
   check('login resolves the company', login.tenant?.code === COMPANY_CODE.toUpperCase(), login.tenant?.code);
+
+  // F7 — a user can change their own password, and only with the current one.
+  const tempPassword = 'smoke-temp-pass-2f7';
+  const wrongCurrent = await raw('POST', '/auth/change-password', { currentPassword: 'not-the-password', newPassword: tempPassword });
+  check('F7: change-password refuses a wrong current password (401)', wrongCurrent.status === 401, String(wrongCurrent.status));
+  const shortNew = await raw('POST', '/auth/change-password', { currentPassword: ADMIN_PASSWORD, newPassword: 'short' });
+  check('F7: change-password refuses a short new password (400)', shortNew.status === 400, String(shortNew.status));
+  const publishedNew = await raw('POST', '/auth/change-password', { currentPassword: ADMIN_PASSWORD, newPassword: 'admin123' });
+  check('F7: change-password refuses a published password (400)', publishedNew.status === 400, String(publishedNew.status));
+  const changed = await raw('POST', '/auth/change-password', { currentPassword: ADMIN_PASSWORD, newPassword: tempPassword });
+  check('F7: change-password succeeds with the current password', changed.status === 200 || changed.status === 201, String(changed.status));
+  const loginTemp = await raw('POST', '/auth/login', { userName: 'admin', password: tempPassword, companyCode: COMPANY_CODE });
+  check('F7: the new password works', loginTemp.status === 200 || loginTemp.status === 201, String(loginTemp.status));
+  const restored = await raw('POST', '/auth/change-password', { currentPassword: tempPassword, newPassword: ADMIN_PASSWORD });
+  check('F7: the password can be changed back', restored.status === 200 || restored.status === 201, String(restored.status));
+  token = login.accessToken;
 
   // 2. create customer
   const party = await call('POST', '/parties', {
