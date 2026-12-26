@@ -423,6 +423,18 @@ export interface InvoicePostingInput {
    */
   grnProvisional?: number;
   /**
+   * F1 — the part of a purchase invoice's net that a GRN did NOT already
+   * receive, i.e. the goods the invoice itself brings into stock. It debits
+   * INVENTORY instead of GRNI, and PPV is measured on the matched part only.
+   */
+  matchedInvoiceValue?: number;
+  /**
+   * F1 — for a purchase return, whether the parent document actually put the
+   * goods into inventory (a GRN, or an invoice-first purchase after F1).
+   * Falls back to `parentHasGrnLinks` when absent.
+   */
+  parentDebitedInventory?: boolean;
+  /**
    * DAA-07 — for purchase returns (type 4), whether the parent purchase invoice
    * had GRN links. If false (invoice-first), the return credits GRNI instead of
    * INVENTORY, because the original invoice debited GRNI not INVENTORY.
@@ -553,9 +565,16 @@ export async function postInvoiceJournal(
     //  PPV = invoice net − matched GRN value (Dr if >0, Cr if <0).
     const invoiceNet = input.costTotal;
     const matched = Number(input.grnProvisional ?? 0);
-    const grniDebit = matched > 0 ? matched : invoiceNet;
-    const ppvAmount = round2(invoiceNet - grniDebit);
-    pushDebit(grniDebit, grni.accountId, 'GRNI — فاتورة شراء', input.partyId);
+    // F1 — the invoice's own goods-in (no GRN behind it) goes straight to
+    // inventory at the invoice price; only the quantity a GRN already
+    // received settles GRNI, so a receipt plus an invoice never counts twice.
+    const matchedInvoice = Math.min(Math.max(Number(input.matchedInvoiceValue ?? 0), 0), invoiceNet);
+    const inventoryDebit = round2(invoiceNet - matchedInvoice);
+    const ppvAmount = round2(matchedInvoice - matched);
+    if (inventoryDebit > 0.005) {
+      pushDebit(inventoryDebit, stock.accountId, 'مخزون — فاتورة شراء بلا محضر استلام');
+    }
+    if (matched > 0.005) pushDebit(matched, grni.accountId, 'GRNI — فاتورة شراء', input.partyId);
     if (ppvAmount > 0.005) pushDebit(ppvAmount, ppv.accountId, 'فروق أسعار الشراء');
     else if (ppvAmount < -0.005) pushCredit(-ppvAmount, ppv.accountId, 'فروق أسعار الشراء (دائن)');
     pushDebit(input.taxTotal, vat.accountId, 'ضريبة القيمة المضافة (مدخلات)');
@@ -597,7 +616,8 @@ export async function postInvoiceJournal(
     // DAA-07 — if parent had no GRN links (invoice-first), the original
     // purchase debited GRNI (not INVENTORY). The return must credit GRNI
     // to reverse it, not INVENTORY.
-    const useGrni = !input.parentHasGrnLinks;
+    // F1 — the return reverses whichever account the parent debited.
+    const useGrni = !(input.parentDebitedInventory ?? input.parentHasGrnLinks);
     for (const payment of paymentLines) {
       pushDebit(payment.amount, payment.glAccountId, 'استرداد');
     }

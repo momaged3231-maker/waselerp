@@ -519,6 +519,9 @@ export class SalesService {
       let partyId = dto.partyId ? Number(dto.partyId) : undefined;
       // DAA-07 — for purchase returns, whether the parent invoice has GRN links.
       let parentHasGrnLinks = false;
+      // F1 — whether the parent document actually put the goods into inventory
+      // (a GRN, or an invoice-first purchase posted after this fix).
+      let parentDebitedInventory = false;
       if (isReturn || isCreditNote) {
         if (!dto.parentInvoiceId) {
           throw new BadRequestException(isCreditNote
@@ -579,6 +582,19 @@ export class SalesService {
             [dto.parentInvoiceId],
           );
           parentHasGrnLinks = Number(links.rows[0].c) > 0;
+          parentDebitedInventory = parentHasGrnLinks;
+          if (!parentHasGrnLinks) {
+            // F1 — an invoice-first purchase now writes its own inbound stock
+            // movement, so its return reverses INVENTORY and takes the goods
+            // out. Documents posted before F1 have no such movement and keep
+            // crediting GRNI, which is what they debited.
+            const moved = await client.query<{ c: number }>(
+              `SELECT count(*)::int AS c FROM stock_movements
+                WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text`,
+              [Number(parent.invoice_id), String(parent.invoice_no)],
+            );
+            parentDebitedInventory = Number(moved.rows[0].c) > 0;
+          }
         }
 
       }
@@ -1323,6 +1339,9 @@ export class SalesService {
       // same item. grnProvisional = Σ(link.qty × receipt_line.unit_cost).
       // purchase_invoice_links records every link (partial/multiple supported).
       let grnProvisional = 0;
+      // F1 — how much of each item was already received through a GRN. The
+      // invoice adds only the rest to stock, so nothing is counted twice.
+      const grnMatchedByItem = new Map<number, number>();
       if (invoiceType === 2) {
         const links = Array.isArray(dto.receiptLinks) ? dto.receiptLinks : [];
         if (links.length) {
@@ -1331,7 +1350,7 @@ export class SalesService {
             const qty = round6(Number(link.qty ?? 0));
             if (!receiptLineId || !(qty > 0)) throw new BadRequestException('بيانات ربط الاستلام غير صحيحة');
             const rl = await client.query<any>(
-              `SELECT prl.receipt_id, prl.item_id, prl.accepted_qty, prl.unit_cost,
+              `SELECT prl.receipt_id, prl.item_id, prl.unit_id, prl.accepted_qty, prl.unit_cost,
                       pr.branch_id, pr.party_id, pr.status, pr.posting_status
                  FROM purchase_receipt_lines prl
                  JOIN purchase_receipts pr ON pr.receipt_id = prl.receipt_id
@@ -1376,13 +1395,22 @@ export class SalesService {
                 [invoiceId, row.receipt_id, receiptLineId, row.item_id, matchQty],
               );
               grnProvisional = round2(grnProvisional + round2(matchQty * Number(row.unit_cost)));
+              // F1 — receipt lines are stated in their own unit; stock is base
+              // units, so convert before deciding what the invoice still owes.
+              const matchedBase = await toBaseUnits(
+                client, Number(row.item_id), Number(row.unit_id), matchQty,
+              );
+              grnMatchedByItem.set(
+                Number(row.item_id),
+                round6((grnMatchedByItem.get(Number(row.item_id)) ?? 0) + matchedBase),
+              );
             }
           }
         } else {
           // FIFO: oldest open GRN line per invoice item, same branch + supplier.
           for (const line of computed) {
             const open = await client.query<any>(
-              `SELECT prl.line_id, prl.receipt_id, prl.item_id, prl.unit_cost, pr.posting_status,
+              `SELECT prl.line_id, prl.receipt_id, prl.item_id, prl.unit_id, prl.unit_cost, pr.posting_status,
                       prl.accepted_qty - COALESCE((SELECT SUM(pil.invoiced_qty) FROM purchase_invoice_links pil
                         WHERE pil.receipt_line_id = prl.line_id AND pil.voided_at IS NULL), 0) AS open_qty
                  FROM purchase_receipt_lines prl
@@ -1408,9 +1436,33 @@ export class SalesService {
                 [invoiceId, r.receipt_id, r.line_id, r.item_id, take],
               );
               grnProvisional = round2(grnProvisional + round2(take * Number(r.unit_cost)));
+              const matchedBase = await toBaseUnits(
+                client, Number(r.item_id), Number(r.unit_id), take,
+              );
+              grnMatchedByItem.set(
+                Number(r.item_id),
+                round6((grnMatchedByItem.get(Number(r.item_id)) ?? 0) + matchedBase),
+              );
               need = round6(need - take);
             }
           }
+        }
+      }
+
+      // F1 — spread the matched receipt quantities over the invoice lines so
+      // each line knows what part of it is already in stock.
+      const matchedQtyByLine = new Map<number, number>();
+      let purchaseMatchedValue = 0;
+      if (invoiceType === 2 && grnMatchedByItem.size) {
+        const left = new Map(grnMatchedByItem);
+        for (const line of computed) {
+          const available = left.get(Number(line.itemId)) ?? 0;
+          if (available <= 1e-6) continue;
+          const take = round6(Math.min(Number(line.baseQty), available));
+          if (take <= 1e-6) continue;
+          matchedQtyByLine.set(line.lineNumber, take);
+          left.set(Number(line.itemId), round6(available - take));
+          purchaseMatchedValue = round2(purchaseMatchedValue + round2(take * Number(line.baseUnitCost)));
         }
       }
 
@@ -1445,12 +1497,18 @@ export class SalesService {
         );
         insertedLineIds.push(Number(insertedLine.rows[0].invoice_line_id));
 
-        // B2 — purchase invoices do NOT move stock. Stock is added only by the
-        // GRN slice (B1). The invoice settles GRNI + posts PPV via the journal.
-        // DAA-07 — purchase returns on invoice-first (no GRN) also skip stock
-        // movement because the original invoice debited GRNI, not INVENTORY.
-           if (line.trackQuantity && invoiceType !== 2 && !isCreditNote
-               && !(invoiceType === 4 && !parentHasGrnLinks)) {
+        // F1 — a purchase invoice brings in the goods it was not already
+        // handed through a GRN. The receipt already added the matched
+        // quantity, so moving it again would double count; the unmatched part
+        // is the invoice's own goods-in, at the invoice price.
+        // DAA-07 — a purchase return moves stock only when the parent put the
+        // goods into inventory (a GRN, or an invoice-first purchase after F1).
+        const matchedBaseQty = matchedQtyByLine.get(line.lineNumber) ?? 0;
+        const purchaseMoveQty = invoiceType === 2 ? round6(line.baseQty - matchedBaseQty) : 0;
+        const movesOther = invoiceType !== 2 && line.trackQuantity && !isCreditNote
+          && !(invoiceType === 4 && !parentDebitedInventory);
+        const movesPurchase = invoiceType === 2 && line.trackQuantity && purchaseMoveQty > 1e-6;
+        if (!isCreditNote && (movesOther || movesPurchase)) {
           await applyMovement(client, {
             branchId: effectiveBranch,
             warehouseId: dto.warehouseId,
@@ -1459,7 +1517,7 @@ export class SalesService {
             baseUnitId: line.baseUnitId,
             moveType: TYPE_MOVE[invoiceType] ?? 'sales',
             ip,
-            quantity: isReturn ? line.goodBaseQty : line.baseQty,
+            quantity: movesPurchase ? purchaseMoveQty : (isReturn ? line.goodBaseQty : line.baseQty),
             unitCost: line.baseUnitCost,
             referenceType: 1,
             referenceId: invoiceId,
@@ -1552,7 +1610,11 @@ export class SalesService {
         costTotal,
         damagedCost: isReturn ? damagedCostTotal : 0,
         grnProvisional: invoiceType === 2 ? grnProvisional : 0,
+        // F1 — value of the invoice net that a GRN did not already cover: it
+        // debits INVENTORY (and moves stock) instead of GRNI.
+        matchedInvoiceValue: invoiceType === 2 ? purchaseMatchedValue : 0,
         parentHasGrnLinks: invoiceType === 4 ? parentHasGrnLinks : undefined,
+        parentDebitedInventory: invoiceType === 4 ? parentDebitedInventory : undefined,
         landedCostAmount: invoiceType === 4 ? landedReturnTotal : undefined,
         userId: user.userId,
         journalDate: businessDate,
@@ -1683,29 +1745,34 @@ export class SalesService {
     );
     const reverseType: Record<number, MoveType> = { 1: 'salesReturn', 2: 'purchaseReturn', 3: 'sales', 4: 'purchase' };
 
-    // Backward-compat (B2/Q2): detect whether the original invoice applied stock.
-    // stock_movements has no `source_type`; use reference_type=1 + original reference_no.
-    const stockApplied = await client.query<{ c: number }>(
-      `SELECT COUNT(*)::int AS c FROM stock_movements
-        WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text`,
+    // F1 — reverse exactly the movements this invoice wrote. An invoice-first
+    // purchase only moved the quantity no GRN had already received, so
+    // reversing the whole line quantity would take stock that never came from
+    // the invoice. Documents with no movement of their own reverse nothing.
+    const written = await client.query<any>(
+      `SELECT item_id, unit_id, move_type, quantity, unit_cost
+         FROM stock_movements
+        WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text
+        ORDER BY stock_movement_id`,
       [invoiceId, invoice.invoice_no],
     );
-    const shouldReverseStock = Number(stockApplied.rows[0].c) > 0;
-
-    for (const line of lines.rows) {
-      if (!shouldReverseStock) break;
-      const quantity = Number(line.quantity);
-      const baseQty = await toBaseUnits(client, Number(line.item_id), Number(line.unit_id), quantity);
-      const lineCost = Number(line.unit_cost) * quantity;
-      const baseUnitCost = baseQty > 0 ? lineCost / baseQty : 0;
+    // move_type holds MOVE_CODE (1 purchase, 2 sales, 3 sales return,
+    // 4 purchase return); quantity is signed, so the mirror is by code and
+    // the size is the absolute value.
+    const mirrorByCode: Record<number, MoveType> = {
+      1: 'purchaseReturn', 2: 'salesReturn', 3: 'purchase', 4: 'sales',
+    };
+    for (const row of written.rows) {
+      const movedQty = Math.abs(Number(row.quantity));
+      if (!(movedQty > 0)) continue;
       await applyMovement(client, {
         branchId: Number(invoice.branch_id),
         warehouseId: Number(invoice.warehouse_id),
-        itemId: Number(line.item_id),
-        unitId: Number(line.unit_id),
-        moveType: reverseType[invoiceType] ?? 'adjustmentOut',
-        quantity: baseQty,
-        unitCost: baseUnitCost,
+        itemId: Number(row.item_id),
+        unitId: Number(row.unit_id),
+        moveType: mirrorByCode[Number(row.move_type)] ?? reverseType[invoiceType] ?? 'adjustmentOut',
+        quantity: movedQty,
+        unitCost: Number(row.unit_cost),
         referenceType: 1,
         referenceId: invoiceId,
         referenceNo: `${invoice.invoice_no}-E`,
@@ -1944,29 +2011,31 @@ export class SalesService {
       const lines = await client.query<any>('SELECT * FROM invoice_lines WHERE invoice_id = $1', [id]);
       const reverseType: Record<number, MoveType> = { 1: 'salesReturn', 2: 'purchaseReturn', 3: 'sales', 4: 'purchase' };
 
-      // Backward-compat (B2/Q2): only reverse stock if the original invoice applied it.
-      const stockApplied = await client.query<{ c: number }>(
-        `SELECT COUNT(*)::int AS c FROM stock_movements
-          WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text`,
+      // F1 — reverse exactly the movements this invoice wrote: an invoice-first
+      // purchase only moved the quantity no receipt had already brought in, so
+      // reversing the whole line quantity would take stock that never came from
+      // it. Documents with no movement of their own reverse nothing.
+      const writtenMovements = await client.query<any>(
+        `SELECT item_id, unit_id, move_type, quantity, unit_cost
+           FROM stock_movements
+          WHERE reference_type = 1 AND reference_id = $1::bigint AND reference_no = $2::text
+          ORDER BY stock_movement_id`,
         [id, header.invoice_no],
       );
-      const shouldReverseStock = Number(stockApplied.rows[0].c) > 0;
-
-      for (const line of lines.rows) {
-        if (!shouldReverseStock) break;
-        const quantity = Number(line.quantity);
-        const baseQty = await toBaseUnits(client, Number(line.item_id), Number(line.unit_id), quantity);
-        const lineCost = Number(line.unit_cost) * quantity;
-        const baseUnitCost = baseQty > 0 ? lineCost / baseQty : 0;
-
+      const mirrorByCode: Record<number, MoveType> = {
+        1: 'purchaseReturn', 2: 'salesReturn', 3: 'purchase', 4: 'sales',
+      };
+      for (const row of writtenMovements.rows) {
+        const movedQty = Math.abs(Number(row.quantity));
+        if (!(movedQty > 0)) continue;
         await applyMovement(client, {
           branchId: Number(header.branch_id),
           warehouseId: Number(header.warehouse_id),
-          itemId: Number(line.item_id),
-          unitId: Number(line.unit_id),
-          moveType: reverseType[invoiceType] ?? 'adjustmentOut',
-          quantity: baseQty,
-          unitCost: baseUnitCost,
+          itemId: Number(row.item_id),
+          unitId: Number(row.unit_id),
+          moveType: mirrorByCode[Number(row.move_type)] ?? reverseType[invoiceType] ?? 'adjustmentOut',
+          quantity: movedQty,
+          unitCost: Number(row.unit_cost),
           referenceType: 1,
           referenceId: id,
           referenceNo: `${header.invoice_no}-C`,
