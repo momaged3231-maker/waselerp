@@ -18,7 +18,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const SERVER_BASE = (process.env.WASEL_SERVER_BASE ?? 'http://localhost:4000/api').replace(/\/+$/, '');
-const AGENT_SECRET = process.env.WASEL_AGENT_SECRET ?? 'wasel-agent-secret-2026';
+// F10 — no default: the server refuses a published secret, so the agent must
+// be configured with the same private value the API was given.
+const AGENT_SECRET = String(process.env.WASEL_AGENT_SECRET ?? '').trim();
+if (!AGENT_SECRET) {
+  console.warn('[agent] WASEL_AGENT_SECRET غير مضبوط — لن يقبل الخادم تسجيل هذا الوكيل. اضبط نفس السرّ الموجود على الخادم.');
+}
 const AGENT_TOKEN = process.env.WASEL_AGENT_TOKEN ?? 'wasel-local-agent';
 const CONFIG_PATH = path.join(__dirname, 'agent-config.json');
 const CLOUD_STATE_PATH = path.join(__dirname, 'agent-cloud.json');

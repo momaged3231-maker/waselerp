@@ -5,7 +5,14 @@ import {
 import { DatabaseService } from '../../common/database/database.service';
 import { AuthUser, CurrentUser, Public, RequirePermissions } from '../../common/security';
 
-const AGENT_SECRET = process.env.WASEL_AGENT_SECRET ?? 'wasel-agent-secret-2026';
+/**
+ * F10 — the registration secret used to be written in the repository, so
+ * anyone who could read the code could register a print agent and poll that
+ * company's print jobs. It is now per-installation and has no default: an
+ * unconfigured server refuses every registration instead of accepting the
+ * published value.
+ */
+const AGENT_SECRET = String(process.env.WASEL_AGENT_SECRET ?? '').trim();
 
 function agentToken(req: any): string {
   return String(req?.headers?.['x-agent-token'] ?? '').trim();
@@ -17,6 +24,11 @@ export class PrintAgentsService {
 
   // ---- Agent registration / heartbeat (called by the print agent) ----
   async register(body: any, req: any) {
+    if (!AGENT_SECRET) {
+      throw new UnauthorizedException(
+        'WASEL_AGENT_SECRET غير مضبوط على الخادم — تسجيل وكلاء الطباعة معطّل حتى يُضبط سرّ خاص بهذه النسخة',
+      );
+    }
     const secret = String(req?.headers?.['x-agent-secret'] ?? '').trim();
     if (secret !== AGENT_SECRET) throw new UnauthorizedException('invalid agent secret');
     const agentUid = String(body?.agentUid ?? '').trim();

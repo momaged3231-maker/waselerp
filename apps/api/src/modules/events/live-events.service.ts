@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { EventEmitter } from 'node:events';
+import { DatabaseService } from '../../common/database/database.service';
 
 export type LiveEventType =
   | 'stock.changed'
@@ -9,6 +10,13 @@ export type LiveEventType =
 
 export interface LiveEvent {
   type: LiveEventType;
+  /**
+   * F10 — the company this event belongs to. The bus is one process-wide
+   * emitter, so without this an event published for one company reached every
+   * connected company: a second company's dashboard received another
+   * company's invoice number and items.
+   */
+  tenantId?: number | null;
   branchId?: number | null;
   warehouseId?: number | null;
   itemIds?: number[];
@@ -25,12 +33,23 @@ export interface LiveEvent {
 export class LiveEventsService {
   private readonly emitter = new EventEmitter();
 
-  constructor() {
+  constructor(private readonly db?: DatabaseService) {
     this.emitter.setMaxListeners(0);
   }
 
-  publish(event: Omit<LiveEvent, 'at'>) {
-    const payload: LiveEvent = { ...event, at: new Date().toISOString() };
+  /** The company of the current async flow, stamped on every event it publishes. */
+  private currentTenantId(): number | null {
+    const scope = this.db?.currentTenant() ?? null;
+    if (!scope || scope.isPlatform) return null;
+    return scope.tenantId ?? null;
+  }
+
+  publish(event: Omit<LiveEvent, 'at' | 'tenantId'>) {
+    const payload: LiveEvent = {
+      ...event,
+      tenantId: this.currentTenantId(),
+      at: new Date().toISOString(),
+    };
     this.emitter.emit('live', payload);
   }
 

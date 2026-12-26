@@ -27,7 +27,12 @@ export class EventsController {
     write({ type: 'connected', branchId: user.defaultBranchId, at: new Date().toISOString() });
 
     const unsubscribe = this.live.subscribe((event) => {
-      // a branch only listens to its own scope unless it has access to all
+      // F10 — the stream is scoped to the subscriber's company first: the bus
+      // is shared by every company in the process, so a branch filter alone
+      // let another company's invoice reach this connection.
+      if (event.tenantId != null && event.tenantId !== user.tenantId) return;
+      if (event.tenantId == null && user.tenantId != null) return;
+      // then a branch only listens to its own scope unless it has access to all
       if (event.branchId && user.branchIds.length && !user.branchIds.includes(event.branchId)) return;
       write(event);
     });
