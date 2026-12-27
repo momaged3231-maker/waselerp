@@ -46,7 +46,9 @@ export default function RestaurantPage() {
     tableId: 0, guestCount: 1, lines: [],
   });
 
-  const canManage = can('pos.operate');
+  // Configuration (tables, halls, modifiers, service charge) is items.manage on the API;
+  // a cashier keeps the operational tabs and must not see these controls.
+  const canManage = can('items.manage');
 
   async function load() {
     const profileId = Number(localStorage.getItem('wasel-print-profile'));
@@ -410,7 +412,7 @@ export default function RestaurantPage() {
         {!hideHall && <button className={tab === 'tables' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('tables')}>الطاولات</button>}
         {!hideHall && <button className={tab === 'orders' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('orders')}>طلبات الطاولات</button>}
         <button className={tab === 'kitchen' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('kitchen')}>شاشة المطبخ</button>
-        <button className={tab === 'setup' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('setup')}>إعداد المطعم</button>
+        {canManage && <button className={tab === 'setup' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('setup')}>إعداد المطعم</button>}
       </div>
       {hideHall && (
         <div className="card p-3 mb-4 border-amber-200 bg-amber-50 text-amber-800 text-xs leading-6">
