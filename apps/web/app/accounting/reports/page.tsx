@@ -13,11 +13,16 @@ export default function AccountingReportsPage() {
   const { can } = useSession();
   const [tab, setTab] = useState<Tab>('trial');
   // Deep link: /accounting/reports?tab=recon opens the reconciliation view.
+  // `reconciliation` is accepted as well: that is the endpoint's own name and the
+  // one people paste into a link, and silently landing on the trial balance read
+  // as a broken link.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const wanted = new URLSearchParams(window.location.search).get('tab');
+    const alias: Record<string, Tab> = { reconciliation: 'recon' };
+    const resolved = wanted ? (alias[wanted] ?? (wanted as Tab)) : null;
     const allowed: Tab[] = ['trial', 'pnl', 'balance', 'ledger', 'tax', 'cost', 'recon'];
-    if (wanted && (allowed as string[]).includes(wanted)) setTab(wanted as Tab);
+    if (resolved && (allowed as string[]).includes(resolved)) setTab(resolved);
   }, []);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
