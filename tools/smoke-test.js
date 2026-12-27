@@ -490,6 +490,46 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   }, accountant.accessToken);
   check('accountant cannot sell', accountantSell.status === 403, String(accountantSell.status));
 
+  // 20b. F3 — the permissions the audit found missing on four seeded roles.
+  const storekeeperId = await createUser('storekeeper', 'StoreKeeper');
+  check('storekeeper test user created', !!storekeeperId);
+  const storekeeper = await loginAs(`storekeeper_${stamp}`, testPassword);
+
+  const keeperOrders = await raw('GET', '/orders?limit=5', null, storekeeper.accessToken);
+  check('F3 storekeeper can list purchase orders', keeperOrders.ok, String(keeperOrders.status));
+  const keeperParties = await raw('GET', '/parties?type=2&pageSize=5', null, storekeeper.accessToken);
+  check('F3 storekeeper can list suppliers', keeperParties.ok, String(keeperParties.status));
+  const keeperEmployees = await raw('GET', '/hr/employees', null, storekeeper.accessToken);
+  check('F3 storekeeper can list employees for a stock count', keeperEmployees.ok, String(keeperEmployees.status));
+  // The list endpoint is shared, but a store keeper may only see purchase documents:
+  // allowedTypes() narrows the result, so the guard passes and the rows stay purchases.
+  const keeperInvoices = await raw('GET', '/sales/invoices?pageSize=20', null, storekeeper.accessToken);
+  const keeperTypes = (keeperInvoices.data?.items ?? []).map((row) => Number(row.invoiceType));
+  check('F3 storekeeper sees purchase documents only',
+    keeperInvoices.ok && keeperTypes.every((t) => t === 2 || t === 4), JSON.stringify(keeperTypes.slice(0, 5)));
+
+  const cashierTopItems = await raw('GET', '/reports/top-items', null, cashier.accessToken);
+  check('F3 cashier dashboard: top items', cashierTopItems.ok, String(cashierTopItems.status));
+  const cashierByHour = await raw('GET', '/reports/sales-by-hour', null, cashier.accessToken);
+  check('F3 cashier dashboard: sales by hour', cashierByHour.ok, String(cashierByHour.status));
+  const cashierLowStock = await raw('GET', '/inventory/balances?lowStock=true', null, cashier.accessToken);
+  check('F3 cashier dashboard: low stock', cashierLowStock.ok, String(cashierLowStock.status));
+  const cashierReorder = await raw('GET', '/inventory/reorder-alerts', null, cashier.accessToken);
+  check('F3 cashier shell: reorder alerts', cashierReorder.ok, String(cashierReorder.status));
+  const cashierAdvances = await raw('GET', '/sales/customer-advances?pageSize=5', null, cashier.accessToken);
+  check('F3 cashier can read customer advances', cashierAdvances.ok, String(cashierAdvances.status));
+
+  // Guard-only check: an empty body fails validation (400) but would be 403 if
+  // cash.manage were missing. Nothing is created, so later shift steps stay clean.
+  const repCash = await raw('POST', '/treasury/transactions', {}, rep.accessToken);
+  check('F3 sales rep passes the cash-transaction guard', repCash.status !== 403, String(repCash.status));
+
+  const accountantZatca = await raw('POST', `/zatca/invoices/${cashierSale.data.invoiceId}/generate`, {}, accountant.accessToken);
+  check('F3 accountant reaches the e-invoice endpoint', accountantZatca.status !== 403, String(accountantZatca.status));
+
+  const keeperConvert = await raw('POST', '/orders/999999/convert', {}, storekeeper.accessToken);
+  check('F3 storekeeper passes the convert guard', keeperConvert.status !== 403, String(keeperConvert.status));
+
   // 21. P0 — server side discount cap
   const discountBlocked = await raw('POST', '/sales/invoices', {
     invoiceType: 1, branchId, warehouseId, paymentType: 1, paidAmount: 0, discountPct: 20,

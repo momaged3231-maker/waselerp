@@ -1,0 +1,77 @@
+/*
+ * F3 — front-end wiring regression test.
+ *
+ * The audit found six calls from the web app that hit routes the API does not
+ * serve (404 at runtime, invisible in a type-check). Each one is pinned here by
+ * the exact request the screen must make, so a later edit that reintroduces the
+ * dead path fails this test instead of failing silently in the browser.
+ *
+ * Static on purpose: it needs no database and no running API, so it runs in CI
+ * before anything is provisioned.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+
+const results = [];
+function check(name, ok, extra = '') {
+  results.push({ name, ok: !!ok });
+  console.log(`${ok ? '✅' : '❌'} ${name}${extra ? ' — ' + extra : ''}`);
+}
+function has(file, needle) {
+  return read(file).includes(needle);
+}
+
+const documents = 'apps/web/app/documents/page.tsx';
+check('shipment convert/release call /orders, not /shipments',
+  has(documents, 'apiFetch(`/orders/${id}/${action}`') && !has(documents, 'apiFetch(`/shipments/${id}/${action}`'));
+check('release-expired-reservations calls the admin job route',
+  has(documents, "apiFetch('/admin/jobs/release-expired-reservations'") &&
+  !has(documents, "apiFetch('/shipments/release-expired-reservations'"));
+
+const stocktakes = 'apps/web/app/inventory/stocktakes/page.tsx';
+check('stocktakes load warehouses from /catalog/warehouses',
+  has(stocktakes, "apiFetch<any>('/catalog/warehouses')") && !has(stocktakes, "apiFetch<any>('/warehouses')"));
+
+const creditNotes = 'apps/web/app/purchases/credit-notes/page.tsx';
+check('credit notes read purchase invoices from /purchases/invoices',
+  has(creditNotes, '`/purchases/invoices?partyId=${pid}') && !has(creditNotes, '`/invoices?partyId='));
+check('credit notes read the camelCase invoice fields',
+  has(creditNotes, 'i.invoiceId') && has(creditNotes, 'i.totalAmount') && !has(creditNotes, 'i.invoice_id'));
+
+const advances = 'apps/web/app/sales/customer-advances/page.tsx';
+check('customer advances read sales invoices from /sales/invoices',
+  has(advances, '`/sales/invoices?partyId=${d.partyId}') && !has(advances, '`/invoices?partyId='));
+check('customer advances read the camelCase invoice fields',
+  has(advances, 'x.paidAmount') && has(advances, 'x.totalAmount') &&
+  !has(advances, 'x.paid_amount') && !has(advances, 'i.invoice_id'));
+
+const restaurant = 'apps/web/app/restaurant/page.tsx';
+check('restaurant setup is gated on items.manage (the API permission for it)',
+  has(restaurant, "const canManage = can('items.manage')") && has(restaurant, "{canManage && <button className={tab === 'setup'"));
+
+// No screen may reach for the two paths that never existed on the API.
+const webApp = path.join(root, 'apps/web/app');
+const offenders = [];
+function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walk(full);
+    else if (/\.tsx?$/.test(entry.name)) {
+      const src = fs.readFileSync(full, 'utf8');
+      if (/apiFetch(<[^>]*>)?\(\s*['"`]\/warehouses['"`?]/.test(src)) offenders.push(`${path.relative(root, full)}: /warehouses`);
+      if (/apiFetch(<[^>]*>)?\(\s*['"`]\/invoices\?/.test(src)) offenders.push(`${path.relative(root, full)}: /invoices?`);
+    }
+  }
+}
+walk(webApp);
+check('no screen calls the non-existent /warehouses or /invoices paths', offenders.length === 0, offenders.join(', '));
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} wiring checks passed`);
+if (failed.length) {
+  console.error('FAILED:\n' + failed.map((f) => ' - ' + f.name).join('\n'));
+  process.exit(1);
+}
