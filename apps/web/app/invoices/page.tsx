@@ -25,6 +25,9 @@ export default function InvoicesPage() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [detail, setDetail] = useState<any>(null);
+  const [match, setMatch] = useState<any>(null);
+  const [matchBusy, setMatchBusy] = useState(false);
+  const [matchError, setMatchError] = useState('');
   const [editing, setEditing] = useState(false);
   const [editLines, setEditLines] = useState<any[]>([]);
   const [editError, setEditError] = useState('');
@@ -104,6 +107,17 @@ export default function InvoicesPage() {
       await load();
     } catch (error: any) {
       setEditError(error?.message ?? 'تعذر حفظ التعديل');
+    }
+  }
+
+  async function loadMatch(id: number) {
+    setMatchError(''); setMatchBusy(true);
+    try {
+      setMatch(await apiFetch(`/purchases/invoices/${id}/match`));
+    } catch (e: any) {
+      setMatchError(e?.message ?? 'تعذر تحميل المطابقة');
+    } finally {
+      setMatchBusy(false);
     }
   }
 
@@ -278,6 +292,12 @@ export default function InvoicesPage() {
                   <button className="btn-soft" data-testid="inv-edit" onClick={() => setEditing(true)}>تعديل</button>
                 )}
                 <button className="btn-soft" data-testid="new-credit-note" onClick={() => setCreditNote(detail)}>إشعار دائن</button>
+                {detail.header.invoiceType === 2 && (
+                  <button className="btn-soft" data-testid="inv-match" disabled={matchBusy}
+                    onClick={() => loadMatch(Number(detail.header.invoiceId))}>
+                    {matchBusy ? 'جارٍ التحميل…' : 'المطابقة الثلاثية'}
+                  </button>
+                )}
                 {detail.header.invoiceType === 2 && <button className="btn-soft" data-testid="new-exception" onClick={() => setExceptionFor(Number(detail.header.invoiceId))}>استثناء مطابقة</button>}
                 <button className="btn-soft" onClick={() => setDetail(null)}>إغلاق</button>
               </div>
@@ -292,6 +312,48 @@ export default function InvoicesPage() {
                 <div className="flex gap-2 mt-2">
                   <button className="btn-primary" data-testid="inv-cancel-yes" disabled={cancelBusy} onClick={cancelInvoice}>{cancelBusy ? 'جارٍ الإلغاء…' : 'نعم، إلغاء الفاتورة'}</button>
                   <button className="btn-soft" onClick={() => setConfirmCancel(false)}>رجوع</button>
+                </div>
+              </div>
+            )}
+
+            {matchError && <div className="text-sm text-rose-600 mb-2" data-testid="inv-match-error">{matchError}</div>}
+
+            {match && (
+              <div className="mb-3 rounded-xl border border-slate-200 p-3" data-testid="inv-match-panel">
+                <div className="flex flex-wrap items-center gap-2 mb-2">
+                  <span className="font-bold text-sm">المطابقة الثلاثية — {match.invoiceNo}</span>
+                  <span className="badge bg-slate-100 text-slate-700">أسطر: {match.summary?.totalLines ?? 0}</span>
+                  <span className="badge bg-emerald-50 text-emerald-700">مطابق: {match.summary?.matched ?? 0}</span>
+                  {(match.summary?.qtyOver ?? 0) > 0 && <span className="badge bg-rose-50 text-rose-700">كمية زائدة: {match.summary.qtyOver}</span>}
+                  {(match.summary?.priceOver ?? 0) > 0 && <span className="badge bg-amber-50 text-amber-700">سعر أعلى: {match.summary.priceOver}</span>}
+                  {(match.summary?.noReceipt ?? 0) > 0 && <span className="badge bg-slate-100 text-slate-700">بلا استلام: {match.summary.noReceipt}</span>}
+                  <div className="flex-1" />
+                  <button className="text-xs text-slate-500" onClick={() => setMatch(null)}>إغلاق المطابقة</button>
+                </div>
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>#</th><th>الصنف</th><th>أمر الشراء</th><th>الاستلام</th><th>كمية الفاتورة</th><th>الكمية المستلمة</th><th>سعر الفاتورة</th><th>تكلفة الاستلام</th><th>فرق الكمية</th><th>فرق السعر</th><th>الحالة</th></tr></thead>
+                    <tbody>
+                      {(match.lines ?? []).map((line: any) => (
+                        <tr key={line.invoiceLineId}>
+                          <td className="text-xs">{line.lineNumber}</td>
+                          <td className="text-xs">{line.itemCode}</td>
+                          <td className="font-mono text-xs">{line.poLine?.orderNo ?? '—'}</td>
+                          <td className="font-mono text-xs">{line.grnLine?.receiptNo ?? '—'}</td>
+                          <td className="text-xs">{Number(line.invoiceLine?.qty ?? 0).toFixed(2)}</td>
+                          <td className="text-xs">{Number(line.grnLine?.acceptedQty ?? 0).toFixed(2)}</td>
+                          <td className="text-xs">{formatMoney(line.invoiceLine?.price ?? 0)}</td>
+                          <td className="text-xs">{line.grnLine ? formatMoney(line.grnLine.unitCost) : '—'}</td>
+                          <td className={`text-xs ${Math.abs(Number(line.qtyVariance)) > 0.000001 ? 'text-rose-600 font-bold' : ''}`}>{Number(line.qtyVariance).toFixed(2)}</td>
+                          <td className={`text-xs ${line.priceOver ? 'text-amber-600 font-bold' : ''}`}>{formatMoney(line.priceVariance)}</td>
+                          <td className="text-xs">
+                            {line.status === 'matched' ? 'مطابق' : line.status === 'qty_over' ? 'كمية زائدة' : 'بلا استلام'}
+                          </td>
+                        </tr>
+                      ))}
+                      {(match.lines ?? []).length === 0 && <tr><td colSpan={11} className="text-center text-slate-400 py-6">لا توجد أسطر</td></tr>}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}
