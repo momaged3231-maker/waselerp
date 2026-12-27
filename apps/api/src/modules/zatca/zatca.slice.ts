@@ -3,7 +3,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../../common/database/database.service';
-import { AuthUser, CurrentUser, RequirePermissions } from '../../common/security';
+import { AuthUser, CurrentUser, RequirePermissions, RequireAnyPermission } from '../../common/security';
 import { buildInvoiceXml, ZatcaInvoiceLine } from './zatca-xml';
 import {
   buildQrPayload, buildSimplifiedQrPayload, computeCryptographicStamp, qrToPngBase64, ZatcaConfigRow,
@@ -312,13 +312,14 @@ export class ZatcaController {
     return this.service.getDocument(invoiceId);
   }
 
-  @RequirePermissions('sales.manage')
+  // F3 — the accountant issues the e-invoice; sales.manage is not their permission.
+  @RequireAnyPermission('sales.manage', 'accounting.manage')
   @Post('invoices/:invoiceId/generate')
   generate(@Param('invoiceId', ParseIntPipe) invoiceId: number, @Body() body: { invoiceType?: 1 | 2 }) {
     return this.service.generate(invoiceId, body ?? {});
   }
 
-  @RequirePermissions('sales.manage')
+  @RequireAnyPermission('sales.manage', 'accounting.manage')
   @Post('invoices/:invoiceId/submit')
   submit(@Param('invoiceId', ParseIntPipe) invoiceId: number) {
     return this.service.submit(invoiceId);

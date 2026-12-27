@@ -92,15 +92,15 @@ export const ROLES: { name: string; nameEn: string; codes: string[] }[] = [
       'attachments.view', 'attachments.manage', 'crm.view', 'transfer.interbranch.view'],
   },
   {
-    name: 'كاشير', nameEn: 'Cashier', codes: ['dashboard.view', 'items.view', 'parties.view', 'sales.view', 'pos.operate', 'cash.view', 'cash.manage',
+    name: 'كاشير', nameEn: 'Cashier', codes: ['dashboard.view', 'items.view', 'parties.view', 'sales.view', 'stock.view', 'pos.operate', 'cash.view', 'cash.manage',
       'attachments.view', 'attachments.manage'],
   },
   {
-    name: 'مندوب مبيعات', nameEn: 'SalesRep', codes: ['dashboard.view', 'items.view', 'parties.view', 'sales.view', 'sales.manage', 'stock.view', 'cash.view',
+    name: 'مندوب مبيعات', nameEn: 'SalesRep', codes: ['dashboard.view', 'items.view', 'parties.view', 'sales.view', 'sales.manage', 'stock.view', 'cash.view', 'cash.manage',
       'attachments.view', 'attachments.manage', 'crm.view', 'crm.manage'],
   },
   {
-    name: 'أمين مخزن', nameEn: 'StoreKeeper', codes: ['dashboard.view', 'items.view', 'items.manage', 'stock.view', 'stock.manage',
+    name: 'أمين مخزن', nameEn: 'StoreKeeper', codes: ['dashboard.view', 'items.view', 'items.manage', 'parties.view', 'stock.view', 'stock.manage',
       'purchases.view', 'purchases.manage', 'purchases.receive', 'purchases.approve_po', 'attachments.view', 'attachments.manage', 'assets.view',
       'transfer.interbranch.view', 'transfer.interbranch.manage'],
   },

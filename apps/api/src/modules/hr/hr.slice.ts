@@ -8,7 +8,7 @@ import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
 import { logActivity } from '../../common/audit';
 import { cashAccountGlId, postJournal, requireMapping } from '../../common/posting';
-import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
+import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions, RequireAnyPermission } from '../../common/security';
 
 const round2 = (value: number) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
@@ -1710,7 +1710,8 @@ export class HrController {
   @RequirePermissions('hr.manage')
   @Delete('departments/:id') removeDepartment(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser, @CurrentBranch() branchId: number, @Req() req: Request) { return this.service.removeDepartment(id, branchId, user, req.ip ?? req.socket?.remoteAddress ?? 'unknown'); }
 
-  @RequirePermissions('hr.view')
+  // F3 — stock counts pick the employee who did the count; stock.manage is enough to read the list.
+  @RequireAnyPermission('hr.view', 'stock.manage')
   @Get('employees') listEmployees(@CurrentBranch() branchId: number, @Query('search') search: string) { return this.service.listEmployees(branchId, search); }
   @RequirePermissions('hr.view')
   @Get('employees/:id') getEmployee(@Param('id', ParseIntPipe) id: number) { return this.service.getEmployee(id); }
