@@ -20,15 +20,15 @@ const TYPES = [
 export default function InvoicesPage() {
   const [rows, setRows] = useState<any[]>([]);
   const [totals, setTotals] = useState<any>(null);
-  const [type, setType] = useState(1);
-  // Deep link: /invoices?type=3 opens the sales-return view.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // Deep link: /invoices?type=3 opens the sales-return view. Read it into the
+  // initial state, not in an effect: an effect runs after the first load and
+  // only moved the dropdown while the table still listed every invoice.
+  const [type, setType] = useState<number>(() => {
+    if (typeof window === 'undefined') return 1;
     const raw = new URLSearchParams(window.location.search).get('type');
-    if (raw === null) return;
     const parsed = Number(raw);
-    if (TYPES.some((row) => row.value === parsed)) setType(parsed);
-  }, []);
+    return raw !== null && TYPES.some((row) => row.value === parsed) ? parsed : 1;
+  });
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
