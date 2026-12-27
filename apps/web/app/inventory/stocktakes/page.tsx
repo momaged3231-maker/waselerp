@@ -40,7 +40,7 @@ export default function StocktakesPage() {
 
   useEffect(() => {
     Promise.all([
-      apiFetch<any>('/warehouses'),
+      apiFetch<any>('/catalog/warehouses'),
       apiFetch<any>('/hr/employees'),
     ]).then(([w, e]) => {
       setWarehouses(Array.isArray(w) ? w : (w?.items ?? []));
