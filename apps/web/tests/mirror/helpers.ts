@@ -70,11 +70,11 @@ export async function loginViaUI(
   await page.getByLabel('كود الشركة').fill(code);
   await page.getByRole('button', { name: 'تسجيل الدخول' }).click();
   const branchPicker = page.getByText('اختر الفرع الذي تريد العمل عليه');
-  await expect(branchPicker.or(page.getByText('لوحة المعلومات'))).toBeVisible({ timeout: 20_000 });
+  await expect(branchPicker.or(page.getByRole('heading', { name: 'لوحة المعلومات' }))).toBeVisible({ timeout: 20_000 });
   if (await branchPicker.isVisible()) {
     await page.getByRole('button').filter({ hasText: /MAIN|الفرع الرئيسي/ }).first().click();
   }
-  await expect(page.getByText('لوحة المعلومات')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('heading', { name: 'لوحة المعلومات' })).toBeVisible({ timeout: 30_000 });
 }
 
 /** Puts a session in localStorage before the app loads (fast setup). */

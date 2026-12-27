@@ -26,7 +26,7 @@ for (const code of codes) {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await loginViaUI(page, { code, userName: 'admin', password });
-    await expect(page.getByText('لوحة المعلومات')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'لوحة المعلومات' })).toBeVisible();
     await expect(page.getByText(session.tenant.name).first()).toBeVisible();
 
     // The numbers the UI displays must match the API's own answer.

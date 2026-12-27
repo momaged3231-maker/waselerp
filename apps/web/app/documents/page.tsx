@@ -23,6 +23,13 @@ export default function DocumentsPage() {
   const { can } = useSession();
   const timeZone = useDisplayTimezone();
   const [tab, setTab] = useState<Tab>('quotations');
+  // Deep link: /documents?tab=orders opens the orders view.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    const allowed: Tab[] = ['quotations', 'orders', 'shipments'];
+    if (wanted && (allowed as string[]).includes(wanted)) setTab(wanted as Tab);
+  }, []);
   const [rows, setRows] = useState<any[]>([]);
   const [parties, setParties] = useState<any[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
