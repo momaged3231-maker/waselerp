@@ -59,6 +59,10 @@ check('accounting reports screen exposes the reconciliation tab',
 check('sales returns and credit-note reports have a tab',
   has('apps/web/app/reports/page.tsx', '/sales/reports/returns') &&
   has('apps/web/app/reports/page.tsx', '/sales/reports/credit-notes'));
+check('three-way match is reachable from the invoice detail',
+  has('apps/web/app/invoices/page.tsx', '/purchases/invoices/${id}/match'));
+check('GRNI aging report has a tab',
+  has('apps/web/app/reports/page.tsx', '/purchases/reports/grni-aging'));
 check('party form sets the payment terms the invoice due date reads',
   has('apps/web/components/screens/PartiesScreen.tsx', 'paymentTermsDays'));
 

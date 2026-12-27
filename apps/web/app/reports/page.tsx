@@ -8,7 +8,7 @@ import { downloadBase64File, downloadCsv, printPage } from '@/lib/export';
 const XLSX_TABS = ['sales', 'items', 'stock', 'parties', 'cash', 'reorder', 'aging', 'commissions'];
 
 export default function ReportsPage() {
-  const [tab, setTab] = useState<'sales' | 'items' | 'stock' | 'parties' | 'cash' | 'reorder' | 'aging' | 'commissions' | 'pivot' | 'returns' | 'creditNotes'>('sales');
+  const [tab, setTab] = useState<'sales' | 'items' | 'stock' | 'parties' | 'cash' | 'reorder' | 'aging' | 'commissions' | 'pivot' | 'returns' | 'creditNotes' | 'grni'>('sales');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [groupBy, setGroupBy] = useState('day');
@@ -37,10 +37,12 @@ export default function ReportsPage() {
       commissions: '/reports/commissions',
       returns: '/sales/reports/returns',
       creditNotes: '/sales/reports/credit-notes',
+      grni: '/purchases/reports/grni-aging',
     };
-    // The sales return/credit-note reports answer { items }, the others answer an array.
+    // The sales return/credit-note reports answer { items }, the others answer an array,
+    // and the GRNI aging answers a bucket object the screen renders as a whole.
     const result = await apiFetch<any>(`${endpoint[tab]}?${query.toString()}`);
-    setData(Array.isArray(result) ? result : (result?.items ?? []));
+    setData(tab === 'grni' ? result : (Array.isArray(result) ? result : (result?.items ?? [])));
   }
 
   useEffect(() => { load(); }, [tab, from, to, groupBy]);
@@ -70,6 +72,7 @@ export default function ReportsPage() {
           ['parties', 'أرصدة العملاء والموردين'], ['cash', 'حركة الخزينة'],
           ['reorder', 'حد الطلب'], ['aging', 'أعمار الديون'], ['commissions', 'عمولات المندوبين'],
           ['pivot', 'جدول محوري'], ['returns', 'مرتجع المبيعات'], ['creditNotes', 'إشعارات دائنة للمبيعات'],
+          ['grni', 'بضاعة مستلمة غير مفوترة (GRNI)'],
         ] as const).map(([key, label]) => (
           <button key={key} onClick={() => setTab(key)} className={tab === key ? 'btn-primary' : 'btn-soft'}>{label}</button>
         ))}
@@ -138,6 +141,60 @@ export default function ReportsPage() {
                 {(!data || data.length === 0) && <tr><td colSpan={5} className="text-center text-slate-400 py-8">لا توجد بيانات</td></tr>}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {tab === 'grni' && (
+          <div className="p-3 space-y-3">
+            {data?.warning && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm p-3">
+                {data.warningMessage ?? 'يوجد بضاعة مستلمة غير مفوترة تجاوزت حد التنبيه'}
+              </div>
+            )}
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-500">حتى {data?.asOf} · حد التنبيه {data?.alertDays} يوم</span>
+              <button className="btn-soft" onClick={() => downloadCsv('grni-aging', (data?.rows ?? []).map((row: any) => ({
+                'المخزن': row.branchId, 'محضر الاستلام': row.receiptId, 'الصنف': row.itemId,
+                'الكمية المفتوحة': row.openQty, 'القيمة': row.openValue, 'تاريخ الاستلام': String(row.receiptDate ?? '').slice(0, 10),
+                'العمر (يوم)': row.ageDays, 'الفئة': row.bucket,
+              })))}>تصدير CSV</button>
+            </div>
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>الفئة العمرية</th><th>عدد الأسطر</th><th>الكمية</th><th>القيمة</th><th>تنبيه</th></tr></thead>
+                <tbody>
+                  {(data?.buckets ?? []).map((row: any) => (
+                    <tr key={row.bucket}>
+                      <td className="text-xs font-semibold">{row.bucket}</td>
+                      <td className="text-xs">{row.lines}</td>
+                      <td className="text-xs">{Number(row.qty ?? 0).toFixed(2)}</td>
+                      <td className="text-xs font-bold">{formatMoney(row.value)}</td>
+                      <td className="text-xs">{row.warning ? 'تجاوز الحد' : '—'}</td>
+                    </tr>
+                  ))}
+                  {(data?.buckets ?? []).length === 0 && <tr><td colSpan={5} className="text-center text-slate-400 py-8">لا توجد بضاعة معلّقة</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>محضر الاستلام</th><th>الصنف</th><th>الكمية المفتوحة</th><th>القيمة</th><th>تاريخ الاستلام</th><th>العمر</th><th>الفئة</th></tr></thead>
+                <tbody>
+                  {(data?.rows ?? []).map((row: any, index: number) => (
+                    <tr key={index}>
+                      <td className="font-mono text-xs">{row.receiptId}</td>
+                      <td className="text-xs">{row.itemId}</td>
+                      <td className="text-xs">{Number(row.openQty ?? 0).toFixed(2)}</td>
+                      <td className="text-xs font-bold">{formatMoney(row.openValue)}</td>
+                      <td className="text-xs">{String(row.receiptDate ?? '').slice(0, 10)}</td>
+                      <td className="text-xs">{row.ageDays}</td>
+                      <td className="text-xs">{row.bucket}</td>
+                    </tr>
+                  ))}
+                  {(data?.rows ?? []).length === 0 && <tr><td colSpan={7} className="text-center text-slate-400 py-8">لا توجد أسطر مفتوحة</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
