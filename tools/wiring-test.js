@@ -52,6 +52,13 @@ const restaurant = 'apps/web/app/restaurant/page.tsx';
 check('restaurant setup is gated on items.manage (the API permission for it)',
   has(restaurant, "const canManage = can('items.manage')") && has(restaurant, "{canManage && <button className={tab === 'setup'"));
 
+// Phase 2 — the screens that were built on top of existing endpoints.
+check('accounting reports screen exposes the reconciliation tab',
+  has('apps/web/app/accounting/reports/page.tsx', "setTab('recon')") &&
+  has('apps/web/app/accounting/reports/page.tsx', '/accounting/reports/reconciliation'));
+check('party form sets the payment terms the invoice due date reads',
+  has('apps/web/components/screens/PartiesScreen.tsx', 'paymentTermsDays'));
+
 // No screen may reach for the two paths that never existed on the API.
 const webApp = path.join(root, 'apps/web/app');
 const offenders = [];
