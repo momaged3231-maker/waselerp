@@ -113,6 +113,15 @@ export class SupplierCreditNotesService {
           sourceType: 'supplier_credit_note', sourceId: id, lines, userId: user.userId,
         });
         await client.query('UPDATE supplier_credit_notes SET gl_journal_id=$2::bigint WHERE credit_note_id=$1::bigint', [id, journalId]);
+        // F4 — the journal alone left the supplier subledger behind: a credit note
+        // reduces what we owe, so it is a debit (direction 1) of type «return»,
+        // dated by the document like every other subledger row.
+        await client.query(
+          `INSERT INTO ledger_entries
+             (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
+           VALUES ($1::int,$2::int,$3::date,1,3,$4,$5,$6,$7::int)`,
+          [branchId, Number(dto.partyId), cnDate, round2(subtotal + tax), creditNoteNo, reason, user.userId],
+        );
         // P2-07 — audit with ip
         await logActivity(client, { userId: user.userId, branchId, action: 'purchase.credit_note.post',
           entity: 'supplier_credit_note', entityId: String(id), details: `${creditNoteNo} — ${reason}`, ip });
@@ -147,6 +156,14 @@ export class SupplierCreditNotesService {
       await client.query(
         `UPDATE supplier_credit_notes SET status=3, cancelled_at=now(), cancel_reason=$2, cancel_journal_id=$3::bigint
           WHERE credit_note_id=$1::bigint`, [id, reason, reverseJournalId]);
+      // F4 — mirror the subledger row so cancelling cannot leave AP overstated.
+      await client.query(
+        `INSERT INTO ledger_entries
+           (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
+         VALUES ($1::int,$2::int,$3::date,2,3,$4,$5,$6,$7::int)`,
+        [branchId, Number(cn.party_id), cancelDate,
+          round2(Number(cn.subtotal) + Number(cn.tax_amount)), cn.credit_note_no, `إلغاء: ${reason}`, user.userId],
+      );
       await logActivity(client, { userId: user.userId, branchId, action: 'purchase.credit_note.cancel',
         entity: 'supplier_credit_note', entityId: String(id), details: `${cn.credit_note_no} — ${reason}`, ip });
       return { creditNoteId: id, status: 3, reverseJournalId };

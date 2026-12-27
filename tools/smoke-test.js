@@ -716,6 +716,38 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
     typeof reconLine('المخزون')?.difference === 'number',
     JSON.stringify(reconLine('المخزون')?.difference));
 
+  // F12 — a supplier credit note used to post its journal and skip the subledger,
+  // so AP and the supplier ledger could never agree again. Both must move by the
+  // note's total, and the reconciliation must still tie afterwards.
+  const f4Supplier = await call('POST', '/parties', { name: `مورد إشعار دائن ${stamp}`, partyType: 2 });
+  // A credit note names the purchase invoice it credits.
+  const f4Invoice = await call('POST', '/purchases/invoices', {
+    invoiceType: 2, branchId, warehouseId, partyId: f4Supplier.partyId, paymentType: 3,
+    lines: [{ itemId: itemA.itemId, unitId: 1, quantity: 1, unitPrice: 100, taxPct: 14 }],
+  });
+  check('F12: purchase invoice for the credit note created', !!f4Invoice.invoiceId, JSON.stringify(f4Invoice));
+  // Read the supplier subledger fresh, after the invoice and before the note.
+  const f4ReconBefore = await call('GET', '/accounting/reports/reconciliation');
+  const f4Before = Number((f4ReconBefore.lines ?? []).find((row) => String(row.label).includes('الموردين'))?.subsidiary ?? 0);
+  const f4Note = await call('POST', '/purchases/credit-notes', {
+    partyId: f4Supplier.partyId, originalInvoiceId: f4Invoice.invoiceId,
+    subtotal: 100, taxAmount: 14,
+    reason: 'اختبار F12 — قيد دفتر المورد',
+  });
+  check('F12: supplier credit note created', !!f4Note.creditNoteId, JSON.stringify(f4Note));
+  const f4Recon = await call('GET', '/accounting/reports/reconciliation');
+  const f4Line = (f4Recon.lines ?? []).find((row) => String(row.label).includes('الموردين'));
+  check('F12: a credit note moves the supplier subledger by its total',
+    Math.abs(Math.abs(Number(f4Line?.subsidiary ?? 0) - f4Before) - 114) < 0.01,
+    JSON.stringify({ before: f4Before, after: f4Line?.subsidiary }));
+  check('F12: suppliers still reconcile with the payables control account', f4Line?.matches === true,
+    JSON.stringify(f4Line?.difference));
+  const f4Cancel = await call('POST', `/purchases/credit-notes/${f4Note.creditNoteId}/cancel`, { cancelReason: 'اختبار F12' });
+  check('F12: cancelling the credit note mirrors the subledger', !!f4Cancel.reverseJournalId, JSON.stringify(f4Cancel));
+  const f4Recon2 = await call('GET', '/accounting/reports/reconciliation');
+  const f4Line2 = (f4Recon2.lines ?? []).find((row) => String(row.label).includes('الموردين'));
+  check('F12: suppliers reconcile again after the cancel', f4Line2?.matches === true, JSON.stringify(f4Line2?.difference));
+
 
   const salesAccount = mappings.find((m) => m.mappingKey === 'SALES');
   const ledger = await call('GET', `/accounting/reports/general-ledger?accountId=${salesAccount.accountId}`);
