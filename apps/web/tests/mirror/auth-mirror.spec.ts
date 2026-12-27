@@ -13,7 +13,7 @@ test.setTimeout(90_000);
 test('mirror A1 — the login form sends the code and lands inside the real company', async ({ page }) => {
   const session = await loginApi(ADMIN, ADMIN_PASSWORD, MAIN_CODE);
   await loginViaUI(page);
-  await expect(page.getByText('لوحة المعلومات')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'لوحة المعلومات' })).toBeVisible();
 
   const stored = await page.evaluate(() => localStorage.getItem('wasel.session'));
   expect(stored).toBeTruthy();
@@ -73,11 +73,11 @@ test('mirror A7 — the API stays healthy when the UI loads (no silent failures)
   await loginViaUI(page);
   await page.reload();
   const picker = page.getByText('اختر الفرع الذي تريد العمل عليه');
-  await expect(picker.or(page.getByText('لوحة المعلومات'))).toBeVisible({ timeout: 20_000 });
+  await expect(picker.or(page.getByRole('heading', { name: 'لوحة المعلومات' }))).toBeVisible({ timeout: 20_000 });
   if (await picker.isVisible()) {
     await page.getByRole('button').filter({ hasText: /MAIN|الفرع الرئيسي/ }).first().click();
   }
-  await expect(page.getByText('لوحة المعلومات')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('heading', { name: 'لوحة المعلومات' })).toBeVisible({ timeout: 20_000 });
   expect(errors).toEqual([]);
   const dash = await api<any>('GET', '/reports/dashboard', undefined,
     JSON.parse(await page.evaluate(() => localStorage.getItem('wasel.session')!)).accessToken);
@@ -88,7 +88,7 @@ test('mirror A8 — the session survives a reload and keeps the tenant scope', a
   const session = await loginApi(ADMIN, ADMIN_PASSWORD, MAIN_CODE);
   await injectSession(page, session);
   await page.goto('/');
-  await expect(page.getByText('لوحة المعلومات')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'لوحة المعلومات' })).toBeVisible();
   await page.reload();
   await expect(page.getByText(session.tenant.name).first()).toBeVisible();
 });

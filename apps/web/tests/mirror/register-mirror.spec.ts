@@ -36,7 +36,7 @@ test('mirror R1 — landing → registration → company code → instant sign-i
   expect(JSON.parse(stored!).tenant.code).toBe(code);
 
   await page.getByTestId('enter-erp').click();
-  await expect(page.getByText('لوحة المعلومات')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('heading', { name: 'لوحة المعلومات' })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByText(companyName).first()).toBeVisible();
 
   // The platform console sees the new company.
