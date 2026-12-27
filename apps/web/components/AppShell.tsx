@@ -12,7 +12,8 @@ import {
   IconCalendar, IconWallet, IconBookOpen, IconChartBar, IconBriefcase,
   IconDeviceMobile, IconBell, IconFolder, IconSettings, IconLogout,
   IconMenu, IconCloudUp, IconWifiOff, IconBuilding, IconChevronDown, IconClock,
-  IconSun, IconMoon, IconLandmark,
+  IconSun, IconMoon, IconLandmark, IconBox, IconClipboardCheck, IconArrowsSwitch,
+  IconPrinter, IconTrendUp, IconInboxDown, IconReceiptTax,
 } from '@/components/icons';
 import { useTheme } from '@/lib/theme';
 
@@ -25,82 +26,170 @@ type NavItem = {
   permissions?: string[];
 };
 
-type NavGroup = { key: string; label: string; items: NavItem[] };
+type NavGroup = { key: string; label: string; icon: ComponentType<{ className?: string }>; items: NavItem[] };
 
+/**
+ * The menu is grouped by the working cycle — sell, buy, bank, account, report —
+ * rather than by module. Group 1 is a work queue: each entry opens the screen that
+ * owns the outstanding item, not a duplicate of it.
+ */
 const NAV_GROUPS: NavGroup[] = [
   {
     key: 'home',
     label: 'الرئيسية',
+    icon: IconHome,
     items: [
-      { href: '/', label: 'الرئيسية', icon: IconHome, permission: 'dashboard.view' },
+      { href: '/', label: 'لوحة المعلومات', icon: IconHome, permission: 'dashboard.view' },
+      { href: '/reports?tab=aging', label: 'فواتير متأخرة', icon: IconReceipt, permission: 'reports.view' },
+      { href: '/warehouses?tab=reorder', label: 'أصناف تحت الحد', icon: IconBox, permission: 'stock.view' },
+      { href: '/inventory/stocktakes?status=1', label: 'جرد مفتوح', icon: IconClipboardCheck, permission: 'stock.manage' },
+      { href: '/accounting/periods?status=open', label: 'فترة محاسبية مفتوحة', icon: IconCalendar, permission: 'accounting.close' },
       { href: '/reminders', label: 'التذكيرات', icon: IconBell, permission: 'dashboard.view' },
     ],
   },
   {
-    key: 'sales-ops',
-    label: 'البيع والتشغيل',
+    key: 'sales',
+    label: 'البيع',
+    icon: IconCart,
     items: [
       { href: '/pos', label: 'نقطة البيع', icon: IconCart, permission: 'pos.operate' },
       { href: '/invoices', label: 'الفواتير', icon: IconReceipt, permission: 'sales.view' },
-      { href: '/documents', label: 'العروض والأوامر', icon: IconFileText, permission: 'sales.view' },
-      { href: '/installments', label: 'التقسيط', icon: IconCalendar, permission: 'parties.ledger' },
-      { href: '/sales/customer-advances', label: 'دفعات مقدمة من العملاء', icon: IconWallet, permission: 'sales.view' },
-      { href: '/sales/credit-overrides', label: 'تجاوزات حد الائتمان', icon: IconFileText, permission: 'sales.view' },
-      { href: '/shifts', label: 'فترات العمل', icon: IconClock, permission: 'cash.view' },
+      { href: '/documents?tab=quotations', label: 'عروض الأسعار', icon: IconFileText, permission: 'sales.view' },
+      { href: '/documents?tab=orders', label: 'أوامر البيع', icon: IconClipboardCheck, permission: 'sales.view' },
+      { href: '/invoices?type=3', label: 'المرتجعات', icon: IconArrowsSwitch, permission: 'sales.view' },
       { href: '/restaurant', label: 'المطاعم', icon: IconUtensils, permission: 'pos.operate' },
+      { href: '/definitions?tab=parties', label: 'العملاء', icon: IconUsers, permission: 'parties.view' },
+      { href: '/sales/credit-overrides', label: 'حدود الائتمان', icon: IconTrendUp, permission: 'sales.view' },
+      { href: '/sales/customer-advances', label: 'الدفعات المقدمة', icon: IconWallet, permission: 'sales.view' },
+      { href: '/installments', label: 'التقسيط', icon: IconCalendar, permission: 'parties.ledger' },
       { href: '/maintenance', label: 'الصيانة', icon: IconWrench, permission: 'maintenance.view' },
     ],
   },
   {
     key: 'supply',
-    label: 'المشتريات والمخازن',
+    label: 'الشراء والمخزون',
+    icon: IconWarehouse,
     items: [
-      { href: '/purchases/purchase-orders', label: 'أوامر الشراء', icon: IconFileText, permission: 'purchases.view' },
-      { href: '/purchases/supplier-statement', label: 'كشف حساب مورد', icon: IconUsers, permission: 'purchases.view' },
-      { href: '/purchases/claims', label: 'مطالبات الموردين', icon: IconFileText, permission: 'purchases.manage' },
-      { href: '/purchases/credit-notes', label: 'إشعارات دائنة', icon: IconFileText, permission: 'purchases.approve_payment' },
+      { href: '/purchases/purchase-orders', label: 'أوامر الشراء', icon: IconClipboardCheck, permission: 'purchases.view' },
+      { href: '/invoices?type=2', label: 'فواتير الشراء', icon: IconReceipt, permission: 'purchases.view' },
+      { href: '/definitions?tab=vendors', label: 'الموردين', icon: IconUsers, permission: 'parties.view' },
+      { href: '/purchases/supplier-statement', label: 'كشف المورد', icon: IconFileText, permission: 'purchases.view' },
+      { href: '/purchases/claims', label: 'المطالبات', icon: IconInboxDown, permission: 'purchases.manage' },
+      { href: '/purchases/credit-notes', label: 'إشعارات دائنة (موردين)', icon: IconReceiptTax, permission: 'purchases.approve_payment' },
       { href: '/warehouses', label: 'المخازن', icon: IconWarehouse, permission: 'stock.view' },
-      { href: '/inventory/stocktakes', label: 'سندات الجرد', icon: IconFileText, permission: 'stock.manage' },
-      { href: '/mobile-stocktake', label: 'جرد موبايل', icon: IconDeviceMobile, permission: 'stock.manage' },
-      { href: '/inventory/expiry-alerts', label: 'تنبيهات الصلاحية', icon: IconCalendar, permission: 'stock.view' },
-      { href: '/inventory/nrv-test', label: 'فحص NRV', icon: IconChartBar, permission: 'stock.view' },
+      { href: '/warehouses?tab=branch-transfers', label: 'التحويل بين الفروع', icon: IconArrowsSwitch, permission: 'stock.manage' },
+      { href: '/inventory/stocktakes', label: 'الجرد', icon: IconClipboardCheck, permission: 'stock.manage' },
+      { href: '/mobile-stocktake', label: 'الجرد الموبايل', icon: IconDeviceMobile, permission: 'stock.manage' },
+      { href: '/inventory/expiry-alerts', label: 'الصلاحية', icon: IconCalendar, permission: 'stock.view' },
+      { href: '/inventory/nrv-test', label: 'NRV', icon: IconChartBar, permission: 'stock.view' },
     ],
   },
   {
-    key: 'finance',
-    label: 'المالية والمحاسبة',
+    key: 'treasury',
+    label: 'الخزينة والبنوك',
+    icon: IconLandmark,
     items: [
-      { href: '/treasury', label: 'الخزينة', icon: IconWallet, permission: 'cash.view' },
-      { href: '/accounting', label: 'المحاسبة', icon: IconBookOpen, permission: 'accounting.view' },
-      { href: '/accounting/bank-recon', label: 'المطابقة البنكية', icon: IconLandmark, permission: 'bank.view' },
-      { href: '/accounting/assets', label: 'الأصول الثابتة', icon: IconBuilding, permission: 'assets.view' },
-      { href: '/accounting/bank-expenses', label: 'الرسوم البنكية الآلية', icon: IconReceipt, permission: 'accounting.view' },
+      { href: '/treasury', label: 'الخزائن', icon: IconWallet, permission: 'cash.view' },
+      { href: '/treasury#movements', label: 'حركات الخزينة', icon: IconTrendUp, permission: 'cash.view' },
+      { href: '/accounting/securities', label: 'الأوراق والشيكات', icon: IconReceiptTax, permission: 'accounting.view' },
+      { href: '/accounting/bank-recon', label: 'تسوية البنك', icon: IconLandmark, permission: 'bank.view' },
+      { href: '/accounting/bank-expenses', label: 'المصاريف البنكية', icon: IconReceipt, permission: 'accounting.view' },
+    ],
+  },
+  {
+    key: 'accounting',
+    label: 'المحاسبة',
+    icon: IconBookOpen,
+    items: [
+      { href: '/accounting', label: 'دليل الحسابات', icon: IconFolder, permission: 'accounting.view' },
+      { href: '/accounting/journals', label: 'القيود', icon: IconFileText, permission: 'accounting.view' },
+      { href: '/accounting/vouchers', label: 'السندات', icon: IconReceipt, permission: 'accounting.view' },
+      { href: '/accounting/assets', label: 'الأصول', icon: IconBuilding, permission: 'assets.view' },
       { href: '/accounting/periods', label: 'الفترات والإقفال', icon: IconCalendar, permission: 'accounting.close' },
-      { href: '/accounting/budgets', label: 'الموازنات', icon: IconChartBar, permission: 'accounting.view' },
-      { href: '/reports/builder', label: 'منشئ التقارير', icon: IconChartBar, permission: 'reports.view' },
-      { href: '/reports', label: 'التقارير', icon: IconChartBar, permission: 'reports.view' },
+      { href: '/accounting/reports', label: 'التقارير المالية', icon: IconChartBar, permission: 'accounting.view' },
+      { href: '/accounting/reports?tab=recon', label: 'مطابقة الأستاذ مع الدفاتر', icon: IconClipboardCheck, permission: 'accounting.view' },
+      { href: '/accounting/budgets', label: 'الموازنات', icon: IconTrendUp, permission: 'accounting.view' },
     ],
   },
   {
-    key: 'relations',
-    label: 'العلاقات',
+    key: 'reports',
+    label: 'التقارير',
+    icon: IconChartBar,
     items: [
-      { href: '/crm', label: 'إدارة العملاء CRM', icon: IconUsers, permission: 'crm.view' },
-      { href: '/hr', label: 'شئون العاملين', icon: IconBriefcase, permission: 'hr.view' },
+      { href: '/reports', label: 'التقارير الجاهزة', icon: IconChartBar, permission: 'reports.view' },
+      { href: '/reports/builder', label: 'منشئ التقارير', icon: IconFileText, permission: 'reports.view' },
+      { href: '/reports?tab=returns', label: 'مرتجع المبيعات', icon: IconArrowsSwitch, permission: 'reports.view' },
+      { href: '/reports?tab=creditNotes', label: 'إشعارات دائنة للمبيعات', icon: IconReceiptTax, permission: 'reports.view' },
+      { href: '/reports?tab=grni', label: 'بضاعة مستلمة غير مفوترة', icon: IconInboxDown, permission: 'reports.view' },
     ],
   },
   {
-    key: 'admin',
-    label: 'الإدارة والإعدادات',
+    key: 'people',
+    label: 'الموظفين والعلاقات',
+    icon: IconUsers,
     items: [
-      { href: '/definitions', label: 'البيانات الأساسية', icon: IconFolder, permissions: ['items.view', 'parties.view'] },
+      { href: '/hr', label: 'الموظفين', icon: IconBriefcase, permission: 'hr.view' },
+      { href: '/shifts', label: 'الورديات', icon: IconClock, permission: 'cash.view' },
+      { href: '/crm', label: 'CRM', icon: IconUsers, permission: 'crm.view' },
+    ],
+  },
+  {
+    key: 'settings',
+    label: 'الإعدادات',
+    icon: IconSettings,
+    items: [
+      { href: '/definitions?tab=company', label: 'الشركة والفروع', icon: IconBuilding, permissions: ['items.view', 'parties.view'] },
+      { href: '/settings?tab=users', label: 'المستخدمون والأدوار', icon: IconUsers, permission: 'users.manage' },
+      { href: '/definitions', label: 'التعريفات', icon: IconFolder, permissions: ['items.view', 'parties.view'] },
       { href: '/tools', label: 'الأدوات', icon: IconWrench, permission: 'items.view' },
-      { href: '/settings', label: 'الإعدادات', icon: IconSettings, permission: 'users.manage' },
-      { href: '/admin/backup', label: 'النسخ الاحتياطي', icon: IconSettings, permission: 'users.manage' },
+      { href: '/admin/backup', label: 'النسخ الاحتياطي', icon: IconCloudUp, permission: 'users.manage' },
       { href: '/admin/attachment-policies', label: 'سياسات المرفقات', icon: IconFileText, permission: 'admin.manage_attachments' },
+      { href: '/settings?tab=server', label: 'وكيل الطباعة', icon: IconPrinter, permission: 'users.manage' },
     ],
   },
 ];
+
+/**
+ * An item is active when its path matches and every query parameter it declares
+ * matches too, so /invoices?type=3 and /invoices stay distinct entries.
+ * The most specific match across the whole menu wins, so a plain link never
+ * highlights at the same time as its filtered sibling.
+ */
+function navScore(href: string): number {
+  const [, query] = href.split('?');
+  const hash = href.includes('#') ? href.slice(href.indexOf('#')) : '';
+  return (query?.length ?? 0) + hash.length;
+}
+
+function hrefMatches(href: string, pathname: string, query: string, hash: string): boolean {
+  const withoutQuery = href.split('?')[0];
+  const path = withoutQuery.split('#')[0];
+  const wantHash = withoutQuery.includes('#') ? withoutQuery.slice(withoutQuery.indexOf('#') + 1) : '';
+  if (path !== pathname) return false;
+  if (wantHash && wantHash !== hash) return false;
+  const declared = new URLSearchParams(href.split('?')[1] ?? '');
+  const current = new URLSearchParams(query);
+  for (const [key, value] of declared.entries()) {
+    if (current.get(key) !== value) return false;
+  }
+  return true;
+}
+
+function resolveActiveHref(groups: NavGroup[], pathname: string, query: string, hash: string): string | null {
+  let best: string | null = null;
+  let bestScore = -1;
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (!hrefMatches(item.href, pathname, query, hash)) continue;
+      const score = navScore(item.href);
+      if (score > bestScore) {
+        bestScore = score;
+        best = item.href;
+      }
+    }
+  }
+  return best;
+}
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -145,10 +234,20 @@ export default function AppShell({ children, title }: { children: React.ReactNod
   );
   // Collapsible nav groups — explicit toggles persist; unset groups default to
   // "expanded only when they contain the current page".
+  // The active menu entry depends on the query string and hash, not only the path,
+  // because several entries point at tabs of the same screen.
+  const [navQuery, setNavQuery] = useState('');
+  const [navHash, setNavHash] = useState('');
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
     if (typeof window === 'undefined') return {};
     try { return JSON.parse(window.localStorage.getItem('wasel-nav-groups') ?? '{}'); } catch { return {}; }
   });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setNavQuery(window.location.search.replace(/^\?/, ''));
+    setNavHash(window.location.hash.replace(/^#/, ''));
+  }, [pathname]);
+
   function toggleNavGroup(key: string) {
     setOpenGroups((prev) => {
       const next = { ...prev, [key]: !(prev[key] ?? false) };
@@ -209,6 +308,8 @@ export default function AppShell({ children, title }: { children: React.ReactNod
 
   const activeBranch = session.branches.find((b) => b.branchId === session.activeBranchId);
 
+  const activeHref = resolveActiveHref(NAV_GROUPS, pathname, navQuery, navHash);
+
   const groups = NAV_GROUPS
     .map((group) => ({
       ...group,
@@ -260,7 +361,8 @@ export default function AppShell({ children, title }: { children: React.ReactNod
         {/* Navigation */}
         <nav className="flex-1 overflow-y-auto px-3 py-3 scrollbar-dark" aria-label="التنقل الرئيسي">
           {groups.map((group) => {
-            const isOpen = openGroups[group.key] ?? group.items.some((item) => item.href === pathname);
+            const GroupIcon = group.icon;
+            const isOpen = openGroups[group.key] ?? group.items.some((item) => item.href === activeHref);
             return (
             <div key={group.key} className="mb-1.5 last:mb-0">
               <button
@@ -268,21 +370,30 @@ export default function AppShell({ children, title }: { children: React.ReactNod
                 onClick={() => toggleNavGroup(group.key)}
                 aria-expanded={isOpen}
                 data-testid={`nav-group-${group.key}`}
-                className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-300 hover:text-white hover:bg-white/[0.05] rounded-lg transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
+                className={`w-full flex items-center gap-2 px-[10px] py-[7px] text-[11.5px] font-bold text-slate-300 hover:text-white hover:bg-white/[0.05] rounded-lg transition-colors duration-150 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-brand-400 ${isOpen ? 'text-slate-100 bg-white/[0.045]' : ''}`}
               >
-                <span>{group.label}</span>
-                <span className="text-slate-500 text-[10px]" aria-hidden="true">{isOpen ? '▾' : '▸'}</span>
+                <GroupIcon className={`w-4 h-4 shrink-0 ${isOpen ? 'text-brand-300' : 'text-slate-500'}`} />
+                <span className="flex-1 text-right">{group.label}</span>
+                <IconChevronDown
+                  className={`w-3 h-3 shrink-0 text-slate-500 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
               </button>
               {isOpen && (
-              <div className="space-y-0.5 mt-0.5">
+              <div className="space-y-0.5 mt-0.5 ms-5 ps-2 border-s border-white/[0.08]">
                 {group.items.map((item) => {
-                  const active = pathname === item.href;
+                  const active = item.href === activeHref;
                   const IconCmp = item.icon;
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
-                      onClick={() => setOpen(false)}
+                      onClick={() => {
+                        setOpen(false);
+                        setNavQuery(item.href.split('?')[1] ?? '');
+                        const hashAt = item.href.indexOf('#');
+                        setNavHash(hashAt >= 0 ? item.href.slice(hashAt + 1) : '');
+                      }}
                       aria-current={active ? 'page' : undefined}
                       className={`group relative flex items-center gap-3 rounded-lg px-3 py-[9px] text-[13px] font-medium cursor-pointer transition-colors duration-150 outline-none
                         focus-visible:ring-2 focus-visible:ring-brand-400 focus-visible:ring-inset
