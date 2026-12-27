@@ -1907,7 +1907,7 @@ export class SalesService {
   }
 
   async list(params: {
-    type?: number; types?: number[]; branchId?: number; search?: string; from?: string; to?: string;
+    type?: number; types?: number[]; partyId?: number; branchId?: number; search?: string; from?: string; to?: string;
     page: number; pageSize: number; user: AuthUser;
   }) {
     const offset = (params.page - 1) * params.pageSize;
@@ -1934,10 +1934,12 @@ export class SalesService {
                    AND ($5::date IS NULL OR i.invoice_date >= $5::date)
                    AND ($6::date IS NULL OR i.invoice_date <= $6::date)
                    AND i.status <> 3
+                   AND ($8::int = 0 OR i.party_id = $8)
                    AND i.invoice_type = ANY($7::int[])`;
 
     const args = [
       params.type ?? 0, params.branchId ?? 0, search, like, params.from || null, params.to || null, allowedTypes,
+      params.partyId ?? 0,
     ];
 
     const items = await this.db.query(
@@ -1951,7 +1953,7 @@ export class SalesService {
               i.profit_amount AS "profitAmount", i.status, i.notes, i.parent_invoice_id AS "parentInvoiceId"
          ${from} ${where}
         ORDER BY i.invoice_date DESC, i.invoice_id DESC
-        LIMIT $8 OFFSET $9`,
+        LIMIT $9 OFFSET $10`,
       [...args, params.pageSize, offset],
     );
 
@@ -2280,6 +2282,7 @@ export class SalesController {
   @Get('invoices')
   list(
     @Query('type') type: string,
+    @Query('partyId') partyId: string,
     @Query('branchId') branchId: string,
     @Query('search') search: string,
     @Query('from') from: string,
@@ -2290,6 +2293,7 @@ export class SalesController {
   ) {
     return this.service.list({
       type: type ? Number(type) : 0,
+      partyId: partyId ? Number(partyId) : 0,
       branchId: branchId ? Number(branchId) : 0,
       search, from, to,
       page: Number(page) || 1,
@@ -2432,6 +2436,7 @@ export class PurchasesController {
   @Get('invoices')
   list(
     @Query('type') type: string,
+    @Query('partyId') partyId: string,
     @Query('branchId') branchId: string,
     @Query('search') search: string,
     @Query('from') from: string,
@@ -2443,6 +2448,7 @@ export class PurchasesController {
     return this.service.list({
       type: type ? Number(type) : 0,
       types: [2, 4],
+      partyId: partyId ? Number(partyId) : 0,
       branchId: branchId ? Number(branchId) : 0,
       search, from, to,
       page: Number(page) || 1,

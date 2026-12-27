@@ -35,7 +35,7 @@ export default function CreditNotesPage() {
 
   const loadInvoices = async (pid: number) => {
     if (!pid) { setInvoices([]); return; }
-    const res = await apiFetch<any>(`/invoices?partyId=${pid}&invoiceType=2&pageSize=200`);
+    const res = await apiFetch<any>(`/purchases/invoices?partyId=${pid}&pageSize=200`);
     setInvoices(Array.isArray(res) ? res : (res?.items ?? []));
   };
 
@@ -113,7 +113,7 @@ export default function CreditNotesPage() {
               </select></label>
             <label className="block"><span className="text-sm">الفاتورة الأصلية</span>
               <select className="input w-full" value={form.originalInvoiceId} onChange={(e) => setForm({ ...form, originalInvoiceId: Number(e.target.value) })}>
-                <option value={0}>— اختر —</option>{invoices.map((i) => <option key={i.invoice_id} value={i.invoice_id}>{i.invoice_no} — {formatMoney(i.total_amount)}</option>)}
+                <option value={0}>— اختر —</option>{invoices.map((i) => <option key={i.invoiceId} value={i.invoiceId}>{i.invoiceNo} — {formatMoney(i.totalAmount)}</option>)}
               </select></label>
             <label className="block"><span className="text-sm">المبلغ (قبل ضريبة)</span><input type="number" className="input w-full" value={form.subtotal} onChange={(e) => setForm({ ...form, subtotal: e.target.value })} /></label>
             <label className="block"><span className="text-sm">الضريبة</span><input type="number" className="input w-full" value={form.taxAmount} onChange={(e) => setForm({ ...form, taxAmount: e.target.value })} /></label>

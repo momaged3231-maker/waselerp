@@ -2271,14 +2271,18 @@ export class AccountingService {
       (Number(inventoryRow?.value ?? 0) - Number(inventoryRow?.nrv ?? 0)) * 100,
     ) / 100;
 
+    // F4 — the subledger side must use the same scope as the GL side. It used to be
+    // company-wide while the GL balances were branch-scoped, so a company with more
+    // than one branch could never reconcile: only the branch holding every entry did.
     const partyTotals = await this.db.query<any>(
       `SELECT p.party_type AS "partyType",
               COALESCE(SUM(CASE WHEN l.direction = 1 THEN l.amount ELSE -l.amount END), 0) AS balance
          FROM parties p
          LEFT JOIN ledger_entries l ON l.party_id = p.party_id
         WHERE ($1::date IS NULL OR l.entry_date <= $1::date)
+          AND ($2::int = 0 OR l.branch_id = $2::int)
         GROUP BY p.party_type`,
-      [params.asOf ?? null],
+      [params.asOf ?? null, params.branchId ?? 0],
     );
     const ledgerFor = (types: number[]): number => Math.round(
       partyTotals

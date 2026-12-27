@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import AccountingNav from '@/components/AccountingNav';
 import { apiFetch, formatMoney } from '@/lib/api';
+import { downloadCsv } from '@/lib/export';
 import { useSession } from '@/lib/session';
 
-type Tab = 'trial' | 'pnl' | 'balance' | 'ledger' | 'tax' | 'cost';
+type Tab = 'trial' | 'pnl' | 'balance' | 'ledger' | 'tax' | 'cost' | 'recon';
 
 export default function AccountingReportsPage() {
   const { can } = useSession();
@@ -65,6 +66,10 @@ export default function AccountingReportsPage() {
         if (from) query.set('from', from);
         if (to) query.set('to', to);
         setData(await apiFetch(`/accounting/reports/general-ledger?${query.toString()}`));
+      } else if (tab === 'recon') {
+        const query = new URLSearchParams();
+        if (asOf) query.set('asOf', asOf);
+        setData(await apiFetch(`/accounting/reports/reconciliation?${query.toString()}`));
       } else if (tab === 'cost') {
         const query = new URLSearchParams();
         if (from) query.set('from', from);
@@ -102,10 +107,11 @@ export default function AccountingReportsPage() {
         <button className={tab === 'ledger' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('ledger')}>دفتر الأستاذ</button>
         <button className={tab === 'tax' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('tax')}>ملخص الضريبة</button>
         <button className={tab === 'cost' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('cost')}>مراكز التكلفة</button>
+        <button className={tab === 'recon' ? 'btn-primary' : 'btn-soft'} onClick={() => setTab('recon')}>مطابقة الأستاذ مع الدفاتر</button>
 
         <div className="flex-1" />
 
-        {tab === 'balance' && (
+        {(tab === 'balance' || tab === 'recon') && (
           <input className="input w-40 py-1.5" type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
         )}
         {tab === 'ledger' && (
@@ -118,13 +124,48 @@ export default function AccountingReportsPage() {
             ))}
           </select>
         )}
-        {tab !== 'balance' && (
+        {tab !== 'balance' && tab !== 'recon' && (
           <>
             <input className="input w-40 py-1.5" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
             <input className="input w-40 py-1.5" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
           </>
         )}
       </div>
+
+      {tab === 'recon' && data && (
+        <div className="card">
+          <div className="card-title">
+            <span>مطابقة الأستاذ العام مع دفتر العملاء والموردين</span>
+            <span className={`badge ${data.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+              {data.ok ? 'مطابق' : 'يوجد فرق'}
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>البند</th><th>الدفتر المساعد</th><th>الأستاذ العام</th><th>الفرق</th><th>الحساب</th><th>الحالة</th></tr></thead>
+              <tbody>
+                {(data.lines ?? []).map((row: any) => (
+                  <tr key={row.label}>
+                    <td className="text-xs">{row.label}</td>
+                    <td className="text-xs">{formatMoney(row.subsidiary)}</td>
+                    <td className="text-xs">{formatMoney(row.gl)}</td>
+                    <td className={`text-xs font-bold ${Math.abs(Number(row.difference)) > 0.01 ? 'text-rose-600' : 'text-emerald-700'}`}>{formatMoney(row.difference)}</td>
+                    <td className="font-mono text-xs">{row.account ?? '—'}</td>
+                    <td className="text-xs">{row.matches ? 'مطابق' : 'فرق'}</td>
+                  </tr>
+                ))}
+                {(data.lines ?? []).length === 0 && <tr><td colSpan={6} className="text-center text-slate-400 py-8">لا توجد بيانات</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <div className="p-3 flex justify-end">
+            <button className="btn-soft" onClick={() => downloadCsv('wasel-reconciliation', (data.lines ?? []).map((row: any) => ({
+              'البند': row.label, 'الدفتر المساعد': row.subsidiary, 'الأستاذ العام': row.gl,
+              'الفرق': row.difference, 'الحساب': row.account ?? '', 'الحالة': row.matches ? 'مطابق' : 'فرق',
+            })))}>تصدير CSV</button>
+          </div>
+        </div>
+      )}
 
       {tab === 'cost' && data && (
         <div className="card">

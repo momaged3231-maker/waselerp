@@ -7,7 +7,7 @@ import { DatabaseService } from '../../common/database/database.service';
 import { postJournal, requireMapping } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { assertClientRequestId } from '../../common/settings';
-import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
+import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions, RequireAnyPermission } from '../../common/security';
 
 const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -243,10 +243,11 @@ export class CustomerAdvancesService {
 @Controller('sales/customer-advances')
 export class CustomerAdvancesController {
   constructor(private readonly svc: CustomerAdvancesService) {}
-  @RequirePermissions('sales.manage') @Get()
+  // F3 — the advances list is a read of sales data; creating/applying stays sales.manage.
+  @RequireAnyPermission('sales.view', 'sales.manage') @Get()
   list(@CurrentBranch() b: number, @Query() q: any) { return this.svc.list(b, q); }
 
-  @RequirePermissions('sales.manage') @Get(':id')
+  @RequireAnyPermission('sales.view', 'sales.manage') @Get(':id')
   detail(@Param('id', ParseIntPipe) id: number, @CurrentBranch() b: number) { return this.svc.detail(id, b); }
 
   @RequirePermissions('sales.manage') @Post()

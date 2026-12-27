@@ -561,7 +561,8 @@ export class ReportsController {
     return this.service.salesSummary({ from, to, branchId, groupBy: groupBy || 'day' });
   }
 
-  @RequirePermissions('reports.view')
+  // F3 — dashboard widgets; every role that sees the dashboard may read them.
+  @RequireAnyPermission('reports.view', 'dashboard.view')
   @Get('top-items')
   topItems(@Query('from') from: string, @Query('to') to: string, @CurrentBranch() branchId: number) {
     return this.service.topItems({ from, to, branchId, limit: 20 });
@@ -585,7 +586,7 @@ export class ReportsController {
     return this.service.cashSummary(branchId, from, to);
   }
 
-  @RequirePermissions('reports.view')
+  @RequireAnyPermission('reports.view', 'dashboard.view')
   @Get('sales-by-hour')
   salesByHour(@CurrentBranch() branchId: number, @Query('from') from: string, @Query('to') to: string) {
     return this.service.salesByHour(branchId, from, to);

@@ -6,7 +6,7 @@ import { DatabaseService } from '../../common/database/database.service';
 import { PoolClient } from 'pg';
 import { toBaseUnits } from '../../common/stock';
 import { resolvePrices, asRunner } from '../../common/pricing';
-import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
+import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions, RequireAnyPermission } from '../../common/security';
 import { logActivity } from '../../common/audit';
 import { Request } from 'express';
 import { SalesService } from './sales.slice';
@@ -828,7 +828,8 @@ export class QuotationsController {
 export class OrdersController {
   constructor(private readonly service: DocumentsService) {}
 
-  @RequirePermissions('sales.view')
+  // F3 — purchase orders are read by the store keeper (purchases.view), not only by sales.
+  @RequireAnyPermission('sales.view', 'purchases.view')
   @Get()
   list(
     @Query('status') status: string,
@@ -867,14 +868,15 @@ export class OrdersController {
     return this.service.saveOrder({ ...dto, orderId: id }, user, branchId);
   }
 
-  @RequirePermissions('sales.manage')
+  // F3 — advancing or converting a purchase order is a purchasing action.
+  @RequireAnyPermission('sales.manage', 'purchases.manage')
   @Post(':id/status')
   setStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser, @Req() req: Request) {
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     return this.service.setOrderStatus(id, dto, user, ip);
   }
 
-  @RequirePermissions('sales.manage')
+  @RequireAnyPermission('sales.manage', 'purchases.manage')
   @Post(':id/convert')
   convert(@Param('id', ParseIntPipe) id: number, @Body() dto: any, @CurrentUser() user: AuthUser,
     @CurrentBranch() branchId: number, @Req() req: Request) {
@@ -882,7 +884,7 @@ export class OrdersController {
     return this.service.convertOrder(id, dto ?? {}, user, branchId, ip);
   }
 
-  @RequirePermissions('sales.manage')
+  @RequireAnyPermission('sales.manage', 'purchases.manage')
   @Post(':id/release-reservation')
   releaseReservation(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthUser,
     @CurrentBranch() branchId: number, @Req() req: Request) {

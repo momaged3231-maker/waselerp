@@ -490,6 +490,46 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   }, accountant.accessToken);
   check('accountant cannot sell', accountantSell.status === 403, String(accountantSell.status));
 
+  // 20b. F3 — the permissions the audit found missing on four seeded roles.
+  const storekeeperId = await createUser('storekeeper', 'StoreKeeper');
+  check('storekeeper test user created', !!storekeeperId);
+  const storekeeper = await loginAs(`storekeeper_${stamp}`, testPassword);
+
+  const keeperOrders = await raw('GET', '/orders?limit=5', null, storekeeper.accessToken);
+  check('F3 storekeeper can list purchase orders', keeperOrders.ok, String(keeperOrders.status));
+  const keeperParties = await raw('GET', '/parties?type=2&pageSize=5', null, storekeeper.accessToken);
+  check('F3 storekeeper can list suppliers', keeperParties.ok, String(keeperParties.status));
+  const keeperEmployees = await raw('GET', '/hr/employees', null, storekeeper.accessToken);
+  check('F3 storekeeper can list employees for a stock count', keeperEmployees.ok, String(keeperEmployees.status));
+  // The list endpoint is shared, but a store keeper may only see purchase documents:
+  // allowedTypes() narrows the result, so the guard passes and the rows stay purchases.
+  const keeperInvoices = await raw('GET', '/sales/invoices?pageSize=20', null, storekeeper.accessToken);
+  const keeperTypes = (keeperInvoices.data?.items ?? []).map((row) => Number(row.invoiceType));
+  check('F3 storekeeper sees purchase documents only',
+    keeperInvoices.ok && keeperTypes.every((t) => t === 2 || t === 4), JSON.stringify(keeperTypes.slice(0, 5)));
+
+  const cashierTopItems = await raw('GET', '/reports/top-items', null, cashier.accessToken);
+  check('F3 cashier dashboard: top items', cashierTopItems.ok, String(cashierTopItems.status));
+  const cashierByHour = await raw('GET', '/reports/sales-by-hour', null, cashier.accessToken);
+  check('F3 cashier dashboard: sales by hour', cashierByHour.ok, String(cashierByHour.status));
+  const cashierLowStock = await raw('GET', '/inventory/balances?lowStock=true', null, cashier.accessToken);
+  check('F3 cashier dashboard: low stock', cashierLowStock.ok, String(cashierLowStock.status));
+  const cashierReorder = await raw('GET', '/inventory/reorder-alerts', null, cashier.accessToken);
+  check('F3 cashier shell: reorder alerts', cashierReorder.ok, String(cashierReorder.status));
+  const cashierAdvances = await raw('GET', '/sales/customer-advances?pageSize=5', null, cashier.accessToken);
+  check('F3 cashier can read customer advances', cashierAdvances.ok, String(cashierAdvances.status));
+
+  // Guard-only check: an empty body fails validation (400) but would be 403 if
+  // cash.manage were missing. Nothing is created, so later shift steps stay clean.
+  const repCash = await raw('POST', '/treasury/transactions', {}, rep.accessToken);
+  check('F3 sales rep passes the cash-transaction guard', repCash.status !== 403, String(repCash.status));
+
+  const accountantZatca = await raw('POST', `/zatca/invoices/${cashierSale.data.invoiceId}/generate`, {}, accountant.accessToken);
+  check('F3 accountant reaches the e-invoice endpoint', accountantZatca.status !== 403, String(accountantZatca.status));
+
+  const keeperConvert = await raw('POST', '/orders/999999/convert', {}, storekeeper.accessToken);
+  check('F3 storekeeper passes the convert guard', keeperConvert.status !== 403, String(keeperConvert.status));
+
   // 21. P0 — server side discount cap
   const discountBlocked = await raw('POST', '/sales/invoices', {
     invoiceType: 1, branchId, warehouseId, paymentType: 1, paidAmount: 0, discountPct: 20,
@@ -675,6 +715,38 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('F11: the report states the inventory difference instead of hiding it',
     typeof reconLine('المخزون')?.difference === 'number',
     JSON.stringify(reconLine('المخزون')?.difference));
+
+  // F12 — a supplier credit note used to post its journal and skip the subledger,
+  // so AP and the supplier ledger could never agree again. Both must move by the
+  // note's total, and the reconciliation must still tie afterwards.
+  const f4Supplier = await call('POST', '/parties', { name: `مورد إشعار دائن ${stamp}`, partyType: 2 });
+  // A credit note names the purchase invoice it credits.
+  const f4Invoice = await call('POST', '/purchases/invoices', {
+    invoiceType: 2, branchId, warehouseId, partyId: f4Supplier.partyId, paymentType: 3,
+    lines: [{ itemId: itemA.itemId, unitId: 1, quantity: 1, unitPrice: 100, taxPct: 14 }],
+  });
+  check('F12: purchase invoice for the credit note created', !!f4Invoice.invoiceId, JSON.stringify(f4Invoice));
+  // Read the supplier subledger fresh, after the invoice and before the note.
+  const f4ReconBefore = await call('GET', '/accounting/reports/reconciliation');
+  const f4Before = Number((f4ReconBefore.lines ?? []).find((row) => String(row.label).includes('الموردين'))?.subsidiary ?? 0);
+  const f4Note = await call('POST', '/purchases/credit-notes', {
+    partyId: f4Supplier.partyId, originalInvoiceId: f4Invoice.invoiceId,
+    subtotal: 100, taxAmount: 14,
+    reason: 'اختبار F12 — قيد دفتر المورد',
+  });
+  check('F12: supplier credit note created', !!f4Note.creditNoteId, JSON.stringify(f4Note));
+  const f4Recon = await call('GET', '/accounting/reports/reconciliation');
+  const f4Line = (f4Recon.lines ?? []).find((row) => String(row.label).includes('الموردين'));
+  check('F12: a credit note moves the supplier subledger by its total',
+    Math.abs(Math.abs(Number(f4Line?.subsidiary ?? 0) - f4Before) - 114) < 0.01,
+    JSON.stringify({ before: f4Before, after: f4Line?.subsidiary }));
+  check('F12: suppliers still reconcile with the payables control account', f4Line?.matches === true,
+    JSON.stringify(f4Line?.difference));
+  const f4Cancel = await call('POST', `/purchases/credit-notes/${f4Note.creditNoteId}/cancel`, { cancelReason: 'اختبار F12' });
+  check('F12: cancelling the credit note mirrors the subledger', !!f4Cancel.reverseJournalId, JSON.stringify(f4Cancel));
+  const f4Recon2 = await call('GET', '/accounting/reports/reconciliation');
+  const f4Line2 = (f4Recon2.lines ?? []).find((row) => String(row.label).includes('الموردين'));
+  check('F12: suppliers reconcile again after the cancel', f4Line2?.matches === true, JSON.stringify(f4Line2?.difference));
 
 
   const salesAccount = mappings.find((m) => m.mappingKey === 'SALES');

@@ -33,11 +33,11 @@ export default function DocumentsPage() {
 
   async function shipmentAction(id: number, action: 'convert' | 'release-reservation') {
     setError('');
-    try { await apiFetch(`/shipments/${id}/${action}`, { method: 'POST' }); await load(); }
+    try { await apiFetch(`/orders/${id}/${action}`, { method: 'POST' }); await load(); }
     catch (e: any) { setError(e?.message ?? 'تعذر تنفيذ إجراء الشحنة'); }
   }
   async function releaseExpired() {
-    try { await apiFetch('/shipments/release-expired-reservations', { method: 'POST' }); await load(); }
+    try { await apiFetch('/admin/jobs/release-expired-reservations', { method: 'POST' }); await load(); }
     catch (e: any) { setError(e?.message ?? 'تعذر تحرير الحجوزات'); }
   }
   const [message, setMessage] = useState('');

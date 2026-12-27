@@ -89,6 +89,14 @@ export class SupplierClaimsService {
           branchId, supplierId: partyId, claimId: id, amount, description: `مطالبة مورد ${claimNo}`,
         });
         await client.query('UPDATE supplier_claims SET journal_id=$2::bigint WHERE claim_id=$1::bigint', [id, journalId]);
+        // F4 — same gap as the credit note: the journal posted, the subledger did not.
+        // A claim reduces the payable, so it is a debit (direction 1) of type «return».
+        await client.query(
+          `INSERT INTO ledger_entries
+             (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
+           VALUES ($1::int,$2::int,CURRENT_DATE,1,3,$3,$4,$5,$6::int)`,
+          [branchId, partyId, amount, claimNo, String(dto?.notes ?? '').trim() || null, user.userId],
+        );
         if (rejectionId) {
           await client.query('UPDATE purchase_rejections SET claim_id=$2::bigint WHERE rejection_id=$1::bigint', [rejectionId, id]);
         }
@@ -233,6 +241,13 @@ export class SupplierClaimsService {
       await client.query(
         `UPDATE supplier_claims SET status=4, cancelled_at=now(), cancel_reason=$2, cancel_journal_id=$3::bigint
           WHERE claim_id=$1::bigint`, [id, reason, reverseJournalId]);
+      // F4 — mirror the subledger row on cancel.
+      await client.query(
+        `INSERT INTO ledger_entries
+           (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
+         VALUES ($1::int,$2::int,CURRENT_DATE,2,3,$3,$4,$5,$6::int)`,
+        [branchId, Number(c.party_id), Number(c.claim_amount), c.claim_no, `إلغاء: ${reason}`, user.userId],
+      );
       await logActivity(client, { userId: user.userId, branchId, action: 'supplier.claim.cancel',
         entity: 'supplier_claim', entityId: String(id), details: `${c.claim_no} — ${reason}`, ip });
       return { claimId: id, status: 4, reverseJournalId };

@@ -71,6 +71,10 @@ jobs:
       - name: Check schema ordering
         run: node tools/pg/check-schema-order.js
 
+      # F3 — static regression test for the web→API wiring (the six 404s).
+      - name: Front-end wiring test
+        run: node tools/wiring-test.js
+
       # Provision exactly like production (AGENTS.md §12): full schema +
       # every migration for `public` (platform registry) and for the MAIN
       # company schema, then seed MAIN. The old baseline-only path broke on
