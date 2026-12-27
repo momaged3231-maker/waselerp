@@ -6,7 +6,7 @@ import { apiFetch, formatMoney } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import DeleteButton from '@/components/DeleteButton';
 
-const empty = { partyId: undefined as any, code: '', name: '', partyType: 1, phone: '', mobile: '', address: '', taxNumber: '', creditLimit: 0, discountPct: 0, isActive: true, priceListId: null as any, customerGroupId: null as any, classificationId: null as any, salesRepId: null as any };
+const empty = { partyId: undefined as any, code: '', name: '', partyType: 1, phone: '', mobile: '', address: '', taxNumber: '', creditLimit: 0, discountPct: 0, paymentTermsDays: 0, isActive: true, priceListId: null as any, customerGroupId: null as any, classificationId: null as any, salesRepId: null as any };
 
 /**
  * Customers/suppliers ledger — mounted inside the Definitions hub.
@@ -150,6 +150,12 @@ export default function PartiesScreen({ fixedType }: { fixedType?: number }) {
             <div>
               <label className="label">خصم %</label>
               <input className="input" type="number" step="0.01" value={form.discountPct ?? 0} onChange={(e) => setForm({ ...form, discountPct: Number(e.target.value) })} />
+            </div>
+            <div>
+              <label className="label">أيام الاستحقاق</label>
+              <input className="input" type="number" min={0} value={form.paymentTermsDays ?? 0}
+                onChange={(e) => setForm({ ...form, paymentTermsDays: Number(e.target.value) })} />
+              <p className="text-[11px] text-slate-500 mt-1">تاريخ الاستحقاق = تاريخ الفاتورة + هذه الأيام</p>
             </div>
             <div>
               <label className="label">مجموعة العملاء</label>
