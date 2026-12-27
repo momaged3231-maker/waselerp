@@ -59,9 +59,9 @@ export default function CustomerAdvancesPage() {
     try {
       const d = await apiFetch<any>(`/sales/customer-advances/${id}`);
       setDetail(d);
-      const inv = await apiFetch<any>(`/invoices?partyId=${d.partyId}&pageSize=200`);
+      const inv = await apiFetch<any>(`/sales/invoices?partyId=${d.partyId}&pageSize=200`);
       const list = Array.isArray(inv) ? inv : (inv?.items ?? []);
-      setInvoices(list.filter((x: any) => Number(x.paid_amount) < Number(x.total_amount) && x.invoice_type === 1));
+      setInvoices(list.filter((x: any) => Number(x.paidAmount) < Number(x.totalAmount) && Number(x.invoiceType) === 1));
       const maxApply = Math.min(Number(d.remainingAmount), 0);
       setApplyForm({ invoiceId: 0, amount: '' });
       void maxApply;
@@ -99,8 +99,8 @@ export default function CustomerAdvancesPage() {
   async function applyAdvance() {
     setError(''); setMessage('');
     if (!detail || !applyForm.invoiceId) { setError('اختر الفاتورة أولًا'); return; }
-    const inv = invoices.find((x) => Number(x.invoice_id) === Number(applyForm.invoiceId));
-    const cap = Math.min(Number(detail.remainingAmount), Number(inv?.total_amount ?? 0) - Number(inv?.paid_amount ?? 0));
+    const inv = invoices.find((x) => Number(x.invoiceId) === Number(applyForm.invoiceId));
+    const cap = Math.min(Number(detail.remainingAmount), Number(inv?.totalAmount ?? 0) - Number(inv?.paidAmount ?? 0));
     if (!(Number(applyForm.amount) > 0) || Number(applyForm.amount) > cap) {
       setError(`المبلغ يجب أن يكون بين 0 و ${cap}`);
       return;
@@ -199,7 +199,7 @@ export default function CustomerAdvancesPage() {
                 <h3 className="font-bold">تطبيق على فاتورة</h3>
                 <select className="input w-full" value={applyForm.invoiceId} onChange={(e) => setApplyForm({ ...applyForm, invoiceId: Number(e.target.value) })}>
                   <option value={0}>— اختر فاتورة مفتوحة —</option>
-                  {invoices.map((i) => <option key={i.invoice_id} value={i.invoice_id}>{i.invoice_no} — المتبقي {formatMoney(Number(i.total_amount) - Number(i.paid_amount))}</option>)}
+                  {invoices.map((i) => <option key={i.invoiceId} value={i.invoiceId}>{i.invoiceNo} — المتبقي {formatMoney(Number(i.totalAmount) - Number(i.paidAmount))}</option>)}
                 </select>
                 <input type="number" className="input w-full" placeholder="المبلغ" value={applyForm.amount} onChange={(e) => setApplyForm({ ...applyForm, amount: e.target.value })} />
                 <button className="btn" onClick={applyAdvance}>تأكيد التطبيق</button>
