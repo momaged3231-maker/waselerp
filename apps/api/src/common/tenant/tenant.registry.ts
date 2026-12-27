@@ -29,10 +29,6 @@ export interface PlatformUserRecord {
   last_login_at: string | null;
 }
 
-/** The first company: it lives in the `tenant_main` schema. */
-export const MAIN_TENANT_CODE = 'MAIN';
-export const MAIN_TENANT_SCHEMA = 'tenant_main';
-
 /**
  * Registry of every company hosted on this installation.
  *
@@ -115,36 +111,8 @@ export class TenantRegistryService implements OnModuleInit {
         created_at       timestamptz  NOT NULL DEFAULT now()
       )`);
 
-    await this.ensureMainTenant();
     await this.ensurePlatformAdmin();
     this.ready = true;
-  }
-
-  /** Registers the default installation (`public` schema) as company `MAIN`. */
-  private async ensureMainTenant(): Promise<void> {
-    const existing = await this.db.one<{ tenant_id: number }>(
-      'SELECT tenant_id FROM platform.tenants WHERE schema_name = $1::text',
-      [MAIN_TENANT_SCHEMA],
-    );
-    if (existing) return;
-
-    let companyName = 'الشركة الافتراضية';
-    try {
-      const row = await this.db.one<{ setting_value: string }>(
-        `SELECT setting_value FROM ${MAIN_TENANT_SCHEMA}.app_settings
-          WHERE setting_key = 'CompanyName' LIMIT 1`,
-      );
-      if (row?.setting_value) companyName = row.setting_value;
-    } catch {
-      // The tenant schema may not be migrated yet — fall back to the default name.
-    }
-
-    await this.db.query(
-      `INSERT INTO platform.tenants (tenant_code, schema_name, company_name, status, is_active)
-       VALUES ($1::text, $2::text, $3::text, 'paid', true)
-       ON CONFLICT (tenant_code) DO NOTHING`,
-      [MAIN_TENANT_CODE, MAIN_TENANT_SCHEMA, companyName],
-    );
   }
 
   /**

@@ -52,6 +52,25 @@ const CONFIG = DATABASE_URL
             (SELECT count(*)::int FROM branches) AS branches`,
   );
   console.log('[seed] done', counts.rows[0]);
+
+  // Registering the company is an explicit operator step, not something the API
+  // does on boot: an installation may host no company at all, and a company
+  // that was deleted must not come back the next time the API restarts.
+  if (schema !== 'public' && schema !== 'tenant_template') {
+    const code = schema.replace(/^tenant_/, '').toUpperCase();
+    const nameRow = await client.query(
+      `SELECT setting_value FROM "${schema}".app_settings WHERE setting_key = 'CompanyName' LIMIT 1`,
+    );
+    const companyName = nameRow.rows[0]?.setting_value ?? code;
+    await client.query(
+      `INSERT INTO platform.tenants (tenant_code, schema_name, company_name, status, is_active)
+       VALUES ($1::text, $2::text, $3::text, 'paid', true)
+       ON CONFLICT (tenant_code) DO NOTHING`,
+      [code, schema, companyName],
+    );
+    console.log(`[seed] company ${code} registered for schema ${schema}`);
+  }
+
   await client.end();
 })().catch((error) => {
   console.error('[seed] error:', error);
