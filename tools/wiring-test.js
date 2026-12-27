@@ -83,6 +83,15 @@ function walk(dir) {
 walk(webApp);
 check('no screen calls the non-existent /warehouses or /invoices paths', offenders.length === 0, offenders.join(', '));
 
+// The boot seed must not invent a company. A company is registered when an
+// operator seeds its schema, or when someone registers through the app — never
+// on startup, otherwise a deleted company reappears at the next restart.
+const registry = read('apps/api/src/common/tenant/tenant.registry.ts');
+check('the API does not register a default company on boot',
+  !registry.includes('INSERT INTO platform.tenants') && !registry.includes('ensureMainTenant'));
+check('seeding a company schema registers that company explicitly',
+  read('apps/api/src/cli/seed.ts').includes('INSERT INTO platform.tenants'));
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} wiring checks passed`);
 if (failed.length) {
