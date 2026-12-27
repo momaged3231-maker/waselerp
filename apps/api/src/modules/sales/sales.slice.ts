@@ -20,6 +20,16 @@ import {
 import { LiveEventsService } from '../events/live-events.service';
 import { EventsModule } from '../events/events.slice';
 
+/**
+ * An empty query string is not a date. The reports screen sends `from=&to=`
+ * when its date boxes are untouched, and `''::date` is a hard error in
+ * Postgres — the report answered 500 instead of "everything".
+ */
+function dateParam(value?: string): string | null {
+  const trimmed = (value ?? '').trim();
+  return trimmed === '' ? null : trimmed;
+}
+
 export interface CartLineInput {
   itemId: number;
   unitId: number;
@@ -2231,7 +2241,7 @@ export class SalesService {
                 SELECT 1 FROM invoice_lines q
                  WHERE q.invoice_id = r.invoice_id AND q.item_id = $4::int))
         ORDER BY r.invoice_date DESC, r.invoice_no, l.line_number`,
-      [from ?? null, to ?? null, partyId ?? null, itemId ?? null],
+      [dateParam(from), dateParam(to), partyId ?? null, itemId ?? null],
     );
   }
 
@@ -2256,7 +2266,7 @@ export class SalesService {
           AND ($3::int IS NULL OR cn.party_id = $3::int)
           AND ($4::bigint IS NULL OR cn.parent_invoice_id = $4::bigint)
         ORDER BY cn.invoice_date DESC, cn.invoice_no`,
-      [from ?? null, to ?? null, partyId ?? null, invoiceId ?? null],
+      [dateParam(from), dateParam(to), partyId ?? null, invoiceId ?? null],
     );
   }
 }
