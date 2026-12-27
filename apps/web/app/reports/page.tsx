@@ -8,7 +8,7 @@ import { downloadBase64File, downloadCsv, printPage } from '@/lib/export';
 const XLSX_TABS = ['sales', 'items', 'stock', 'parties', 'cash', 'reorder', 'aging', 'commissions'];
 
 export default function ReportsPage() {
-  const [tab, setTab] = useState<'sales' | 'items' | 'stock' | 'parties' | 'cash' | 'reorder' | 'aging' | 'commissions' | 'pivot'>('sales');
+  const [tab, setTab] = useState<'sales' | 'items' | 'stock' | 'parties' | 'cash' | 'reorder' | 'aging' | 'commissions' | 'pivot' | 'returns' | 'creditNotes'>('sales');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [groupBy, setGroupBy] = useState('day');
@@ -35,8 +35,12 @@ export default function ReportsPage() {
       reorder: '/reports/reorder',
       aging: '/reports/debt-aging',
       commissions: '/reports/commissions',
+      returns: '/sales/reports/returns',
+      creditNotes: '/sales/reports/credit-notes',
     };
-    setData(await apiFetch(`${endpoint[tab]}?${query.toString()}`));
+    // The sales return/credit-note reports answer { items }, the others answer an array.
+    const result = await apiFetch<any>(`${endpoint[tab]}?${query.toString()}`);
+    setData(Array.isArray(result) ? result : (result?.items ?? []));
   }
 
   useEffect(() => { load(); }, [tab, from, to, groupBy]);
@@ -65,7 +69,7 @@ export default function ReportsPage() {
           ['sales', 'ملخص المبيعات'], ['items', 'أكثر الأصناف'], ['stock', 'قيمة المخزون'],
           ['parties', 'أرصدة العملاء والموردين'], ['cash', 'حركة الخزينة'],
           ['reorder', 'حد الطلب'], ['aging', 'أعمار الديون'], ['commissions', 'عمولات المندوبين'],
-          ['pivot', 'جدول محوري'],
+          ['pivot', 'جدول محوري'], ['returns', 'مرتجع المبيعات'], ['creditNotes', 'إشعارات دائنة للمبيعات'],
         ] as const).map(([key, label]) => (
           <button key={key} onClick={() => setTab(key)} className={tab === key ? 'btn-primary' : 'btn-soft'}>{label}</button>
         ))}
@@ -132,6 +136,57 @@ export default function ReportsPage() {
                   </tr>
                 ))}
                 {(!data || data.length === 0) && <tr><td colSpan={5} className="text-center text-slate-400 py-8">لا توجد بيانات</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'returns' && (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>المرتجع</th><th>التاريخ</th><th>الفاتورة الأصلية</th><th>العميل</th><th>الصنف</th><th>الكمية</th><th>السعر</th><th>القيمة</th><th>التالف</th><th>قيمة التلف</th><th>السبب</th></tr></thead>
+              <tbody>
+                {(data ?? []).map((row: any, index: number) => (
+                  <tr key={index}>
+                    <td className="font-mono text-xs">{row.return_no}</td>
+                    <td className="text-xs">{String(row.return_date ?? '').slice(0, 10)}</td>
+                    <td className="font-mono text-xs">{row.parent_invoice_no ?? '—'}</td>
+                    <td className="text-xs">{row.party_name ?? '—'}</td>
+                    <td className="text-xs">{row.item_name}</td>
+                    <td>{Number(row.return_qty).toFixed(2)}</td>
+                    <td>{formatMoney(row.unit_price)}</td>
+                    <td className="font-bold">{formatMoney(row.value)}</td>
+                    <td>{Number(row.damaged_qty ?? 0) ? Number(row.damaged_qty).toFixed(2) : '—'}</td>
+                    <td>{Number(row.damaged_value ?? 0) ? formatMoney(row.damaged_value) : '—'}</td>
+                    <td className="text-xs">{row.reason ?? '—'}</td>
+                  </tr>
+                ))}
+                {(!data || data.length === 0) && <tr><td colSpan={11} className="text-center text-slate-400 py-8">لا توجد مرتجعات في الفترة</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'creditNotes' && (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>الإشعار</th><th>الفاتورة الأصلية</th><th>العميل</th><th>الفرع</th><th>التاريخ</th><th>قيمة التسوية</th><th>الضريبة</th><th>الإجمالي</th><th>السبب</th><th>مرحّل</th></tr></thead>
+              <tbody>
+                {(data ?? []).map((row: any, index: number) => (
+                  <tr key={index}>
+                    <td className="font-mono text-xs">{row.credit_note_no}</td>
+                    <td className="font-mono text-xs">{row.parent_invoice_no ?? '—'}</td>
+                    <td className="text-xs">{row.party_name ?? '—'}</td>
+                    <td className="text-xs">{row.branch_name ?? '—'}</td>
+                    <td className="text-xs">{String(row.credit_note_date ?? '').slice(0, 10)}</td>
+                    <td>{formatMoney(row.settlement_amount)}</td>
+                    <td>{formatMoney(row.tax_amount)}</td>
+                    <td className="font-bold">{formatMoney(row.total_amount)}</td>
+                    <td className="text-xs">{row.reason ?? '—'}</td>
+                    <td className="text-xs">{row.posted ? 'نعم' : 'لا'}</td>
+                  </tr>
+                ))}
+                {(!data || data.length === 0) && <tr><td colSpan={10} className="text-center text-slate-400 py-8">لا توجد إشعارات في الفترة</td></tr>}
               </tbody>
             </table>
           </div>

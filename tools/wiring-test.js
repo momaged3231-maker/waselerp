@@ -56,6 +56,9 @@ check('restaurant setup is gated on items.manage (the API permission for it)',
 check('accounting reports screen exposes the reconciliation tab',
   has('apps/web/app/accounting/reports/page.tsx', "setTab('recon')") &&
   has('apps/web/app/accounting/reports/page.tsx', '/accounting/reports/reconciliation'));
+check('sales returns and credit-note reports have a tab',
+  has('apps/web/app/reports/page.tsx', '/sales/reports/returns') &&
+  has('apps/web/app/reports/page.tsx', '/sales/reports/credit-notes'));
 check('party form sets the payment terms the invoice due date reads',
   has('apps/web/components/screens/PartiesScreen.tsx', 'paymentTermsDays'));
 
