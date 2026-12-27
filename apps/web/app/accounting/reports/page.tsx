@@ -12,6 +12,13 @@ type Tab = 'trial' | 'pnl' | 'balance' | 'ledger' | 'tax' | 'cost' | 'recon';
 export default function AccountingReportsPage() {
   const { can } = useSession();
   const [tab, setTab] = useState<Tab>('trial');
+  // Deep link: /accounting/reports?tab=recon opens the reconciliation view.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    const allowed: Tab[] = ['trial', 'pnl', 'balance', 'ledger', 'tax', 'cost', 'recon'];
+    if (wanted && (allowed as string[]).includes(wanted)) setTab(wanted as Tab);
+  }, []);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [asOf, setAsOf] = useState('');

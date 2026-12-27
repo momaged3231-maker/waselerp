@@ -96,6 +96,12 @@ function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [s
 
 export default function DefinitionsPage() {
   const [key, setKey] = useState<DefinitionKey>('branches');
+  // Deep link: /definitions?tab=parties opens the tab directly.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    if (wanted && NAV.some((entry) => entry.key === wanted)) setKey(wanted as DefinitionKey);
+  }, []);
 
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [units, setUnits] = useState<any[]>([]);

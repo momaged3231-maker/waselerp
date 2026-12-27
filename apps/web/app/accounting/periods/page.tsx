@@ -33,6 +33,12 @@ export default function PeriodsPage() {
   const [bypassTarget, setBypassTarget] = useState<Period | null>(null);
   const [bypassReason, setBypassReason] = useState('');
   const [form, setForm] = useState({ name: '', startDate: '', endDate: '' });
+  // Deep link: /accounting/periods?status=open shows only the periods still open.
+  const [onlyOpen, setOnlyOpen] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (new URLSearchParams(window.location.search).get('status') === 'open') setOnlyOpen(true);
+  }, []);
 
   const reload = useCallback(async () => {
     const rows = await apiFetch<any[]>('/accounting/periods');
@@ -164,7 +170,7 @@ export default function PeriodsPage() {
             <tr><th>الفترة</th><th>من</th><th>إلى</th><th>الحالة</th><th>صافي الدخل</th><th></th></tr>
           </thead>
           <tbody>
-            {periods.map((p) => (
+            {(onlyOpen ? periods.filter((row) => !row.isClosed) : periods).map((p) => (
               <tr key={p.periodId}>
                 <td className="font-bold">{p.name}</td>
                 <td dir="ltr" className="text-xs">{p.startDate?.slice(0, 10)}</td>
@@ -186,7 +192,7 @@ export default function PeriodsPage() {
                 </td>
               </tr>
             ))}
-            {!periods.length && (
+            {!(onlyOpen ? periods.filter((row) => !row.isClosed) : periods).length && (
               <tr><td colSpan={6} className="text-center text-slate-400 py-6">لا توجد فترات — أنشئ فترة للبدء.</td></tr>
             )}
           </tbody>

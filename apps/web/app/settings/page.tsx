@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import AppShell from '@/components/AppShell';
 import {
   SettingsProvider, useSettings,
@@ -60,6 +60,12 @@ const TABS: { key: SettingTab; label: string }[] = [
 
 function SettingsInner() {
   const [tab, setTab] = useState<SettingTab>('general');
+  // Deep link: /settings?tab=users opens the tab directly.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    if (wanted && TABS.some((entry) => entry.key === wanted)) setTab(wanted as SettingTab);
+  }, []);
   const { map, loading, error, savedAt, saveAll, reloadAll, bumpRefresh, refreshKey } = useSettings();
 
   const saved = savedAt !== null && Date.now() - savedAt < 4000;

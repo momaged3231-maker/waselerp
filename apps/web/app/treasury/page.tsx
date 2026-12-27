@@ -118,7 +118,7 @@ export default function TreasuryPage() {
             <b>إدارة الحسابات والخزائن</b> (إضافة / تعديل / حذف الحسابات والربط المحاسبي) انتقلت إلى «البيانات الأساسية ← الحسابات البنكية والخزائن».
           </div>
 
-          <div className="card">
+          <div className="card" id="movements">
             <div className="card-title"><span>آخر الحركات</span></div>
             <div className="table-wrap">
               <table className="table">

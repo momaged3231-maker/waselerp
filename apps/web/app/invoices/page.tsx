@@ -21,6 +21,14 @@ export default function InvoicesPage() {
   const [rows, setRows] = useState<any[]>([]);
   const [totals, setTotals] = useState<any>(null);
   const [type, setType] = useState(1);
+  // Deep link: /invoices?type=3 opens the sales-return view.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const raw = new URLSearchParams(window.location.search).get('type');
+    if (raw === null) return;
+    const parsed = Number(raw);
+    if (TYPES.some((row) => row.value === parsed)) setType(parsed);
+  }, []);
   const [search, setSearch] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -200,7 +208,7 @@ export default function InvoicesPage() {
           <span>الفواتير ({rows.length})</span>
           <button className="btn-primary" data-testid="new-purchase-invoice" onClick={() => setCreatingPurchase(true)}>+ فاتورة مشتريات جديدة</button>
           <div className="flex flex-wrap gap-2">
-            <select className="input w-36 py-1.5" value={type} onChange={(e) => { const v = Number(e.target.value); setType(v); void load(v); }}>
+            <select data-testid="invoice-type" className="input w-36 py-1.5" value={type} onChange={(e) => { const v = Number(e.target.value); setType(v); void load(v); }}>
               {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
             </select>
             <input className="input w-40 py-1.5" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />

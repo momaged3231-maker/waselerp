@@ -30,6 +30,14 @@ export default function StocktakesPage() {
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
   const [status, setStatus] = useState(0);
+  // Deep link: /inventory/stocktakes?status=1 opens only the open counts.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const raw = new URLSearchParams(window.location.search).get('status');
+    if (raw === null) return;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) setStatus(parsed);
+  }, []);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [showCreate, setShowCreate] = useState(false);

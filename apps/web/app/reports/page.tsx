@@ -9,6 +9,13 @@ const XLSX_TABS = ['sales', 'items', 'stock', 'parties', 'cash', 'reorder', 'agi
 
 export default function ReportsPage() {
   const [tab, setTab] = useState<'sales' | 'items' | 'stock' | 'parties' | 'cash' | 'reorder' | 'aging' | 'commissions' | 'pivot' | 'returns' | 'creditNotes' | 'grni'>('sales');
+  // Deep link: /reports?tab=aging opens the tab directly.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    const allowed = ['sales', 'items', 'stock', 'parties', 'cash', 'reorder', 'aging', 'commissions', 'pivot', 'returns', 'creditNotes', 'grni'];
+    if (wanted && allowed.includes(wanted)) setTab(wanted as typeof tab);
+  }, []);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [groupBy, setGroupBy] = useState('day');
