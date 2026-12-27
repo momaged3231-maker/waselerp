@@ -20,9 +20,14 @@ export default function ReportsPage() {
   const [to, setTo] = useState('');
   const [groupBy, setGroupBy] = useState('day');
   const [data, setData] = useState<any>(null);
+  const [loadError, setLoadError] = useState('');
   const [exporting, setExporting] = useState(false);
 
   async function load() {
+    // Clear first: when a tab's request fails, the previous tab's rows used to
+    // stay on screen under the new table's headings and render as NaN.
+    setData(null);
+    setLoadError('');
     const query = new URLSearchParams({ from, to });
     if (tab === 'sales') query.set('groupBy', groupBy);
     if (tab === 'pivot') {
@@ -48,8 +53,13 @@ export default function ReportsPage() {
     };
     // The sales return/credit-note reports answer { items }, the others answer an array,
     // and the GRNI aging answers a bucket object the screen renders as a whole.
-    const result = await apiFetch<any>(`${endpoint[tab]}?${query.toString()}`);
-    setData(tab === 'grni' ? result : (Array.isArray(result) ? result : (result?.items ?? [])));
+    try {
+      const result = await apiFetch<any>(`${endpoint[tab]}?${query.toString()}`);
+      setData(tab === 'grni' ? result : (Array.isArray(result) ? result : (result?.items ?? [])));
+    } catch (error: any) {
+      setData(tab === 'grni' ? null : []);
+      setLoadError(error?.message ?? 'تعذر تحميل التقرير');
+    }
   }
 
   useEffect(() => { load(); }, [tab, from, to, groupBy]);
@@ -73,6 +83,11 @@ export default function ReportsPage() {
 
   return (
     <AppShell title="التقارير">
+      {loadError && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 mb-3">
+          {loadError}
+        </div>
+      )}
       <div className="flex flex-wrap gap-2 mb-4 items-center">
         {([
           ['sales', 'ملخص المبيعات'], ['items', 'أكثر الأصناف'], ['stock', 'قيمة المخزون'],
