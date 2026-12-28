@@ -23,6 +23,11 @@ env:
   JWT_SECRET: ci-only-signing-secret-0123456789abcdef
   # F7 — the seed refuses to create a published admin password; CI supplies one.
   SEED_ADMIN_PASSWORD: ci-admin-password-not-published
+  # Ops — the in-process ticker stays off in CI (the test drives the scheduler
+  # explicitly), and the cron entry point gets a secret to prove it refuses
+  # without one.
+  SCHEDULER_TICKER: 'off'
+  SCHEDULER_SECRET: ci-scheduler-secret-0123456789
 
 jobs:
   verify:
@@ -92,6 +97,22 @@ jobs:
       - name: Seed reference masters (tenant_main)
         run: node tools/pg/seed-reference.js "$PGDATABASE" --schema=tenant_main
 
+      # ---------------- Ops: backups + restore drill ----------------
+      # pg_dump must not be older than the server or it refuses to dump.
+      - name: Ensure PostgreSQL 16 client
+        run: |
+          if [ "$(pg_dump --version | grep -oE '[0-9]+' | head -1)" -lt 16 ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client-16
+          fi
+          pg_dump --version
+
+      # The drill needs a throwaway database it can create and drop.
+      - name: Backup + restore drill (throwaway database)
+        env:
+          RESTORE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: node tools/backup/backup-test.js
+
       # ---------------- Tests ----------------
       - name: Start API
         working-directory: apps/api
@@ -105,6 +126,11 @@ jobs:
 
       - name: Smoke test (end-to-end)
         run: node tools/smoke-test.js
+
+      # Ops — depreciation and recurring fees run on their own schedule, and a
+      # repeated fire never double-posts.
+      - name: Scheduler test (end-to-end)
+        run: node tools/scheduler-test.js
 
       - name: Stop API
         if: always()

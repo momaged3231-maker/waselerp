@@ -566,5 +566,6 @@ export class BankExpensesController {
 @Module({
   controllers: [BankExpensesController],
   providers: [BankExpensesService],
+  exports: [BankExpensesService],
 })
 export class BankExpensesModule {}

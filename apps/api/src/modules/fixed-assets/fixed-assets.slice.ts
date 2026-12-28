@@ -572,5 +572,6 @@ export class FixedAssetsController {
 @Module({
   controllers: [FixedAssetsController],
   providers: [FixedAssetsService],
+  exports: [FixedAssetsService],
 })
 export class FixedAssetsModule {}
