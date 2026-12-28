@@ -2,21 +2,20 @@ name: Uptime
 
 # F8 - an outage has to reach Mo before a customer calls him.
 #
-# The API does not run on Vercel, so a Vercel cron cannot watch it. This check
-# uses what the project already has: GitHub. A scheduled workflow probes the
-# public health endpoint; when the API or its database is down it opens one
-# issue labelled ops-alert, which GitHub emails to the repository owner, and it
-# closes that issue again when the API answers.
+# Two checks, because one was not enough: on 2026-12-28 the health endpoint
+# answered 200 for minutes while login and every authenticated request
+# answered 500, because the deployed code needed a database column its
+# migration had not added yet. A check that only pings the database cannot see
+# that. So the probe also signs in with a deliberately wrong password against a
+# real company code: the API must answer 401, and a 500 there is the alert.
+# Nothing is ever authenticated and nothing is created.
+#
+# A failing check opens one issue labelled ops-alert, assigned to the
+# repository owner — GitHub notifies a person who has been assigned an issue
+# whether or not they watch the repository, and this account sends those by
+# email to its primary address. The issue is closed when both checks pass.
 #
 # No new account, no card, no paid service.
-#
-# Who is told: the issue is assigned to the repository owner. GitHub's default
-# subscriptions notify a person who has been assigned an issue, whether or not
-# they watch the repository — and this account's settings send those
-# notifications by email to its primary address (momaged3231@gmail.com). The
-# repository is not watched, so the assignment is what carries the alert; the
-# recovery comment reaches the same person because an assignment makes them a
-# participant in the thread.
 on:
   schedule:
     # Every 30 minutes. A private repository gets 2,000 Actions minutes a
@@ -39,8 +38,8 @@ jobs:
       - name: Check out (for the alert script)
         uses: actions/checkout@v4
 
-      - name: Probe /api/health
-        id: probe
+      - name: Probe /api/health (the API and its database)
+        id: health
         env:
           HEALTH_URL: ${{ vars.API_HEALTH_URL }}
         run: |
@@ -50,22 +49,49 @@ jobs:
             exit 0
           fi
           # -f is deliberately not used: a 503 is the answer we need to read.
-          code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 20 "$HEALTH_URL" || echo 000)
+          # curl prints 000 itself when it cannot connect; `|| true` keeps the
+          # pipeline alive without appending a second 000.
+          code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 20 "$HEALTH_URL" 2>/dev/null) || true
+          code="${code:-000}"
           echo "status=$code" >> "$GITHUB_OUTPUT"
           echo "health endpoint answered $code"
           head -c 500 /tmp/health.json || true
           echo
 
-      - name: A health route that is not deployed yet is not an outage
-        if: steps.probe.outputs.status == '404'
+      - name: Probe the sign-in path (auth + schema, without signing in)
+        id: auth
+        env:
+          HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+          LOGIN_URL: ${{ vars.API_LOGIN_URL }}
+          COMPANY_CODE: ${{ vars.API_COMPANY_CODE }}
         run: |
-          echo "::warning::The health endpoint answered 404: this deployment does not carry the route yet (the API deploy can lag the merge by a minute). Not opening an outage issue; the next run checks again."
+          if [ -z "$HEALTH_URL" ]; then
+            echo "status=unset" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The login route lives next to the health route unless a variable says otherwise.
+          login_url="${LOGIN_URL:-${HEALTH_URL%/health}/auth/login}"
+          company="${COMPANY_CODE:-79DYTD}"
+          payload=$(printf '{"userName":"uptime-canary-not-a-user","password":"uptime-canary-not-a-password","companyCode":"%s"}' "$company")
+          code=$(curl -sS -o /tmp/auth.json -w '%{http_code}' --max-time 20 \
+            -X POST "$login_url" -H 'Content-Type: application/json' -d "$payload" 2>/dev/null) || true
+          code="${code:-000}"
+          echo "status=$code" >> "$GITHUB_OUTPUT"
+          echo "sign-in canary answered $code (expected 401)"
+          head -c 500 /tmp/auth.json || true
+          echo
+
+      - name: A health route that is not deployed yet is not an outage
+        if: steps.health.outputs.status == '404' && steps.auth.outputs.status == '401'
+        run: |
+          echo "::warning::The health endpoint answered 404: this deployment does not carry the route yet (the API deploy can lag the merge by a minute). Sign-in answers 401, so the API is up. Not opening an outage issue."
 
       - name: Open or close the outage issue
-        if: steps.probe.outputs.status != 'unset' && steps.probe.outputs.status != '404'
+        if: steps.health.outputs.status != 'unset' && steps.health.outputs.status != '404'
         env:
           GH_TOKEN: ${{ github.token }}
-          STATUS: ${{ steps.probe.outputs.status }}
+          HEALTH_STATUS: ${{ steps.health.outputs.status }}
+          AUTH_STATUS: ${{ steps.auth.outputs.status }}
           HEALTH_URL: ${{ vars.API_HEALTH_URL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -74,30 +100,44 @@ jobs:
           gh label create "$label" --color B60205 --description "Uptime alert opened by the uptime workflow" 2>/dev/null || true
           open_issue=$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')
 
-          if [ "$STATUS" = "200" ]; then
+          # Healthy means: the API and its database answer 200, and the sign-in
+          # path answers 401. Anything else is an outage the user can feel.
+          if [ "$HEALTH_STATUS" = "200" ] && [ "$AUTH_STATUS" = "401" ]; then
             if [ -n "$open_issue" ]; then
-              gh issue comment "$open_issue" --body "النظام رجع يرد تاني (200). اتقفل التنبيه ده أوتوماتيك. — $RUN_URL"
+              gh issue comment "$open_issue" --body "النظام رجع يرد تاني: فحص الصحة 200 وتسجيل الدخول 401. اتقفل التنبيه ده أوتوماتيك. — $RUN_URL"
               gh issue close "$open_issue"
             fi
-            echo "healthy"
+            echo "healthy: health 200, sign-in 401"
             exit 0
           fi
 
-          body=$(cat <<EOF
-          فحص الصحة ما ردّش بـ 200.
+          failed=""
+          if [ "$HEALTH_STATUS" != "200" ]; then
+            failed="$failed فحص الصحة ($HEALTH_STATUS)."
+          fi
+          if [ "$AUTH_STATUS" != "401" ]; then
+            failed="$failed مسار تسجيل الدخول ($AUTH_STATUS)."
+          fi
 
-          - الرابط: \`$HEALTH_URL\`
-          - الرد: \`$STATUS\` (200 = تمام، 503 = السيرفر شغال والقاعدة مش متاحة، 000 = مفيش رد خالص)
+          body=$(cat <<EOF
+          الفحص الخارجي فشل.
+
+          - فحص الصحة \`$HEALTH_URL\`: **$HEALTH_STATUS**
+            (200 = تمام · 503 = السيرفر شغال والقاعدة مش متاحة · 000 = مفيش رد خالص)
+          - مسار تسجيل الدخول بمستخدم غير موجود وكلمة مرور خاطئة: **$AUTH_STATUS**
+            (401 = تمام · 500 = الكود شغال بس القاعدة أو الترحيل مش متوافقين · 000 = مفيش رد)
+          - الفحص الفاشل: $failed
           - وقت الفحص: $(date -u '+%Y-%m-%d %H:%M UTC')
           - سجل التشغيل: $RUN_URL
 
-          الرد 503 معناه إن الـ API شغال بس قاعدة البيانات مش متاحة. الرد 000 معناه إن الـ API نفسه مش بيرد.
+          الرد 500 على تسجيل الدخول غالباً معناه إن الكود الجديد اتنشر قبل ترحيل قاعدة البيانات.
+          نفّذ \`DATABASE_URL=... node tools/pg/migrate-all-tenants.js\`، أو ارجع الدمج لحد ما الترحيل يتنفّذ.
           EOF
           )
           if [ -n "$open_issue" ]; then
-            echo "still down (issue #$open_issue already open)"
+            echo "still failing (issue #$open_issue already open): health=$HEALTH_STATUS auth=$AUTH_STATUS"
           else
-            gh issue create --title "🔴 الـ API مش شغال — فحص الصحة رجع $STATUS" --label "$label" \
+            gh issue create --title "🔴 الـ API مش شغال — صحة $HEALTH_STATUS، دخول $AUTH_STATUS" --label "$label" \
               --assignee momaged3231-maker --body "$body"
           fi
           exit 1
