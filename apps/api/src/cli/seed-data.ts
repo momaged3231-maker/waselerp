@@ -199,6 +199,8 @@ export const CHART: {
   { code: '4105', name: 'إيرادات التوصيل', nameEn: 'Delivery Revenue', type: 4, mapping: 'DELIVERY_FEE', mappingLabel: 'إيرادات التوصيل', parent: '4' },
   { code: '4106', name: 'إيراد الخدمة', nameEn: 'Service Charge', type: 4, mapping: 'SERVICE_CHARGE', mappingLabel: 'إيراد الخدمة', parent: '4' },
   { code: '4107', name: 'خصومات وغرامات', nameEn: 'Discounts & Penalties', type: 5, normal: 1, parent: '4' }, // TD-33 — must exist on fresh deploy
+  // F4 — multi-currency: the settlement difference has its own accounts.
+  { code: '4108', name: 'فروق العملة — أرباح', nameEn: 'FX Gain', type: 4, mapping: 'FX_GAIN', mappingLabel: 'أرباح فروق العملة', parent: '4' },
 
   { code: '5', name: 'المصروفات', nameEn: 'Expenses', type: 5, group: true },
   { code: '5101', name: 'تكلفة المبيعات', nameEn: 'Cost of Sales', type: 5, mapping: 'COGS', mappingLabel: 'تكلفة المبيعات', parent: '5', is_control: true },
@@ -215,6 +217,7 @@ export const CHART: {
   { code: '5112', name: 'تالف وهادر', nameEn: 'Damage & Wastage', type: 5, mapping: 'DAMAGE_EXPENSE', mappingLabel: 'تالف وهادر', parent: '5' },
   { code: '5113', name: 'إضافات مخزون', nameEn: 'Inventory Additions', type: 5, mapping: 'INVENTORY_ADDITION', mappingLabel: 'إضافات مخزون', parent: '5' },
   { code: '5114', name: 'فروق أسعار الشراء', nameEn: 'Purchase Price Variance', type: 5, mapping: 'PPV', mappingLabel: 'فروق أسعار الشراء', parent: '5' },
+  { code: '5115', name: 'فروق العملة — خسائر', nameEn: 'FX Loss', type: 5, mapping: 'FX_LOSS', mappingLabel: 'خسائر فروق العملة', parent: '5' },
   { code: '5205', name: 'خصم سداد المبيعات', nameEn: 'Sales Settlement Discount', type: 5, mapping: 'SETTLEMENT_DISCOUNT_SALES', mappingLabel: 'خصم سداد المبيعات (مصروف تمويل)', parent: '5' },
 ];
 
