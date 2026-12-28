@@ -88,6 +88,10 @@ export class AdminService {
   }
 
   async updateUser(id: number, body: any) {
+    // F8 - a role change that takes a permission away must end the sessions
+    // that were signed with it. The permissions are read before the change so
+    // the decision is made on what the user actually held, not on the role ids.
+    const permissionsBefore = body.roleIds ? await this.permissionsOf(id) : null;
     await this.db.query(
       `UPDATE users SET full_name=$2, email=$3, phone=$4, default_branch_id=$5, max_discount_pct=$6,
               is_active=$7, is_cashier=$8, is_sales_rep=$9, commission_pct=$10 WHERE user_id=$1`,
@@ -96,8 +100,14 @@ export class AdminService {
         Number(body.commissionPct ?? 0)],
     );
     if (body.password) {
+      // F8 - an administrator resetting the password signs the user out
+      // everywhere, exactly as the user's own password change does.
       const { hash, salt } = hashPassword(body.password);
-      await this.db.query('UPDATE users SET password_hash=$2, password_salt=$3 WHERE user_id=$1', [id, hash, salt]);
+      await this.db.query(
+        `UPDATE users SET password_hash=$2, password_salt=$3, token_version = token_version + 1
+          WHERE user_id=$1`,
+        [id, hash, salt],
+      );
     }
     if (body.roleIds) {
       await this.db.query('DELETE FROM user_roles WHERE user_id = $1', [id]);
@@ -107,8 +117,28 @@ export class AdminService {
           [id, roleId],
         );
       }
+      const permissionsAfter = await this.permissionsOf(id);
+      const removed = [...(permissionsBefore ?? [])].filter((code) => !permissionsAfter.has(code));
+      if (removed.length) {
+        await this.db.query('UPDATE users SET token_version = token_version + 1 WHERE user_id = $1', [id]);
+        return { userId: id, sessionsEnded: true, removedPermissions: removed };
+      }
+      return { userId: id, sessionsEnded: false, removedPermissions: [] };
     }
     return { userId: id };
+  }
+
+  /** F8 - the permission codes a user holds right now. */
+  private async permissionsOf(userId: number): Promise<Set<string>> {
+    const rows = await this.db.query<{ code: string }>(
+      `SELECT DISTINCT p.code
+         FROM user_roles ur
+         JOIN role_permissions rp ON rp.role_id = ur.role_id
+         JOIN permissions p ON p.permission_id = rp.permission_id
+        WHERE ur.user_id = $1::int`,
+      [userId],
+    );
+    return new Set(rows.map((r) => r.code));
   }
 
   async setUserBranches(id: number, branchIds: number[]) {
@@ -209,6 +239,19 @@ export class AdminService {
   }
 
   async setRolePermissions(roleId: number, codes: string[]) {
+    // F8 - a role edit is a permission change for every user who holds it. The
+    // sessions of those who lose a permission are ended; a role that only gains
+    // permissions leaves its users signed in.
+    const holders = await this.db.query<{ user_id: number }>(
+      'SELECT user_id FROM user_roles WHERE role_id = $1::int',
+      [roleId],
+    );
+    const before = new Map<number, Set<string>>();
+    for (const holder of holders) {
+      const userId = Number(holder.user_id);
+      before.set(userId, await this.permissionsOf(userId));
+    }
+
     await this.db.query('DELETE FROM role_permissions WHERE role_id = $1', [roleId]);
     for (const code of codes ?? []) {
       await this.db.query(
@@ -217,7 +260,16 @@ export class AdminService {
         [roleId, code],
       );
     }
-    return { roleId, permissionCount: (codes ?? []).length };
+
+    let sessionsEnded = 0;
+    for (const [userId, previous] of before) {
+      const current = await this.permissionsOf(userId);
+      const removed = [...previous].filter((code) => !current.has(code));
+      if (!removed.length) continue;
+      await this.db.query('UPDATE users SET token_version = token_version + 1 WHERE user_id = $1::int', [userId]);
+      sessionsEnded += 1;
+    }
+    return { roleId, permissionCount: (codes ?? []).length, sessionsEnded };
   }
 
   // ---------------- settings ---------------- //
