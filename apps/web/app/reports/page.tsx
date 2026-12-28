@@ -1,21 +1,24 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { downloadBase64File, downloadCsv, printPage } from '@/lib/export';
 
 const XLSX_TABS = ['sales', 'items', 'stock', 'parties', 'cash', 'reorder', 'aging', 'commissions'];
 
+const REPORT_TABS = ['sales', 'items', 'stock', 'parties', 'cash', 'reorder', 'aging', 'commissions', 'pivot', 'returns', 'creditNotes', 'grni'] as const;
+type ReportTab = (typeof REPORT_TABS)[number];
+
 export default function ReportsPage() {
-  const [tab, setTab] = useState<'sales' | 'items' | 'stock' | 'parties' | 'cash' | 'reorder' | 'aging' | 'commissions' | 'pivot' | 'returns' | 'creditNotes' | 'grni'>('sales');
-  // Deep link: /reports?tab=aging opens the tab directly.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // Deep link: /reports?tab=aging opens the tab directly. Read at first render:
+  // doing it in an effect fired a second request that raced the first, so the
+  // tab could end up showing the other tab's rows under its own headings.
+  const [tab, setTab] = useState<ReportTab>(() => {
+    if (typeof window === 'undefined') return 'sales';
     const wanted = new URLSearchParams(window.location.search).get('tab');
-    const allowed = ['sales', 'items', 'stock', 'parties', 'cash', 'reorder', 'aging', 'commissions', 'pivot', 'returns', 'creditNotes', 'grni'];
-    if (wanted && allowed.includes(wanted)) setTab(wanted as typeof tab);
-  }, []);
+    return wanted && (REPORT_TABS as readonly string[]).includes(wanted) ? (wanted as ReportTab) : 'sales';
+  });
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [groupBy, setGroupBy] = useState('day');
@@ -23,7 +26,12 @@ export default function ReportsPage() {
   const [loadError, setLoadError] = useState('');
   const [exporting, setExporting] = useState(false);
 
+  // Only the newest request may write: switching tabs quickly, or the deep link
+  // arriving after the first load, used to let an older response win.
+  const loadSeq = useRef(0);
+
   async function load() {
+    const seq = ++loadSeq.current;
     // Clear first: when a tab's request fails, the previous tab's rows used to
     // stay on screen under the new table's headings and render as NaN.
     setData(null);
@@ -35,7 +43,7 @@ export default function ReportsPage() {
         apiFetch(`/reports/pivot/sales?${query.toString()}`),
         apiFetch('/reports/pivot/stock'),
       ]);
-      setData({ salesPivot, stockPivot });
+      if (seq === loadSeq.current) setData({ salesPivot, stockPivot });
       return;
     }
     const endpoint: Record<string, string> = {
@@ -55,8 +63,10 @@ export default function ReportsPage() {
     // and the GRNI aging answers a bucket object the screen renders as a whole.
     try {
       const result = await apiFetch<any>(`${endpoint[tab]}?${query.toString()}`);
+      if (seq !== loadSeq.current) return;
       setData(tab === 'grni' ? result : (Array.isArray(result) ? result : (result?.items ?? [])));
     } catch (error: any) {
+      if (seq !== loadSeq.current) return;
       setData(tab === 'grni' ? null : []);
       setLoadError(error?.message ?? 'تعذر تحميل التقرير');
     }

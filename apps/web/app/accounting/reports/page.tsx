@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import AccountingNav from '@/components/AccountingNav';
 import { apiFetch, formatMoney } from '@/lib/api';
@@ -11,19 +11,20 @@ type Tab = 'trial' | 'pnl' | 'balance' | 'ledger' | 'tax' | 'cost' | 'recon';
 
 export default function AccountingReportsPage() {
   const { can } = useSession();
-  const [tab, setTab] = useState<Tab>('trial');
   // Deep link: /accounting/reports?tab=recon opens the reconciliation view.
-  // `reconciliation` is accepted as well: that is the endpoint's own name and the
-  // one people paste into a link, and silently landing on the trial balance read
-  // as a broken link.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // `reconciliation` is accepted too: that is the endpoint's own name and the one
+  // people paste into a link. Read at first render rather than in an effect — an
+  // effect fired a second request that raced the first and could leave the trial
+  // balance on screen.
+  const [tab, setTab] = useState<Tab>(() => {
+    if (typeof window === 'undefined') return 'trial';
     const wanted = new URLSearchParams(window.location.search).get('tab');
+    if (!wanted) return 'trial';
     const alias: Record<string, Tab> = { reconciliation: 'recon' };
-    const resolved = wanted ? (alias[wanted] ?? (wanted as Tab)) : null;
+    const resolved = alias[wanted] ?? (wanted as Tab);
     const allowed: Tab[] = ['trial', 'pnl', 'balance', 'ledger', 'tax', 'cost', 'recon'];
-    if (resolved && (allowed as string[]).includes(resolved)) setTab(resolved);
-  }, []);
+    return (allowed as string[]).includes(resolved) ? resolved : 'trial';
+  });
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [asOf, setAsOf] = useState('');
@@ -55,45 +56,36 @@ export default function AccountingReportsPage() {
     }
   }
 
+  // Only the newest request may write; a slower earlier response must not
+  // overwrite the tab the user is now looking at.
+  const loadSeq = useRef(0);
+
   async function load() {
+    const seq = ++loadSeq.current;
     setError('');
+    const q = new URLSearchParams();
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
+    if (asOf) q.set('asOf', asOf);
+    const routes: Record<Tab, string> = {
+      trial: '/accounting/reports/trial-balance',
+      pnl: '/accounting/reports/profit-loss',
+      balance: '/accounting/reports/balance-sheet',
+      ledger: '/accounting/reports/general-ledger',
+      tax: '/accounting/reports/tax-summary',
+      cost: '/accounting/reports/cost-centers',
+      recon: '/accounting/reports/reconciliation',
+    };
     try {
-      if (tab === 'trial') {
-        const query = new URLSearchParams();
-        if (from) query.set('from', from);
-        if (to) query.set('to', to);
-        setData(await apiFetch(`/accounting/reports/trial-balance?${query.toString()}`));
-      } else if (tab === 'pnl') {
-        const query = new URLSearchParams();
-        if (from) query.set('from', from);
-        if (to) query.set('to', to);
-        setData(await apiFetch(`/accounting/reports/profit-loss?${query.toString()}`));
-      } else if (tab === 'balance') {
-        const query = new URLSearchParams();
-        if (asOf) query.set('asOf', asOf);
-        setData(await apiFetch(`/accounting/reports/balance-sheet?${query.toString()}`));
-      } else if (tab === 'ledger') {
+      if (tab === 'ledger') {
         if (!accountId) { setData(null); return; }
-        const query = new URLSearchParams({ accountId: String(accountId) });
-        if (from) query.set('from', from);
-        if (to) query.set('to', to);
-        setData(await apiFetch(`/accounting/reports/general-ledger?${query.toString()}`));
-      } else if (tab === 'recon') {
-        const query = new URLSearchParams();
-        if (asOf) query.set('asOf', asOf);
-        setData(await apiFetch(`/accounting/reports/reconciliation?${query.toString()}`));
-      } else if (tab === 'cost') {
-        const query = new URLSearchParams();
-        if (from) query.set('from', from);
-        if (to) query.set('to', to);
-        setData(await apiFetch(`/accounting/reports/cost-centers?${query.toString()}`));
-      } else {
-        const query = new URLSearchParams();
-        if (from) query.set('from', from);
-        if (to) query.set('to', to);
-        setData(await apiFetch(`/accounting/reports/tax-summary?${query.toString()}`));
+        q.set('accountId', String(accountId));
       }
+      const payload = await apiFetch(`${routes[tab]}?${q.toString()}`);
+      if (seq !== loadSeq.current) return;
+      setData(payload);
     } catch (e: any) {
+      if (seq !== loadSeq.current) return;
       setError(e.message);
     }
   }
