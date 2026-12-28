@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDateWithRecordedTime, useDisplayTimezone } from '@/lib/time';
@@ -22,14 +22,16 @@ const SHIPMENT_STATUS: Record<number, string> = {
 export default function DocumentsPage() {
   const { can } = useSession();
   const timeZone = useDisplayTimezone();
-  const [tab, setTab] = useState<Tab>('quotations');
-  // Deep link: /documents?tab=orders opens the orders view.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // Deep link: /documents?tab=orders opens the orders view. Read at first
+  // render rather than in an effect: an effect runs after the first load, so
+  // the quotations request was already in flight and its response could land
+  // on the orders tab.
+  const [tab, setTab] = useState<Tab>(() => {
+    if (typeof window === 'undefined') return 'quotations';
     const wanted = new URLSearchParams(window.location.search).get('tab');
     const allowed: Tab[] = ['quotations', 'orders', 'shipments'];
-    if (wanted && (allowed as string[]).includes(wanted)) setTab(wanted as Tab);
-  }, []);
+    return wanted && (allowed as string[]).includes(wanted) ? (wanted as Tab) : 'quotations';
+  });
   const [rows, setRows] = useState<any[]>([]);
   const [parties, setParties] = useState<any[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
@@ -52,14 +54,26 @@ export default function DocumentsPage() {
 
   const canManage = can('sales.manage');
 
+  // Only the newest request may write; a slower earlier response must not
+  // overwrite the tab the user is now looking at.
+  const loadSeq = useRef(0);
+
   async function load() {
-    if (tab === 'shipments') {
-      const query = new URLSearchParams({ status: String(statusFilter), limit: '100' });
-      setRows(await apiFetch<any[]>(`/shipments?${query.toString()}`));
-      return;
+    const seq = ++loadSeq.current;
+    const query = tab === 'shipments'
+      ? new URLSearchParams({ status: String(statusFilter), limit: '100' })
+      : new URLSearchParams({ search, status: String(statusFilter), limit: '100' });
+    const path = tab === 'shipments' ? `/shipments?${query.toString()}` : `/${tab}?${query.toString()}`;
+    try {
+      const rows = await apiFetch<any[]>(path);
+      if (seq !== loadSeq.current) return;
+      setRows(rows);
+    } catch (e) {
+      // A superseded request failing must not raise an error over the tab that
+      // has already replaced it.
+      if (seq !== loadSeq.current) return;
+      throw e;
     }
-    const query = new URLSearchParams({ search, status: String(statusFilter), limit: '100' });
-    setRows(await apiFetch<any[]>(`/${tab}?${query.toString()}`));
   }
 
   useEffect(() => { load().catch((e) => setError(e.message)); }, [tab, search, statusFilter]);

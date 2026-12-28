@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import AppShell from '@/components/AppShell';
 import StockVoucherScreen from '@/components/screens/StockVoucherScreen';
 import StockTransferScreen from '@/components/screens/StockTransferScreen';
@@ -51,11 +51,14 @@ const TABS: { key: WarehouseTab; label: string }[] = [
 ];
 
 export default function WarehousesPage() {
-  const [key, setKey] = useState<WarehouseTab>('stock-voucher');
-  useEffect(() => {
-    const tab = (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('tab') ?? '' : '') as WarehouseTab;
-    if (tab && TABS.some((x) => x.key === tab)) setKey(tab);
-  }, []);
+  // Deep link: /warehouses?tab=stock-report opens the tab directly. Read at
+  // first render rather than in an effect: an effect runs after the first
+  // load, so the default tab mounted and fetched before the link was applied.
+  const [key, setKey] = useState<WarehouseTab>(() => {
+    if (typeof window === 'undefined') return 'stock-voucher';
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    return wanted && TABS.some((x) => x.key === wanted) ? (wanted as WarehouseTab) : 'stock-voucher';
+  });
 
   const renderTab = () => {
     switch (key) {
