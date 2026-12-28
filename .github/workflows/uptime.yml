@@ -48,8 +48,13 @@ jobs:
           head -c 500 /tmp/health.json || true
           echo
 
+      - name: A health route that is not deployed yet is not an outage
+        if: steps.probe.outputs.status == '404'
+        run: |
+          echo "::warning::The health endpoint answered 404: this deployment does not carry the route yet (the API deploy can lag the merge by a minute). Not opening an outage issue; the next run checks again."
+
       - name: Open or close the outage issue
-        if: steps.probe.outputs.status != 'unset'
+        if: steps.probe.outputs.status != 'unset' && steps.probe.outputs.status != '404'
         env:
           GH_TOKEN: ${{ github.token }}
           STATUS: ${{ steps.probe.outputs.status }}
