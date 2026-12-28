@@ -8,7 +8,9 @@ name: Backup
 #   DATABASE_URL               the live database (read-only use: pg_dump)
 #   SUPABASE_URL               https://<ref>.supabase.co
 #   SUPABASE_SERVICE_ROLE_KEY  service-role key (the backup bucket's owner)
-#   RESTORE_ADMIN_URL          a connection that can CREATE/DROP databases
+# The restore drill runs against a throwaway PostgreSQL container started by the
+# job itself — never against the managed production database (which cannot
+# create databases), so the drill cannot touch real data.
 # Optional: BACKUP_BUCKET (default wasel-backups), BACKUP_RETENTION (default 14)
 
 on:
@@ -24,6 +26,19 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -65,8 +80,9 @@ jobs:
 
       - name: Restore drill (throwaway database)
         env:
+          # Pointed at the job's own container, never at production.
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          RESTORE_ADMIN_URL: ${{ secrets.RESTORE_ADMIN_URL }}
+          RESTORE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
           BACKUP_STORAGE: supabase
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

@@ -641,7 +641,13 @@ export class CronController {
   }
 
   private assertSecret(req: Request) {
-    const expected = this.config.get<string>('SCHEDULER_SECRET') ?? process.env.SCHEDULER_SECRET;
+    // Vercel cron sends `Authorization: Bearer $CRON_SECRET` automatically, so
+    // either name works; without one the endpoint refuses every call.
+    const expected =
+      this.config.get<string>('SCHEDULER_SECRET') ??
+      process.env.SCHEDULER_SECRET ??
+      this.config.get<string>('CRON_SECRET') ??
+      process.env.CRON_SECRET;
     if (!expected) {
       throw new UnauthorizedException('SCHEDULER_SECRET غير مضبوط — لا يمكن تشغيل المجدول من الخارج');
     }
