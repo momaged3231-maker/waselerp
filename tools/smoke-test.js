@@ -114,6 +114,17 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('branch resolved', !!branchId, String(branchId));
   check('login resolves the company', login.tenant?.code === COMPANY_CODE.toUpperCase(), login.tenant?.code);
 
+  // F8 - the health endpoint is what a monitor calls: public, and 200 only
+  // when the database answers too. An unknown path stays a plain 404, so an
+  // uptime check reads the status code and not a body.
+  const health = await fetch(`${BASE}/health`);
+  const healthBody = await health.json().catch(() => ({}));
+  check('F8: /health answers 200 without a token', health.status === 200, String(health.status));
+  check('F8: /health reports the database as up', healthBody?.database?.ok === true,
+    JSON.stringify(healthBody?.database ?? null));
+  const healthUnknown = await fetch(`${BASE}/health/not-a-route`);
+  check('F8: an unknown path is a 404, not a health answer', healthUnknown.status === 404, String(healthUnknown.status));
+
   // F7 — a user can change their own password, and only with the current one.
   const tempPassword = 'smoke-temp-pass-2f7';
   const wrongCurrent = await raw('POST', '/auth/change-password', { currentPassword: 'not-the-password', newPassword: tempPassword });
@@ -124,11 +135,33 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('F7: change-password refuses a published password (400)', publishedNew.status === 400, String(publishedNew.status));
   const changed = await raw('POST', '/auth/change-password', { currentPassword: ADMIN_PASSWORD, newPassword: tempPassword });
   check('F7: change-password succeeds with the current password', changed.status === 200 || changed.status === 201, String(changed.status));
+
+  // F8 - the change ends every session opened with the old password: the
+  // access token and the refresh token issued at login are both dead, so a
+  // phone left signed in does not keep working after the password changes.
+  const staleToken = await raw('GET', '/auth/me', null, login.accessToken);
+  check('F8: the access token from before the password change is refused (401)',
+    staleToken.status === 401, String(staleToken.status));
+  const staleRefresh = await fetch(`${BASE}/auth/refresh`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refreshToken: login.refreshToken }),
+  });
+  check('F8: the refresh token from before the password change is refused (401)',
+    staleRefresh.status === 401, String(staleRefresh.status));
+  const keptSession = await raw('GET', '/auth/me', null, changed.data?.accessToken);
+  check('F8: the device that changed the password stays signed in',
+    keptSession.ok && keptSession.data?.userId === login.user?.userId, String(keptSession.status));
+
   const loginTemp = await raw('POST', '/auth/login', { userName: 'admin', password: tempPassword, companyCode: COMPANY_CODE });
   check('F7: the new password works', loginTemp.status === 200 || loginTemp.status === 201, String(loginTemp.status));
+  token = changed.data?.accessToken;
   const restored = await raw('POST', '/auth/change-password', { currentPassword: tempPassword, newPassword: ADMIN_PASSWORD });
   check('F7: the password can be changed back', restored.status === 200 || restored.status === 201, String(restored.status));
-  token = login.accessToken;
+  const relogin = await call('POST', '/auth/login', { userName: 'admin', password: ADMIN_PASSWORD, companyCode: COMPANY_CODE });
+  token = relogin.accessToken;
+  branchId = relogin.activeBranchId ?? branchId;
+  const freshMe = await raw('GET', '/auth/me', null, token);
+  check('F8: a fresh login after the change works', freshMe.ok, String(freshMe.status));
 
   // 2. create customer
   const party = await call('POST', '/parties', {
@@ -3674,6 +3707,64 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   check('F3b: the same cancel succeeds for a holder of accounting.backpost', adminCancel.ok, String(adminCancel.status));
 
   await raw('POST', `/accounting/periods/${f3bOpen.periodId}/manual-unlock`, { reason: 'انتهى اختبار F3B' });
+
+  // F8 - a role change that removes a permission ends that user's session.
+  const demotedId = await createUser('demoted', 'Administrator');
+  const demoted = await loginAs(`demoted_${stamp}`, testPassword);
+  const demotedBefore = await raw('GET', '/admin/users', null, demoted.accessToken);
+  check('F8: a user with the administrator role can list users', demotedBefore.ok, String(demotedBefore.status));
+
+  const demotedRow = (await call('GET', '/admin/users')).find((u) => u.userId === demotedId);
+  const demotion = await call('PUT', `/admin/users/${demotedId}`, {
+    fullName: demotedRow.fullName, email: demotedRow.email, phone: demotedRow.phone,
+    defaultBranchId: demotedRow.defaultBranchId, maxDiscountPct: demotedRow.maxDiscountPct,
+    isActive: true, isCashier: false, isSalesRep: false, commissionPct: demotedRow.commissionPct,
+    roleIds: [roleId('Cashier')],
+  });
+  check('F8: demoting the user reports the permissions it took away',
+    demotion.sessionsEnded === true && (demotion.removedPermissions ?? []).includes('users.manage'),
+    JSON.stringify(demotion.removedPermissions ?? []).slice(0, 120));
+  const demotedAfter = await raw('GET', '/admin/users', null, demoted.accessToken);
+  check('F8: the demoted user token from before the change is refused (401)', demotedAfter.status === 401, String(demotedAfter.status));
+  const demotedAgain = await loginAs(`demoted_${stamp}`, testPassword);
+  check('F8: the demoted user can sign in again', !!demotedAgain.accessToken);
+  const demotedUsers = await raw('GET', '/admin/users', null, demotedAgain.accessToken);
+  check('F8: the demoted user no longer holds users.manage (403)',
+    demotedUsers.status === 403, String(demotedUsers.status));
+
+  // F8 - editing the role itself ends the sessions of everyone who holds it,
+  // but only when the edit takes a permission away.
+  const cashierRole = roles.find((r) => r.nameEn === 'Cashier');
+  const cashierCodes = cashierRole.permissions ?? [];
+  const withoutSalesView = cashierCodes.filter((code) => code !== 'sales.view');
+  const roleEdit = await call('PUT', `/admin/roles/${cashierRole.roleId}/permissions`, { codes: withoutSalesView });
+  check('F8: the role edit ends the sessions of the holders who lost a permission',
+    roleEdit.sessionsEnded >= 1, String(roleEdit.sessionsEnded));
+  const cashierAfterRoleEdit = await raw('GET', '/sales/invoices?pageSize=1', null, cashier.accessToken);
+  check('F8: the cashier token from before the role edit is refused (401)',
+    cashierAfterRoleEdit.status === 401, String(cashierAfterRoleEdit.status));
+  const roleRestore = await call('PUT', `/admin/roles/${cashierRole.roleId}/permissions`, { codes: cashierCodes });
+  check('F8: restoring the permission does not end sessions again',
+    roleRestore.sessionsEnded === 0, String(roleRestore.sessionsEnded));
+
+  // F8 - a blank date filter means "everything", not a 500. The screens send
+  // from=&to= when the date boxes are untouched.
+  // The nine that answered 500 with ?from=&to= before the fix, plus the two
+  // that were patched by hand earlier: the whole list must stay 200/400.
+  const blankDateReports = [
+    '/accounting/journals', '/accounting/vouchers',
+    '/accounting/reports/budget-vs-actual', '/accounting/reports/cost-centers',
+    '/accounting/reports/general-ledger', '/accounting/reports/profit-loss',
+    '/accounting/reports/tax-summary', '/accounting/reports/trial-balance',
+    '/checks/report', '/sales/reports/returns', '/sales/reports/credit-notes',
+  ];
+  const blankDateFailures = [];
+  for (const path of blankDateReports) {
+    const response = await raw('GET', `${path}?from=&to=`, null, token);
+    if (response.status >= 500) blankDateFailures.push(`${path} -> ${response.status}`);
+  }
+  check('F8: no report answers 500 for an empty date filter',
+    blankDateFailures.length === 0, blankDateFailures.join(' | ').slice(0, 200));
 
   // Static vs runtime measurement: line-start call sites (regex below) vs
   // runtime results.length — loops execute a site once per iteration.
