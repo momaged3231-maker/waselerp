@@ -187,9 +187,12 @@ async function main() {
     const pgDump = toolPath('PG_DUMP', 'pg_dump');
     const clientMajor = versionMajor(execFileSync(pgDump, ['--version'], { encoding: 'utf8' }));
     const serverMajor = versionMajor(serverVersion.rows[0].server_version);
-    if (clientMajor < serverMajor) {
+    // Not just "not older": a NEWER pg_dump writes settings the older server
+    // rejects on restore (PG17's `transaction_timeout` against a 16 server was
+    // exactly that), so the major versions must match.
+    if (clientMajor !== serverMajor) {
       throw new Error(
-        `pg_dump إصداره ${clientMajor} أقدم من السيرفر ${serverMajor} — ثبّت postgresql-client-${serverMajor}`,
+        `pg_dump إصداره ${clientMajor} والسيرفر ${serverMajor} — لازم يتطابقا، وإلا فالنسخة لا تُستعاد على نفس السيرفر. ثبّت postgresql-client-${serverMajor} واضبط PG_DUMP على مساره.`,
       );
     }
 

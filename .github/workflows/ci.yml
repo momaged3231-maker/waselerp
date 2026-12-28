@@ -98,19 +98,27 @@ jobs:
         run: node tools/pg/seed-reference.js "$PGDATABASE" --schema=tenant_main
 
       # ---------------- Ops: backups + restore drill ----------------
-      # pg_dump must not be older than the server or it refuses to dump.
-      - name: Ensure PostgreSQL 16 client
+      # The dump must be taken and restored by a client whose MAJOR version
+      # matches the server: a newer pg_dump writes settings an older server
+      # rejects (PG17 `transaction_timeout` against a PG16 server), and an older
+      # one refuses to dump at all. Pin 16 and assert it before touching data.
+      - name: Pin PostgreSQL 16 client
         run: |
-          if [ "$(pg_dump --version | grep -oE '[0-9]+' | head -1)" -lt 16 ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq postgresql-client-16
-          fi
-          pg_dump --version
+          sudo sh -c 'echo "deb https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/pgdg.gpg
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          /usr/lib/postgresql/16/bin/pg_restore --version
+          /usr/lib/postgresql/16/bin/pg_dump --version | grep -q ' 16\.' || { echo "::error::pg_dump ليس إصدار 16"; exit 1; }
+          /usr/lib/postgresql/16/bin/pg_restore --version | grep -q ' 16\.' || { echo "::error::pg_restore ليس إصدار 16"; exit 1; }
 
       # The drill needs a throwaway database it can create and drop.
       - name: Backup + restore drill (throwaway database)
         env:
           RESTORE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+          PG_DUMP: /usr/lib/postgresql/16/bin/pg_dump
+          PG_RESTORE: /usr/lib/postgresql/16/bin/pg_restore
         run: node tools/backup/backup-test.js
 
       # ---------------- Tests ----------------

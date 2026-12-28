@@ -163,6 +163,13 @@ async function main() {
   const admin = adminTarget();
   const drillDb = `wasel_drill_${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
   const pgRestore = toolPath('PG_RESTORE', 'pg_restore');
+  const restoreMajor = Number((/(\d+)/.exec(execFileSync(pgRestore, ['--version'], { encoding: 'utf8' })) ?? [])[1] ?? 0);
+  const dumpMajor = Number((/(\d+)/.exec(String(manifest?.server?.version ?? '')) ?? [])[1] ?? 0);
+  if (dumpMajor && restoreMajor && dumpMajor !== restoreMajor) {
+    console.error(`[drill] FAILED: pg_restore إصداره ${restoreMajor} والنسخة من سيرفر ${dumpMajor} — يجب التطابق`);
+    process.exitCode = 1;
+    return;
+  }
   let created = false;
   let countsOk = false;
   let migrationsOk = false;
