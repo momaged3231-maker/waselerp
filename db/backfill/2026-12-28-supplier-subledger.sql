@@ -9,8 +9,9 @@
 -- The statements below insert exactly what the current service code writes:
 --   credit note  create → direction 1 (debit), entry_type 3, dated cn_date
 --   credit note  cancel → direction 2 (credit), entry_type 3, dated the cancel day
---   claim        create → direction 1 (debit), entry_type 3, dated the create day
---   claim        cancel → direction 2 (credit), entry_type 3, dated the cancel day
+--   claim settled «من الذمم» → direction 1 (debit), entry_type 3, dated the settlement day
+--   claim        cancel → direction 2 (credit), entry_type 3, dated the cancel day,
+--                         only when the debit exists (nothing to mirror otherwise)
 --
 -- Idempotent: every insert is guarded by NOT EXISTS on that document's own row,
 -- so re-running changes nothing. A cancelled document that predates the fix and
@@ -59,20 +60,19 @@ SELECT cn.branch_id, cn.party_id, COALESCE(cn.cancelled_at::date, cn.cn_date), 2
                     WHERE m.reference_no = cn.credit_note_no
                       AND m.direction = 2 AND m.entry_type = 3);
 
--- 3) Supplier claim, document row: the claim reduces the payable → debit.
+-- 3) Supplier claim settled «من الذمم»: that settlement debits AP for the party,
+--    so it is the only claim moment the subledger follows. A claim's create
+--    journal goes to the claim-receivable account and never touches AP, and the
+--    cash and replacement settlements do not either: those get no row at all.
 INSERT INTO ledger_entries
   (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
-SELECT c.branch_id, c.party_id, c.created_at::date, 1, 3,
-       round(c.claim_amount, 2), c.claim_no, c.notes, NULL
+SELECT c.branch_id, c.party_id, COALESCE(c.settled_at::date, c.created_at::date), 1, 3,
+       round(c.claim_amount, 2), c.claim_no,
+       'سداد مطالبة من الذمم — ' || c.claim_no, NULL
   FROM supplier_claims c
- WHERE c.journal_id IS NOT NULL
-   AND (
-     c.status IN (1, 5)
-     OR (c.status = 4 AND c.cancel_journal_id IS NOT NULL
-         AND EXISTS (SELECT 1 FROM ledger_entries m
-                      WHERE m.reference_no = c.claim_no
-                        AND m.direction = 2 AND m.entry_type = 3))
-   )
+ WHERE c.status = 5
+   AND c.settlement_mode = 2
+   AND c.settlement_journal_id IS NOT NULL
    AND NOT EXISTS (SELECT 1 FROM ledger_entries l
                     WHERE l.reference_no = c.claim_no
                       AND l.direction = 1 AND l.entry_type = 3);

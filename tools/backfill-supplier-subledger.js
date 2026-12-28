@@ -63,10 +63,11 @@ const PREVIEW = `
      AND NOT EXISTS (SELECT 1 FROM ledger_entries m
                       WHERE m.reference_no = cn.credit_note_no AND m.direction = 2 AND m.entry_type = 3)
   UNION ALL
-  SELECT 'claim', c.claim_no, c.party_id, c.branch_id, c.created_at::date, 1, 3,
-         round(c.claim_amount, 2), c.notes
+  SELECT 'claim_settled_from_ap', c.claim_no, c.party_id, c.branch_id,
+         COALESCE(c.settled_at::date, c.created_at::date), 1, 3,
+         round(c.claim_amount, 2), 'سداد مطالبة من الذمم — ' || c.claim_no
     FROM supplier_claims c
-   WHERE c.journal_id IS NOT NULL AND c.status IN (1, 5)
+   WHERE c.status = 5 AND c.settlement_mode = 2 AND c.settlement_journal_id IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM ledger_entries l
                       WHERE l.reference_no = c.claim_no AND l.direction = 1 AND l.entry_type = 3)
   UNION ALL
