@@ -3754,7 +3754,7 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   const blankDateReports = [
     '/accounting/journals', '/accounting/vouchers',
     '/accounting/reports/budget-vs-actual', '/accounting/reports/cost-centers',
-    '/accounting/reports/general-ledger', '/accounting/reports/profit-loss',
+    '/accounting/reports/profit-loss',
     '/accounting/reports/tax-summary', '/accounting/reports/trial-balance',
     '/checks/report', '/sales/reports/returns', '/sales/reports/credit-notes',
   ];
@@ -3765,6 +3765,19 @@ async function loginAs(userName, password) {  const response = await fetch(`${BA
   }
   check('F8: no report answers 500 for an empty date filter',
     blankDateFailures.length === 0, blankDateFailures.join(' | ').slice(0, 200));
+
+  // F8 - the two reports that need an id answered 500 when it was missing,
+  // because Number('') is 0 and Number(undefined) is NaN reached Postgres.
+  for (const path of ['/accounting/reports/general-ledger', '/accounting/reports/budget-vs-actual']) {
+    const missingId = await raw('GET', `${path}?from=&to=`, null, token);
+    check(`F8: ${path} without its id answers 400, not 500`,
+      missingId.status === 400, String(missingId.status));
+  }
+  const glAccount = (await call('GET', '/accounting/accounts')).find((a) => a.accountId);
+  if (glAccount) {
+    const glWithId = await raw('GET', `/accounting/reports/general-ledger?from=&to=&accountId=${glAccount.accountId}`, null, token);
+    check('F8: the general ledger answers with a real account and empty dates', glWithId.ok, String(glWithId.status));
+  }
 
   // Static vs runtime measurement: line-start call sites (regex below) vs
   // runtime results.length — loops execute a site once per iteration.
