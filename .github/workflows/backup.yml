@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -51,19 +51,19 @@ jobs:
         run: npm ci
 
       # The dump must be taken and restored by a client whose MAJOR version
-      # matches the server: a newer pg_dump writes settings an older server
-      # rejects (PG17 `transaction_timeout` against a PG16 server), and an older
-      # one refuses to dump at all. Pin 16 and assert it before touching data.
-      - name: Pin PostgreSQL 16 client
+      # matches the SERVER. Production runs PostgreSQL 17, so the client is 17
+      # and the throwaway restore container is postgres:17 — a PG17 dump does
+      # not restore into a 16 server (`transaction_timeout`).
+      - name: Pin the PostgreSQL client to the server's major version
         run: |
           sudo sh -c 'echo "deb https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/pgdg.gpg
           sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client-16
-          /usr/lib/postgresql/16/bin/pg_dump --version
-          /usr/lib/postgresql/16/bin/pg_restore --version
-          /usr/lib/postgresql/16/bin/pg_dump --version | grep -q ' 16\.' || { echo "::error::pg_dump ليس إصدار 16"; exit 1; }
-          /usr/lib/postgresql/16/bin/pg_restore --version | grep -q ' 16\.' || { echo "::error::pg_restore ليس إصدار 16"; exit 1; }
+          sudo apt-get install -y -qq postgresql-client-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          /usr/lib/postgresql/17/bin/pg_restore --version
+          /usr/lib/postgresql/17/bin/pg_dump --version | grep -q ' 17\.' || { echo "::error::pg_dump ليس إصدار 17 (سيرفر الإنتاج 17)"; exit 1; }
+          /usr/lib/postgresql/17/bin/pg_restore --version | grep -q ' 17\.' || { echo "::error::pg_restore ليس إصدار 17"; exit 1; }
 
       - name: Refuse to run without durable storage
         env:
@@ -83,7 +83,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
           BACKUP_RETENTION: ${{ secrets.BACKUP_RETENTION }}
-          PG_DUMP: /usr/lib/postgresql/16/bin/pg_dump
+          PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
         run: node tools/backup/backup.js --label nightly
 
       - name: Restore drill (throwaway database)
@@ -95,16 +95,12 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
-          PG_DUMP: /usr/lib/postgresql/16/bin/pg_dump
-          PG_RESTORE: /usr/lib/postgresql/16/bin/pg_restore
-        run: node tools/backup/restore-drill.js --backup "$(node -e "
-          const { openStorage } = require('./tools/backup/storage');
-          openStorage('supabase').list('').then((items) => {
-            const dump = items.find((item) => item.key.endsWith('.dump'));
-            if (!dump) { console.error('لا توجد نسخة'); process.exit(1); }
-            console.log(dump.key.replace(/\.dump$/, ''));
-          }).catch((error) => { console.error(error.message); process.exit(1); });
-        ")"
+          PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
+          PG_RESTORE: /usr/lib/postgresql/17/bin/pg_restore
+        run: |
+          BACKUP_NAME="$(node tools/backup/latest.js --require-age-hours 6)"
+          echo "restoring $BACKUP_NAME"
+          node tools/backup/restore-drill.js --backup "$BACKUP_NAME"
 
       - name: Freshness check (fails when the newest backup is stale)
         env:
