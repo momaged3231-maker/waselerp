@@ -28,8 +28,8 @@ import {
   scheduledForDate,
   todayKey,
 } from '../../common/schedule-time';
-import { FixedAssetsService } from '../fixed-assets/fixed-assets.slice';
-import { BankExpensesService } from '../bank-expenses/bank-expenses.slice';
+import { FixedAssetsModule, FixedAssetsService } from '../fixed-assets/fixed-assets.slice';
+import { BankExpensesModule, BankExpensesService } from '../bank-expenses/bank-expenses.slice';
 
 /**
  * Operations slice — the two things a live ERP needs that the screens cannot

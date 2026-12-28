@@ -73,10 +73,26 @@ const monthsAgo = (months, day = 5) => {
     `${depreciationJob?.dayOfMonth} · ${depreciationJob?.runHour}:00 · ${depreciationJob?.timezone}`);
 
   // ------------------------------------------------------------- depreciation
-  // A fresh cash account of our own: no dependence on whatever the seed left.
-  const cash = await call('POST', '/treasury/accounts', {
+  // GL chart first: a treasury account without a GL account cannot post.
+  const glTree = await call('GET', '/accounting/accounts');
+  const list = [];
+  (function walk(nodes) {
+    for (const node of nodes ?? []) { list.push(node); walk(node.children); }
+  })(Array.isArray(glTree) ? glTree : (glTree.accounts ?? []));
+  const glId = (code) => Number((list.find((account) => String(account.code) === code) ?? {}).accountId ?? 0);
+  const cashGl = glId('1101');
+  const bankGl = glId('1102');
+  const expenseGl = glId('5107');
+  check('حسابات GL اللازمة موجودة', Boolean(cashGl && bankGl && expenseGl), `${cashGl}/${bankGl}/${expenseGl}`);
+
+  // A cash treasury account that is linked to a GL account (required to post).
+  const treasury = await call('GET', '/treasury/accounts');
+  const cash = (Array.isArray(treasury) ? treasury : []).find(
+    (account) => Number(account.type) === 1 && account.glAccountId,
+  ) ?? await call('POST', '/treasury/accounts', {
     name: `خزينة اختبار المجدول ${Date.now()}`,
     type: 1,
+    glAccountId: cashGl,
     openingBalance: 0,
   });
   const asset = await call('POST', '/accounting/assets', {
@@ -92,6 +108,26 @@ const monthsAgo = (months, day = 5) => {
     cashAccountId: Number(cash?.cashAccountId ?? cash?.id),
   });
   check('أصل ثابت أُنشئ', !!asset.assetId, String(asset.assetId));
+
+  // --------------------------------------------------------- recurring fees
+  const bank = await call('POST', '/treasury/accounts', {
+    name: `بنك اختبار المجدول ${Date.now()}`,
+    type: 2,
+    bankName: 'بنك اختبار',
+    glAccountId: bankGl,
+    openingBalance: 0,
+  });
+  const rule = await call('POST', '/accounting/bank-expense-rules', {
+    name: `رسوم POS شهرية ${Date.now()}`,
+    bankAccountId: Number(bank.cashAccountId ?? bank.id),
+    expenseAccountId: expenseGl,
+    amount: 250,
+    frequency: 1,
+    dayOfMonth: 1,
+    startDate: monthsAgo(2, 1),
+    counterpartyName: 'شبكة فيزا',
+  });
+  check('قاعدة رسوم متكررة أُنشئت', !!rule.ruleId, String(rule.ruleId));
 
   const firstTick = await call('POST', '/admin/scheduler/tick?force=1');
   const depRun = (firstTick.ran ?? []).find((run) => run.jobKey === 'fixed_assets.depreciation');
@@ -118,51 +154,26 @@ const monthsAgo = (months, day = 5) => {
   check('لا سطر إهلاك مكرر بعد التكتكة الثانية', afterLines.length === lines.length,
     `${lines.length} → ${afterLines.length}`);
 
-  // --------------------------------------------------------- recurring fees
-  const glAccounts = await call('GET', '/accounting/accounts');
-  const list = Array.isArray(glAccounts) ? glAccounts : (glAccounts.accounts ?? glAccounts.lines ?? []);
-  const bankGl = list.find((account) => String(account.code) === '1102');
-  const expenseGl = list.find((account) => String(account.code) === '5107');
-  check('حسابات GL اللازمة موجودة', Boolean(bankGl && expenseGl), `${bankGl?.code}/${expenseGl?.code}`);
-  const bank = await call('POST', '/treasury/accounts', {
-    name: `بنك اختبار المجدول ${Date.now()}`,
-    type: 2,
-    bankName: 'بنك اختبار',
-    glAccountId: Number(bankGl?.accountId ?? bankGl?.id),
-    openingBalance: 0,
-  });
-  const rule = await call('POST', '/accounting/bank-expense-rules', {
-    name: `رسوم POS شهرية ${Date.now()}`,
-    bankAccountId: Number(bank.cashAccountId ?? bank.id),
-    expenseAccountId: Number(expenseGl?.accountId ?? expenseGl?.id),
-    amount: 250,
-    frequency: 1,
-    dayOfMonth: 1,
-    startDate: monthsAgo(2, 1),
-    counterpartyName: 'شبكة فيزا',
-  });
-  check('قاعدة رسوم متكررة أُنشئت', !!rule.ruleId, String(rule.ruleId));
-
-  const feeTick = await call('POST', '/admin/scheduler/tick?force=1');
-  const feeRun = (feeTick.ran ?? []).find((run) => run.jobKey === 'bank_expenses.recurring');
+  const feeRun = (firstTick.ran ?? []).find((run) => run.jobKey === 'bank_expenses.recurring');
   const feePosted = (feeRun?.tenants ?? []).reduce(
     (sum, tenant) => sum + (tenant.branches ?? []).reduce((inner, branch) => inner + Number(branch.posted ?? 0), 0),
     0,
   );
   check('الرسوم المتكررة رُحّلت تلقائيًا', feePosted >= 1, `posted=${feePosted}`);
 
-  const feeTick2 = await call('POST', '/admin/scheduler/tick?force=1');
-  const feeRun2 = (feeTick2.ran ?? []).find((run) => run.jobKey === 'bank_expenses.recurring');
+  const feeRun2 = (secondTick.ran ?? []).find((run) => run.jobKey === 'bank_expenses.recurring');
   const feePosted2 = (feeRun2?.tenants ?? []).reduce(
     (sum, tenant) => sum + (tenant.branches ?? []).reduce((inner, branch) => inner + Number(branch.posted ?? 0), 0),
     0,
   );
   check('إعادة التشغيل لا تكرر ترحيل الرسوم', feePosted2 === 0, `posted=${feePosted2}`);
 
-  const feeRuns = await call('GET', `/accounting/bank-expense-rules/runs?ruleId=${rule.ruleId}`);
-  const runs = (feeRuns.runs ?? []).filter((row) => Number(row.ruleId) === Number(rule.ruleId) && Number(row.status) === 1);
-  const periodKeys = new Set(runs.map((row) => row.periodKey));
-  check('كل فترة رُحّلت مرة واحدة فقط', runs.length === periodKeys.size, `${runs.length} سطر / ${periodKeys.size} فترة`);
+  const feeRuns = await call('GET', '/accounting/bank-expense-rules/runs');
+  const allRuns = Array.isArray(feeRuns) ? feeRuns : (feeRuns.runs ?? []);
+  const runs = allRuns.filter((row) => Number(row.ruleId) === Number(rule.ruleId) && Number(row.status) === 1);
+  const periodKeys = new Set(runs.map((row) => row.periodKey ?? row.periodKeyIso));
+  check('كل فترة رُحّلت مرة واحدة فقط', runs.length >= 1 && runs.length === periodKeys.size,
+    `${runs.length} سطر / ${periodKeys.size} فترة`);
 
   // ----------------------------------------------------------------- the log
   const log = await call('GET', '/admin/scheduler/runs?limit=50');
