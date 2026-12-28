@@ -9,6 +9,14 @@ name: Uptime
 # closes that issue again when the API answers.
 #
 # No new account, no card, no paid service.
+#
+# Who is told: the issue is assigned to the repository owner. GitHub's default
+# subscriptions notify a person who has been assigned an issue, whether or not
+# they watch the repository — and this account's settings send those
+# notifications by email to its primary address (momaged3231@gmail.com). The
+# repository is not watched, so the assignment is what carries the alert; the
+# recovery comment reaches the same person because an assignment makes them a
+# participant in the thread.
 on:
   schedule:
     # Every 30 minutes. A private repository gets 2,000 Actions minutes a
@@ -89,6 +97,7 @@ jobs:
           if [ -n "$open_issue" ]; then
             echo "still down (issue #$open_issue already open)"
           else
-            gh issue create --title "🔴 الـ API مش شغال — فحص الصحة رجع $STATUS" --label "$label" --body "$body"
+            gh issue create --title "🔴 الـ API مش شغال — فحص الصحة رجع $STATUS" --label "$label" \
+              --assignee momaged3231-maker --body "$body"
           fi
           exit 1
