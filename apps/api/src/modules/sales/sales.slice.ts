@@ -7,7 +7,7 @@ import { PoolClient } from 'pg';
 import { DatabaseService } from '../../common/database/database.service';
 import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../common/stock';
 import { getBooleanSetting, assertClientRequestId } from '../../common/settings';
-import { asIsoDate, todayIso } from '../../common/dates';
+import { asIsoDate, dateParam, todayIso } from '../../common/dates';
 import { resolveTaxCategory } from '../../common/tax';
 import { postInvoiceJournal, resolveMapping, resolvePeriod, reverseJournal } from '../../common/posting';
 import { logActivity } from '../../common/audit';
@@ -19,16 +19,6 @@ import {
 } from '../../common/security';
 import { LiveEventsService } from '../events/live-events.service';
 import { EventsModule } from '../events/events.slice';
-
-/**
- * An empty query string is not a date. The reports screen sends `from=&to=`
- * when its date boxes are untouched, and `''::date` is a hard error in
- * Postgres — the report answered 500 instead of "everything".
- */
-function dateParam(value?: string): string | null {
-  const trimmed = (value ?? '').trim();
-  return trimmed === '' ? null : trimmed;
-}
 
 export interface CartLineInput {
   itemId: number;

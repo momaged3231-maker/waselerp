@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { AppModule } from './app.module';
+import { normalizeBlankDateQuery } from './common/query-dates';
 import * as express from 'express';
 
 async function bootstrap() {
@@ -18,6 +19,10 @@ async function bootstrap() {
   // resolves to the real client instead of the last proxy.
   app.getHttpAdapter().getInstance().set('trust proxy', Number.parseInt(process.env.TRUST_PROXY ?? '1', 10));
 
+  // F8 - `?from=&to=` from an untouched date box is not a date: drop the blank
+  // value before Nest binds it, so every report answers "everything" instead
+  // of failing on `''::date`.
+  app.use(normalizeBlankDateQuery);
   app.use(express.json({ limit: 50 * 1024 * 1024 }));
   app.use(express.urlencoded({ extended: true, limit: 50 * 1024 * 1024 }));
 
