@@ -89,14 +89,10 @@ export class SupplierClaimsService {
           branchId, supplierId: partyId, claimId: id, amount, description: `مطالبة مورد ${claimNo}`,
         });
         await client.query('UPDATE supplier_claims SET journal_id=$2::bigint WHERE claim_id=$1::bigint', [id, journalId]);
-        // F4 — same gap as the credit note: the journal posted, the subledger did not.
-        // A claim reduces the payable, so it is a debit (direction 1) of type «return».
-        await client.query(
-          `INSERT INTO ledger_entries
-             (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
-           VALUES ($1::int,$2::int,CURRENT_DATE,1,3,$3,$4,$5,$6::int)`,
-          [branchId, partyId, amount, claimNo, String(dto?.notes ?? '').trim() || null, user.userId],
-        );
+        // The create journal debits the claim-receivable account, not AP, so the
+        // supplier subledger must not move here. It moves at the settlement that
+        // actually debits AP 2101 (mode «من الذمم»), and stays still for the cash
+        // and replacement modes, which never touch the payable.
         if (rejectionId) {
           await client.query('UPDATE purchase_rejections SET claim_id=$2::bigint WHERE rejection_id=$1::bigint', [rejectionId, id]);
         }
@@ -197,6 +193,16 @@ export class SupplierClaimsService {
           });
         }
         settlementRef = ref ?? `cn:${id}`;
+        // The subledger follows AP: this settlement debits the payable for the
+        // party, so the supplier ledger takes the matching debit (direction 1,
+        // type «return»), dated the day the payable actually moved.
+        await client.query(
+          `INSERT INTO ledger_entries
+             (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
+           VALUES ($1::int,$2::int,CURRENT_DATE,1,3,$3,$4,$5,$6::int)`,
+          [branchId, Number(claim.party_id), amount, claim.claim_no,
+            `سداد مطالبة من الذمم — ${claim.claim_no}`, user.userId],
+        );
       } else {
         // cash — Dr Cash / Cr Claim Receivable
         const cash = await client.query<{ gl_account_id: number }>(
@@ -241,11 +247,17 @@ export class SupplierClaimsService {
       await client.query(
         `UPDATE supplier_claims SET status=4, cancelled_at=now(), cancel_reason=$2, cancel_journal_id=$3::bigint
           WHERE claim_id=$1::bigint`, [id, reason, reverseJournalId]);
-      // F4 — mirror the subledger row on cancel.
+      // Mirror only a subledger row that exists: a claim that never moved AP
+      // (open, cash or replacement settlement) has nothing to mirror, and a
+      // spurious credit would break the reconciliation the other way.
       await client.query(
         `INSERT INTO ledger_entries
            (branch_id, party_id, entry_date, direction, entry_type, amount, reference_no, notes, created_by)
-         VALUES ($1::int,$2::int,CURRENT_DATE,2,3,$3,$4,$5,$6::int)`,
+         SELECT $1::int,$2::int,CURRENT_DATE,2,3,$3::numeric,$4::varchar,$5::text,$6::int
+          WHERE EXISTS (SELECT 1 FROM ledger_entries l
+                         WHERE l.reference_no=$4::varchar AND l.direction=1 AND l.entry_type=3)
+            AND NOT EXISTS (SELECT 1 FROM ledger_entries m
+                             WHERE m.reference_no=$4::varchar AND m.direction=2 AND m.entry_type=3)`,
         [branchId, Number(c.party_id), Number(c.claim_amount), c.claim_no, `إلغاء: ${reason}`, user.userId],
       );
       await logActivity(client, { userId: user.userId, branchId, action: 'supplier.claim.cancel',
