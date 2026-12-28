@@ -2083,6 +2083,12 @@ export class AccountingService {
   }
 
   async generalLedger(params: { branchId: number; accountId: number; from?: string; to?: string }) {
+    // A missing accountId used to reach Postgres as NaN: the query failed with
+    // an invalid-integer error and the report answered 500 instead of saying
+    // what was missing.
+    if (!Number.isFinite(params.accountId) || params.accountId <= 0) {
+      throw new BadRequestException('رقم الحساب مطلوب لعرض دفتر الأستاذ');
+    }
     const account = await this.db.one<any>(
       'SELECT account_id, code, name, account_type, normal_side FROM gl_accounts WHERE account_id = $1::int',
       [params.accountId],
@@ -2643,6 +2649,12 @@ export class AccountingService {
   }
 
   async budgetVsActual(params: { budgetId: number; branchId: number; month?: number }) {
+    // Same as the general ledger: Number('') is 0 and Number(undefined) is NaN,
+    // and both reached the budget query as a cast error (500) instead of a
+    // 400 that says which id is missing.
+    if (!Number.isFinite(params.budgetId) || params.budgetId <= 0) {
+      throw new BadRequestException('رقم الموازنة مطلوب لعرض المخطط مقابل الفعلي');
+    }
     const header = await this.db.query<any>(
       `SELECT budget_id AS "budgetId", branch_id AS "branchId", year, name, status,
               currency_code AS "currencyCode"

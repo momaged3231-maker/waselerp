@@ -47,6 +47,7 @@ import { LandedCostModule } from './modules/purchases/landed-cost.slice';
 import { TaxCategoriesModule } from './modules/catalog/tax-categories.slice';
 import { CustomerAdvancesModule } from './modules/sales/customer-advances.slice';
 import { PlatformModule } from './modules/platform/platform.slice';
+import { HealthModule } from './modules/health/health.slice';
 import { resolveJwtSecret } from './common/jwt-secret';
 
 @Module({
@@ -106,6 +107,7 @@ import { resolveJwtSecret } from './common/jwt-secret';
     TaxCategoriesModule,
     CustomerAdvancesModule,
     PlatformModule,
+    HealthModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

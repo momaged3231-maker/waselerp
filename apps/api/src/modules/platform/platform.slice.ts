@@ -218,8 +218,13 @@ export class PlatformService {
       throw new BadRequestException('كلمة المرور الحالية غير صحيحة');
     }
     const { hash, salt } = hashPassword(next);
+    // F8 - bump the session version so every console session opened with the
+    // old password stops working, this one included: the console signs in
+    // again with the new password it just set.
     await this.db.query(
-      'UPDATE platform.platform_users SET password_hash = $2::text, password_salt = $3::text WHERE platform_user_id = $1::int',
+      `UPDATE platform.platform_users
+          SET password_hash = $2::text, password_salt = $3::text, token_version = token_version + 1
+        WHERE platform_user_id = $1::int`,
       [actor.userId, hash, salt],
     );
     await this.tenants.logPlatformAction({

@@ -33,6 +33,12 @@ export interface AuthUser {
   isCashier: boolean;
   isSalesRep: boolean;
   maxDiscountPct: number;
+  /**
+   * F8 - the session version this request's token must carry. A password
+   * change or a role change that removes a permission bumps it, which ends
+   * every token signed before it.
+   */
+  tokenVersion: number;
   /** Company that owns this session (null for platform administrators). */
   tenantId: number | null;
   tenantCode: string | null;
@@ -122,6 +128,11 @@ export class JwtAuthGuard implements CanActivate {
       if (!platformUser || !platformUser.is_active) {
         throw new UnauthorizedException('المستخدم غير موجود أو موقوف');
       }
+      // F8 - a password change on the platform account ends the sessions that
+      // were opened with the old one.
+      if (Number(payload.tv ?? 0) !== Number(platformUser.token_version ?? 0)) {
+        throw new UnauthorizedException('انتهت الجلسة، سجل دخول من جديد');
+      }
       request.user = {
         userId: platformUser.platform_user_id,
         userName: platformUser.user_name,
@@ -132,6 +143,7 @@ export class JwtAuthGuard implements CanActivate {
         isCashier: false,
         isSalesRep: false,
         maxDiscountPct: 0,
+        tokenVersion: Number(platformUser.token_version ?? 0),
         tenantId: null,
         tenantCode: null,
         companyName: null,
@@ -172,6 +184,13 @@ export class JwtAuthGuard implements CanActivate {
       throw error;
     }
     if (!user) throw new UnauthorizedException('المستخدم غير موجود أو موقوف');
+    // F8 - the token must carry the account's current session version: a
+    // password change or a role change that removes a permission bumps the
+    // column, and every token signed before that is refused here, on its next
+    // request, instead of living out its 15 minutes (or its 7-day refresh).
+    if (Number(payload.tv ?? 0) !== Number(user.tokenVersion ?? 0)) {
+      throw new UnauthorizedException('انتهت الجلسة، سجل دخول من جديد');
+    }
     request.user = {
       ...user,
       tenantId: tenant.tenant_id,
@@ -185,7 +204,7 @@ export class JwtAuthGuard implements CanActivate {
   private async loadUser(userId: number): Promise<Omit<AuthUser, 'tenantId' | 'tenantCode' | 'companyName' | 'isPlatformAdmin'> | null> {
     const row = await this.db.one(
       `SELECT u.user_id, u.user_name, u.full_name, u.default_branch_id, u.is_cashier, u.is_sales_rep,
-              u.max_discount_pct
+              u.max_discount_pct, u.token_version
          FROM users u WHERE u.user_id = $1 AND u.is_active = true`,
       [userId],
     );
@@ -217,6 +236,7 @@ export class JwtAuthGuard implements CanActivate {
       isCashier: row.is_cashier,
       isSalesRep: row.is_sales_rep,
       maxDiscountPct: Number(row.max_discount_pct),
+      tokenVersion: Number(row.token_version ?? 0),
     };
   }
 }
