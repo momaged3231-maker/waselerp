@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { PoolClient } from 'pg';
+import { baseCurrencyOf } from './currency';
 
 /**
  * Double-entry posting engine.
@@ -242,11 +243,14 @@ export async function postJournal(client: PoolClient, input: JournalInput): Prom
 
   // Foreign-currency journals: amounts stay in the base currency (debit/credit),
   // the rate converts them back to the document currency for `foreign_amount`.
-  const currencyCode = String(input.currencyCode ?? 'EGP').trim().toUpperCase() || 'EGP';
+  // F4 — the base currency is the company's own (currencies.is_base), never a
+  // hard-coded EGP: a company that books in SAR must not convert its own money.
+  const baseCode = (await baseCurrencyOf(client)).toUpperCase();
+  const currencyCode = String(input.currencyCode ?? baseCode).trim().toUpperCase() || baseCode;
   let exchangeRate = input.exchangeRate === undefined || input.exchangeRate === null
     ? NaN
     : Number(input.exchangeRate);
-  if (currencyCode !== 'EGP') {
+  if (currencyCode !== baseCode) {
     const { rows: currencyRows } = await client.query<{ currency_code: string; rate: string }>(
       'SELECT currency_code, rate::text AS rate FROM currencies WHERE UPPER(currency_code) = $1::text',
       [currencyCode],
@@ -377,6 +381,11 @@ export async function reverseJournal(
     sourceId: journalId,
     userId: options.userId ?? null,
     backpostReason: options.backpostReason ?? null,
+    // F4 — a reversal keeps the currency and rate of the journal it reverses:
+    // the entry amounts are base, and the document figure they came from is
+    // still stated in that document's own currency.
+    currencyCode: header.currency_code ?? undefined,
+    exchangeRate: Number(header.exchange_rate ?? 1) || 1,
     lines: rows.map((row: any) => ({
       accountId: Number(row.account_id),
       debit: Number(row.credit),
@@ -458,6 +467,10 @@ export interface InvoicePostingInput {
   landedCostAmount?: number;
   userId?: number | null;
   journalDate?: string;
+  /** F4 — currency the document was issued in (defaults to the company base). */
+  currencyCode?: string;
+  /** F4 — base units per 1 unit of `currencyCode` on the document date. */
+  exchangeRate?: number;
   /** F3b — documented authority to post into a closed period. */
   backpostReason?: string | null;
 }
@@ -660,6 +673,11 @@ export async function postInvoiceJournal(
     sourceId: input.invoiceId,
     lines,
     userId: input.userId,
+    // F4 — the journal carries the document's currency and rate; the entry
+    // amounts above are already base currency, so the GL stays in one currency
+    // while the document keeps its own figure in gl_entries.foreign_amount.
+    currencyCode: input.currencyCode,
+    exchangeRate: input.exchangeRate,
     backpostReason: input.backpostReason ?? null,
   });
 }
