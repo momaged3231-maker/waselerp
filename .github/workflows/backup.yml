@@ -26,6 +26,9 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
     services:
       postgres:
         image: postgres:17
@@ -110,3 +113,20 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
         run: node tools/backup/list.js --check --max-age-hours 30
+
+      # A backup that fails at 02:00 must not fail quietly. The red run is only
+      # visible to someone watching Actions; an issue assigned to the owner
+      # reaches his inbox, which is where a 4am failure actually gets seen.
+      - name: Raise a visible alarm when the backup fails
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TITLE="فشل النسخة الاحتياطية — Backup workflow"
+          BODY="تشغيل النسخة الاحتياطية فشل في $(date -u '+%Y-%m-%d %H:%M UTC'). التفاصيل: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" --assignee "$GITHUB_REPOSITORY_OWNER"
+          fi
