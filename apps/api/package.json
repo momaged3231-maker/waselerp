@@ -18,7 +18,8 @@
     "test:sales-return-extra": "ts-node --transpile-only -P tests/tsconfig.json tests/purchases/sales-return-extra.test.ts",
     "test:sales-credit-note": "ts-node --transpile-only -P tests/tsconfig.json tests/purchases/sales-credit-note.test.ts",
     "test:sales-integration": "ts-node --transpile-only -P tests/tsconfig.json tests/purchases/sales-integration.test.ts",
-    "test:sales-reports": "ts-node --transpile-only -P tests/tsconfig.json tests/purchases/sales-reports.test.ts"
+    "test:sales-reports": "ts-node --transpile-only -P tests/tsconfig.json tests/purchases/sales-reports.test.ts",
+    "test:claim-subledger": "ts-node --transpile-only -P tests/tsconfig.json tests/purchases/supplier-claim-subledger.test.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",
