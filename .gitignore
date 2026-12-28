@@ -68,3 +68,6 @@ apps/api/apply-p5c.js
 apps/web/test-results/
 apps/web/playwright-report/
 verdict-report.json
+
+# ---- local backup output (never commit dumps) ----
+tools/backup/out/

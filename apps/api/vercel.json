@@ -6,6 +6,9 @@
       "use": "@vercel/node"
     }
   ],
+  "crons": [
+    { "path": "/api/cron/scheduler", "schedule": "0 1 * * *" }
+  ],
   "routes": [
     {
       "src": "/(.*)",
