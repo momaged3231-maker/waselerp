@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { AppModule } from './app.module';
+import { AllExceptionsFilter } from './common/http-error.filter';
 import { normalizeBlankDateQuery } from './common/query-dates';
 import * as express from 'express';
 
@@ -27,6 +28,9 @@ async function bootstrap() {
   app.use(express.urlencoded({ extended: true, limit: 50 * 1024 * 1024 }));
 
   app.setGlobalPrefix('api');
+  // F8 - an unexpected failure is logged with an id the user can quote, and
+  // the response never carries internals.
+  app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
 
   const port = Number(process.env.PORT ?? 4000);
