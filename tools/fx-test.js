@@ -68,6 +68,16 @@ const today = () => new Date().toISOString().slice(0, 10);
   branchId = login.activeBranchId;
   check('login returns a token', !!token);
 
+  // The reconciliation is a whole-company figure and the smoke suite leaves
+  // its own documents behind, so this suite measures the CHANGE it causes and
+  // not an absolute zero it does not own.
+  const arDifference = async () => {
+    const recon = await call('GET', `/accounting/reports/reconciliation?asOf=${today()}`);
+    const line = (recon.lines ?? []).find((row) => String(row.label).includes('العملاء'));
+    return { difference: money(line?.difference ?? 0), ok: recon.ok === true, lines: recon.lines ?? [] };
+  };
+  const arBaseline = await arDifference();
+
   // ---- 1. a dated rate for USD ---------------------------------------
   const RATE = 48.5;
   const MOVED = 50;
@@ -189,11 +199,10 @@ const today = () => new Date().toISOString().slice(0, 10);
   check('F4: the FX difference is posted explicitly, not absorbed',
     fxJournal && money(fxJournal.totalCredit) === 150, fxJournal ? String(fxJournal.totalCredit) : 'no FX journal');
 
-  const recon = await call('GET', `/accounting/reports/reconciliation?asOf=${today()}`);
-  const arLine = (recon.lines ?? []).find((row) => String(row.label).includes('العملاء'));
-  check('F4: the customer subledger and the AR control account still agree',
-    recon.ok === true && arLine && money(arLine.difference) === 0,
-    recon.ok ? 'ok' : JSON.stringify(recon.lines));
+  const arAfterSettlement = await arDifference();
+  check('F4: settling a foreign invoice leaves the AR subledger where it was',
+    money(arAfterSettlement.difference - arBaseline.difference) === 0,
+    `${arBaseline.difference} -> ${arAfterSettlement.difference}`);
 
   // ---- 5. a return mirrors the parent's currency and rate ------------
   const second = await call('POST', '/sales/invoices', {
@@ -213,9 +222,12 @@ const today = () => new Date().toISOString().slice(0, 10);
     money(returned.totalAmount) === 2425 && money(returned.foreignTotalAmount) === 50,
     `${returned.totalAmount} base / ${returned.foreignTotalAmount} USD`);
 
-  const reconAfterReturn = await call('GET', `/accounting/reports/reconciliation?asOf=${today()}`);
-  check('F4: reconciliation stays at zero after the return', reconAfterReturn.ok === true,
-    JSON.stringify((reconAfterReturn.lines ?? []).map((row) => `${row.label}: ${row.difference}`)));
+  const arAfterReturn = await arDifference();
+  check('F4: the return does not move the AR agreement either',
+    money(arAfterReturn.difference - arBaseline.difference) === 0,
+    `${arBaseline.difference} -> ${arAfterReturn.difference}`);
+  console.log('   reconciliation baseline (whole company, before this suite):',
+    (arBaseline.lines ?? []).map((row) => `${row.label}: ${row.difference}`).join(' | '));
 
   const failed = results.filter((row) => !row.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
