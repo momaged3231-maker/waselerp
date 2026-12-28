@@ -92,6 +92,25 @@ check('the API does not register a default company on boot',
 check('seeding a company schema registers that company explicitly',
   read('apps/api/src/cli/seed.ts').includes('INSERT INTO platform.tenants'));
 
+// F4 — a money document issued in a foreign currency must carry its currency
+// and rate from the screen that creates it, or the API stores an EGP document
+// with foreign numbers. Static, like the rest of this file: it pins the field
+// in the request body of every creation screen.
+const pos = 'apps/web/app/pos/page.tsx';
+const purchaseModal = 'apps/web/components/purchases/NewPurchaseInvoiceModal.tsx';
+const currencyLib = 'apps/web/lib/currency.ts';
+check('POS sends currencyCode + exchangeRate on a foreign sale',
+  has(pos, '...(isForeign ? { currencyCode: currencyCode.toUpperCase(), exchangeRate } : {})'));
+check('purchase invoice form sends currencyCode + exchangeRate too',
+  has(purchaseModal, '...(isForeign ? { currencyCode: currencyCode.toUpperCase(), exchangeRate } : {})'));
+check('both screens take the currency list and the dated rate from the API helpers',
+  has(pos, "loadCurrencyOptions") && has(pos, "rateForDate") &&
+  has(purchaseModal, "loadCurrencyOptions") && has(purchaseModal, "rateForDate"));
+check('the rate resolution lives in one place, mirroring the API rule',
+  has(currencyLib, '/accounting/currency-rates') && has(currencyLib, 'export function rateForDate'));
+check('a base-currency document sends neither field (nothing changes for an EGP shop)',
+  has(pos, 'const isForeign = !!currencyCode && currencyCode.toUpperCase() !== baseCurrency.toUpperCase();'));
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} wiring checks passed`);
 if (failed.length) {

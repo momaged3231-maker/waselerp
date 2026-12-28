@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { apiFetch, formatMoney } from '@/lib/api';
+import { loadCurrencyOptions, loadRates, rateForDate, toBaseAmount } from '@/lib/currency';
 import { useSession } from '@/lib/session';
 
 type Line = {
@@ -26,6 +27,11 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
   const [cashAccounts, setCashAccounts] = useState<any[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [vatRate, setVatRate] = useState(14);
+  // F4 — the purchase may be invoiced in a foreign currency; base is default.
+  const [currencyOptions, setCurrencyOptions] = useState<any[]>([]);
+  const [baseCurrency, setBaseCurrency] = useState('EGP');
+  const [currencyCode, setCurrencyCode] = useState('');
+  const [exchangeRate, setExchangeRate] = useState(1);
 
   const [supplierText, setSupplierText] = useState('');
   const [partyId, setPartyId] = useState(0);
@@ -57,11 +63,13 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
       load('/treasury/accounts'),
       load('/purchases/receipts?limit=200'),
       load('/tax-categories'),
-    ]).then(([p, i, w, c, r, t]) => {
+      loadCurrencyOptions().catch(() => ({ base: 'EGP', options: [] })),
+    ]).then(([p, i, w, c, r, t, cur]) => {
       setParties(norm(p)); setItems(norm(i)); setWarehouses(norm(w));
       setCashAccounts(norm(c)); setReceipts(norm<Receipt>(r));
       const tax = norm<any>(t).find((x) => x.isDefault) ?? norm<any>(t)[0];
       if (tax?.rate !== undefined) setVatRate(Number(tax.rate));
+      if (cur?.options?.length) { setBaseCurrency(cur.base); setCurrencyOptions(cur.options); }
     });
   }, []);
 
@@ -151,6 +159,7 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
         partyId: finalPartyId, paymentType, paidAmount: paymentType === 1 ? total : 0,
         cashAccountId: paymentType === 1 && cashAccountId ? Number(cashAccountId) : undefined,
         invoiceDate, businessDate: invoiceDate,
+        ...(isForeign ? { currencyCode: currencyCode.toUpperCase(), exchangeRate } : {}),
         notes: combinedNotes || undefined,
         lines: finalLines,
         receiptLinks: lines.filter((l) => l.receiptLineId).map((l) => ({ receiptLineId: Number(l.receiptLineId), qty: Number(l.quantity) })),
@@ -184,6 +193,21 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
   }, []);
 
   const total = lines.reduce((s, l) => s + Number(l.quantity) * Number(l.unitPrice) * (1 + Number(l.taxPct) / 100), 0);
+
+  // ---- F4 — currency of this purchase --------------------------------
+  const isForeign = !!currencyCode && currencyCode.toUpperCase() !== baseCurrency.toUpperCase();
+  const baseTotal = isForeign ? toBaseAmount(total, exchangeRate) : total;
+  const drawerAccounts = isForeign
+    ? cashAccounts.filter((c) => String(c.currencyCode ?? 'EGP').toUpperCase() === currencyCode.toUpperCase())
+    : cashAccounts;
+
+  async function pickCurrency(code: string) {
+    setCurrencyCode(code);
+    if (!code || code.toUpperCase() === baseCurrency.toUpperCase()) { setExchangeRate(1); return; }
+    const option = currencyOptions.find((c) => c.currencyCode === code.toUpperCase());
+    const rates = await loadRates(code).catch(() => []);
+    setExchangeRate(rateForDate(rates, option, invoiceDate || todayISO()));
+  }
   const vatTotal = lines.reduce((s, l) => s + Number(l.quantity) * Number(l.unitPrice) * Number(l.taxPct) / 100, 0);
 
   return (
@@ -221,6 +245,28 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
             </select></label>
           <label className="text-sm">التاريخ (اليوم افتراضيًا، قابل للتعديل)
             <input className="input w-full mt-1" type="date" data-testid="pi-date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></label>
+          {currencyOptions.length > 1 && (
+            <label className="text-sm">عملة الفاتورة
+              <select className="input w-full mt-1" value={currencyCode || baseCurrency} onChange={(e) => pickCurrency(e.target.value)}>
+                {currencyOptions.map((c) => (
+                  <option key={c.currencyCode} value={c.currencyCode}>{c.currencyCode} — {c.name}{c.isBase ? ' (الأساسية)' : ''}</option>
+                ))}
+              </select></label>
+          )}
+          {isForeign && (
+            <label className="text-sm">سعر الصرف مقابل {baseCurrency}
+              <input className="input w-full mt-1" type="number" step="0.0001" min="0" dir="ltr"
+                value={exchangeRate} onChange={(e) => setExchangeRate(Number(e.target.value))} /></label>
+          )}
+          {isForeign && (
+            <div className="col-span-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
+              الإجمالي بالعملة الأساسية: <b>{formatMoney(baseTotal)}</b>
+              <span className="text-slate-400"> — هذا ما يدخل المخزون والأستاذ، والفاتورة تُطبع بـ {currencyCode}</span>
+              {paymentType === 1 && !drawerAccounts.length && (
+                <div className="mt-1 text-rose-600">لا توجد خزينة بعملة {currencyCode} — افتح خزينة بهذه العملة أو سجّل الفاتورة آجلة.</div>
+              )}
+            </div>
+          )}
           <label className="text-sm">الدفع
             <select className="input w-full mt-1" data-testid="pi-payment-type" value={paymentType} onChange={(e) => setPaymentType(Number(e.target.value))}>
               <option value={1}>نقدي</option><option value={2}>آجل</option>
@@ -228,7 +274,7 @@ export default function NewPurchaseInvoiceModal({ onClose, onDone }: { onClose: 
           {paymentType === 1 && (
             <label className="text-sm">الحساب المرتبط بالدفع (الخزينة/البنك)
               <select className="input w-full mt-1" data-testid="pi-cash-account" value={cashAccountId} onChange={(e) => setCashAccountId(Number(e.target.value))}>
-                <option value={0}>—</option>{cashAccounts.map((c) => <option key={c.cashAccountId} value={c.cashAccountId}>{c.name}</option>)}
+                <option value={0}>—</option>{drawerAccounts.map((c) => <option key={c.cashAccountId} value={c.cashAccountId}>{c.name}</option>)}
               </select></label>
           )}
           <label className="text-sm">رقم فاتورة المورد (اختياري)

@@ -8,6 +8,7 @@ import { formatDateTime, useDisplayTimezone } from '@/lib/time';
 import { useSession } from '@/lib/session';
 import { useLiveEvents } from '@/lib/live';
 import { isNetworkError, offlineQueue, useOfflineQueue } from '@/lib/offline';
+import { loadCurrencyOptions, loadRates, rateForDate, toBaseAmount } from '@/lib/currency';
 import { agentHealth, openDrawer, printReceipt } from '@/lib/print';
 import BarcodeScannerModal from '@/components/pos/BarcodeScannerModal';
 import { IconCash, IconCart, IconCheck, IconMinus, IconPlus, IconPrinter, IconSearch, IconTrash, IconX, IconGift, IconRefresh } from '@/components/POSIcons';
@@ -52,6 +53,12 @@ export default function PosPage() {
   const [warehouseId, setWarehouseId] = useState<number | null>(null);
   const [cashAccounts, setCashAccounts] = useState<any[]>([]);
   const [cashAccountId, setCashAccountId] = useState<number | null>(null);
+  // F4 — the sale may be issued in a foreign currency. Base currency is the
+  // default, so a shop that works only in EGP sees no change at all.
+  const [currencyOptions, setCurrencyOptions] = useState<any[]>([]);
+  const [baseCurrency, setBaseCurrency] = useState('EGP');
+  const [currencyCode, setCurrencyCode] = useState('');
+  const [exchangeRate, setExchangeRate] = useState<number>(1);
   const [parties, setParties] = useState<any[]>([]);
   const [partyId, setPartyId] = useState<number | null>(null);
   const [paymentType, setPaymentType] = useState(1);
@@ -233,6 +240,9 @@ export default function PosPage() {
       setCashAccountId((value) => value ?? rows[0]?.cashAccountId ?? null);
       setShiftAccountId((value) => value ?? rows[0]?.cashAccountId ?? null);
     });
+    loadCurrencyOptions()
+      .then(({ base, options }) => { setBaseCurrency(base); setCurrencyOptions(options); })
+      .catch(() => setCurrencyOptions([]));
     apiFetch<any[]>('/sales/reps').then(setReps).catch(() => setReps([]));
     // Station print profile (D2): remembered per device, falls back to branch default → global settings.
     apiFetch<any[]>('/settings/print-profiles').then((rows: any[]) => {
@@ -502,6 +512,26 @@ export default function PosPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cart, discountPct, paidAmount, orderType, deliveryFee]);
 
+  // ---- F4 — currency of this sale -------------------------------------
+  const isForeign = !!currencyCode && currencyCode.toUpperCase() !== baseCurrency.toUpperCase();
+  const baseTotal = isForeign ? toBaseAmount(totals.total, exchangeRate) : totals.total;
+  // A foreign sale is collected in its own currency: the API refuses a
+  // drawer of another currency, so the list only offers the ones that fit.
+  const drawerAccounts = isForeign
+    ? cashAccounts.filter((a) => String(a.currencyCode ?? 'EGP').toUpperCase() === currencyCode.toUpperCase())
+    : cashAccounts;
+
+  async function pickCurrency(code: string) {
+    setCurrencyCode(code);
+    if (!code || code.toUpperCase() === baseCurrency.toUpperCase()) {
+      setExchangeRate(1);
+      return;
+    }
+    const option = currencyOptions.find((c) => c.currencyCode === code.toUpperCase());
+    const rates = await loadRates(code).catch(() => []);
+    setExchangeRate(rateForDate(rates, option, invoiceDate || localToday()));
+  }
+
   // ask to restore an unfinished invoice after a crash/reload, like Ezees does
   useEffect(() => {
     try {
@@ -565,6 +595,10 @@ export default function PosPage() {
   async function checkout() {
     if (!cart.length) { setMessage('السلة فارغة'); return; }
     if (!warehouseId) { setMessage('اختر المخزن'); return; }
+    if (isForeign && paymentType !== 2 && !drawerAccounts.length) {
+      setMessage(`لا توجد خزينة بعملة ${currencyCode} — افتح خزينة بهذه العملة أو سجّل الفاتورة آجلة`);
+      return;
+    }
     if (requireShift && session?.user.isCashier && !currentShift) {
       setMessage('يجب فتح فترة عمل قبل تسجيل البيع');
       return;
@@ -611,6 +645,8 @@ export default function PosPage() {
       businessDate: invoiceDate || localToday(),
       repId: repId ?? undefined,
       couponCode: couponCode.trim() || undefined,
+      // F4 — a foreign sale carries its currency and the rate the cashier saw.
+      ...(isForeign ? { currencyCode: currencyCode.toUpperCase(), exchangeRate } : {}),
       clientRequestId,
       lines: cart.map((l) => ({
         itemId: l.itemId,
@@ -1175,11 +1211,45 @@ export default function PosPage() {
 
               <select className="input" value={cashAccountId ?? ''} onChange={(e) => setCashAccountId(Number(e.target.value))}
                 disabled={!!currentShift}>
-                {cashAccounts.map((a) => (
+                {drawerAccounts.map((a) => (
                   <option key={a.cashAccountId} value={a.cashAccountId}>{a.name} ({formatMoney(a.balance)})</option>
                 ))}
               </select>
             </div>
+
+            {currencyOptions.length > 1 && (
+              <div className="mt-2 grid grid-cols-2 gap-2 items-end">
+                <div>
+                  <label className="text-[11px] font-extrabold text-slate-600 mb-1 block">عملة الفاتورة</label>
+                  <select className="input" value={currencyCode || baseCurrency} onChange={(e) => pickCurrency(e.target.value)}>
+                    {currencyOptions.map((c) => (
+                      <option key={c.currencyCode} value={c.currencyCode}>
+                        {c.currencyCode} — {c.name}{c.isBase ? ' (الأساسية)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {isForeign && (
+                  <div>
+                    <label className="text-[11px] font-extrabold text-slate-600 mb-1 block">سعر الصرف مقابل {baseCurrency}</label>
+                    <input
+                      className="input" type="number" step="0.0001" min="0" dir="ltr"
+                      value={exchangeRate}
+                      onChange={(e) => setExchangeRate(Number(e.target.value))}
+                    />
+                  </div>
+                )}
+                {isForeign && (
+                  <div className="col-span-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
+                    الإجمالي بالعملة الأساسية: <b>{formatMoney(baseTotal)}</b>
+                    <span className="text-slate-400"> — هذا ما تُسجّله القيود والأرصدة، والفاتورة تُطبع بـ {currencyCode}</span>
+                    {!drawerAccounts.length && paymentType !== 2 && (
+                      <div className="mt-1 text-rose-600">لا توجد خزينة بعملة {currencyCode} — افتح خزينة بهذه العملة أو سجّل الفاتورة آجلة.</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="mt-2">
               <div className="text-xs font-extrabold text-slate-600 mb-1.5">نوع الطلب</div>
@@ -1247,7 +1317,7 @@ export default function PosPage() {
                       onChange={(e) => setSecondPayment({ ...secondPayment, accountId: e.target.value ? Number(e.target.value) : null })}
                     >
                       <option value="">— نفس الحساب —</option>
-                      {cashAccounts.map((a) => (
+                      {drawerAccounts.map((a) => (
                         <option key={a.cashAccountId} value={a.cashAccountId}>{a.name}</option>
                       ))}
                     </select>
