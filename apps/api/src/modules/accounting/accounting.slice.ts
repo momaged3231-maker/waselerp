@@ -604,7 +604,7 @@ export class AccountingService {
     try {
       return await this.db.transaction(async (client) => {
       const account = await client.query<any>(
-        'SELECT cash_account_id, branch_id, gl_account_id, name FROM cash_accounts WHERE cash_account_id = $1::int',
+        'SELECT cash_account_id, branch_id, gl_account_id, name, currency_code FROM cash_accounts WHERE cash_account_id = $1::int',
         [cashAccountId],
       );
       if (!account.rows.length) throw new BadRequestException('حساب الخزينة غير موجود');
