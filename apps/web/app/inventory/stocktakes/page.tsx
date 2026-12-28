@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { apiFetch, formatDate, formatMoney } from '@/lib/api';
 import { useSession } from '@/lib/session';
@@ -29,15 +29,16 @@ export default function StocktakesPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
-  const [status, setStatus] = useState(0);
-  // Deep link: /inventory/stocktakes?status=1 opens only the open counts.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // Deep link: /inventory/stocktakes?status=1 opens only the open counts. Read
+  // at first render rather than in an effect: an effect runs after the first
+  // load, so the unfiltered list was requested as well and its slower
+  // response could land on top of the filtered one.
+  const [status, setStatus] = useState(() => {
+    if (typeof window === 'undefined') return 0;
     const raw = new URLSearchParams(window.location.search).get('status');
-    if (raw === null) return;
     const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= 0) setStatus(parsed);
-  }, []);
+    return raw !== null && raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  });
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -56,8 +57,14 @@ export default function StocktakesPage() {
     }).catch((err) => setError(err?.message ?? 'تعذّر تحميل المخازن أو الموظفين'));
   }, []);
 
+  // Only the newest load may write; a slower earlier response must not
+  // overwrite the list the user is now looking at.
+  const loadSeq = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     const res = await apiFetch<any>(`/stock-counts${status ? `?status=${status}` : ''}`);
+    if (seq !== loadSeq.current) return;
     setRows(Array.isArray(res) ? res : (res?.items ?? []));
   }, [status]);
 

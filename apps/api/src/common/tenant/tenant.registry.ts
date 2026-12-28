@@ -20,6 +20,8 @@ export interface TenantRecord {
 }
 
 export interface PlatformUserRecord {
+  /** F8 - session version; a password change bumps it and ends old tokens. */
+  token_version: number;
   platform_user_id: number;
   user_name: string;
   full_name: string;
@@ -185,7 +187,7 @@ export class TenantRegistryService implements OnModuleInit {
     await this.ensureRegistry();
     return this.db.one<PlatformUserRecord>(
       `SELECT platform_user_id, user_name, full_name, password_hash, password_salt,
-              is_active, last_login_at
+              is_active, last_login_at, token_version
          FROM platform.platform_users
         WHERE lower(user_name) = lower($1::text)`,
       [normalized],

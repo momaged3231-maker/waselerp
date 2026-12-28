@@ -198,7 +198,12 @@ export class AuthService {
     const platformUser = await this.tenants.findPlatformUser(dto.userName ?? '');
     if (platformUser && platformUser.is_active
       && verifyPassword(dto.password ?? '', platformUser.password_hash, platformUser.password_salt)) {
-      return this.loginPlatform(platformUser.platform_user_id, platformUser.user_name, platformUser.full_name);
+      return this.loginPlatform(
+        platformUser.platform_user_id,
+        platformUser.user_name,
+        platformUser.full_name,
+        Number((platformUser as any).token_version ?? 0),
+      );
     }
 
     // Fall back to the companies that own a user with this name. The search
@@ -247,7 +252,7 @@ export class AuthService {
     return this.db.runInTenant(scope, async () => {
       const row = await this.db.one<any>(
         `SELECT user_id, user_name, full_name, default_branch_id, password_hash, password_salt,
-                is_cashier, is_sales_rep, max_discount_pct, is_active
+                is_cashier, is_sales_rep, max_discount_pct, is_active, token_version
            FROM users WHERE lower(user_name) = lower($1)`,
         [dto.userName ?? ''],
       );
@@ -285,6 +290,10 @@ export class AuthService {
 
       const secret = resolveJwtSecret(this.config);
       const expiresIn = this.config.get<string>('JWT_EXPIRES') ?? '15m';
+      // F8 - the token names the session version it was signed with. The guard
+      // compares it with the row on every request, so bumping the column ends
+      // this session without a revocation table.
+      const tokenVersion = Number(row.token_version ?? 0);
       const accessToken = await this.jwt.signAsync(
         {
           sub: row.user_id,
@@ -293,11 +302,12 @@ export class AuthService {
           branch: activeBranch,
           perms: permissions,
           branches: branchIds,
+          tv: tokenVersion,
         },
         { secret, expiresIn },
       );
       const refreshToken = await this.jwt.signAsync(
-        { sub: row.user_id, tid: tenant.tenant_id, name: row.full_name, typ: 'refresh' },
+        { sub: row.user_id, tid: tenant.tenant_id, name: row.full_name, typ: 'refresh', tv: tokenVersion },
         { secret, expiresIn: '7d' },
       );
 
@@ -331,15 +341,20 @@ export class AuthService {
   }
 
   /** Signs a platform administrator in (no company scope). */
-  private async loginPlatform(platformUserId: number, userName: string, fullName: string) {
+  private async loginPlatform(
+    platformUserId: number,
+    userName: string,
+    fullName: string,
+    tokenVersion = 0,
+  ) {
     const secret = resolveJwtSecret(this.config);
     const expiresIn = this.config.get<string>('JWT_EXPIRES') ?? '15m';
     const accessToken = await this.jwt.signAsync(
-      { sub: platformUserId, plat: true, name: fullName },
+      { sub: platformUserId, plat: true, name: fullName, tv: tokenVersion },
       { secret, expiresIn },
     );
     const refreshToken = await this.jwt.signAsync(
-      { sub: platformUserId, plat: true, name: fullName, typ: 'refresh' },
+      { sub: platformUserId, plat: true, name: fullName, typ: 'refresh', tv: tokenVersion },
       { secret, expiresIn: '7d' },
     );
     await this.db.query(
@@ -381,8 +396,14 @@ export class AuthService {
     if (payload.plat) {
       const platformUser = await this.tenants.platformUserById(Number(payload.sub));
       if (!platformUser || !platformUser.is_active) throw new UnauthorizedException('المستخدم غير موجود');
+      // F8 - a refresh token from before the password change is dead too,
+      // otherwise the 7-day refresh would quietly restore the session.
+      const platformVersion = Number((platformUser as any).token_version ?? 0);
+      if (Number(payload.tv ?? 0) !== platformVersion) {
+        throw new UnauthorizedException('انتهت الجلسة، سجل دخول من جديد');
+      }
       const accessToken = await this.jwt.signAsync(
-        { sub: platformUser.platform_user_id, plat: true, name: platformUser.full_name },
+        { sub: platformUser.platform_user_id, plat: true, name: platformUser.full_name, tv: platformVersion },
         { secret, expiresIn: this.config.get<string>('JWT_EXPIRES') ?? '15m' },
       );
       return {
@@ -403,10 +424,17 @@ export class AuthService {
       { schemaName: tenant.schema_name, tenantId: tenant.tenant_id, isPlatform: false },
       async () => {
         const row = await this.db.one<any>(
-          'SELECT user_name, is_active FROM users WHERE user_id = $1 AND is_active = true',
+          'SELECT user_name, is_active, token_version FROM users WHERE user_id = $1 AND is_active = true',
           [payload.sub],
         );
         if (!row) throw new UnauthorizedException('المستخدم غير موجود');
+        // F8 - the refresh token carries the version it was signed with; a
+        // password change or a permission loss makes it stale, so it can no
+        // longer mint a fresh access token.
+        const tokenVersion = Number(row.token_version ?? 0);
+        if (Number(payload.tv ?? 0) !== tokenVersion) {
+          throw new UnauthorizedException('انتهت الجلسة، سجل دخول من جديد');
+        }
 
         const permissions = (
           await this.db.query<{ code: string }>(
@@ -431,6 +459,7 @@ export class AuthService {
             branch: payload.branch,
             perms: permissions,
             branches: branchRows.map((b) => b.branch_id),
+            tv: tokenVersion,
           },
           { secret, expiresIn: this.config.get<string>('JWT_EXPIRES') ?? '15m' },
         );
@@ -455,7 +484,14 @@ export class AuthService {
   async changePassword(
     user: AuthUser,
     body: { currentPassword?: string; newPassword?: string },
-  ): Promise<{ changed: boolean }> {
+  ): Promise<{
+    changed: boolean;
+    /** F8 - a pair signed with the new session version, for this device. */
+    accessToken: string;
+    refreshToken: string;
+    expiresAt: string;
+    permissions: string[];
+  }> {
     const current = String(body?.currentPassword ?? '');
     const next = String(body?.newPassword ?? '');
     if (!current) throw new BadRequestException('كلمة المرور الحالية مطلوبة');
@@ -480,11 +516,45 @@ export class AuthService {
     }
 
     const { hash, salt } = hashPassword(next);
-    await this.db.query(
-      'UPDATE users SET password_hash = $2, password_salt = $3 WHERE user_id = $1',
+    const updated = await this.db.one<any>(
+      `UPDATE users
+          SET password_hash = $2, password_salt = $3, token_version = token_version + 1
+        WHERE user_id = $1
+        RETURNING token_version`,
       [user.userId, hash, salt],
     );
-    return { changed: true };
+    const tokenVersion = Number(updated?.token_version ?? 0);
+
+    // F8 - every token signed before that statement is now behind the version,
+    // so every other device is signed out on its next request. This device is
+    // handed a pair signed with the new version, so the person who changed the
+    // password stays where they are.
+    const secret = resolveJwtSecret(this.config);
+    const expiresIn = this.config.get<string>('JWT_EXPIRES') ?? '15m';
+    const accessToken = await this.jwt.signAsync(
+      {
+        sub: user.userId,
+        tid: user.tenantId,
+        name: user.fullName,
+        branch: user.defaultBranchId,
+        perms: user.permissions,
+        branches: user.branchIds,
+        tv: tokenVersion,
+      },
+      { secret, expiresIn },
+    );
+    const refreshToken = await this.jwt.signAsync(
+      { sub: user.userId, tid: user.tenantId, name: user.fullName, typ: 'refresh', tv: tokenVersion },
+      { secret, expiresIn: '7d' },
+    );
+
+    return {
+      changed: true,
+      accessToken,
+      refreshToken,
+      expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      permissions: user.permissions ?? [],
+    };
   }
 }
 

@@ -2,7 +2,7 @@
 
 import { ShippingSetupScreen } from '@/components/GapForms';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import { apiFetch } from '@/lib/api';
 import DeleteButton from '@/components/DeleteButton';
@@ -95,13 +95,15 @@ function DataTable({ columns, rows, empty, rowAction, rowTestId }: { columns: [s
 }
 
 export default function DefinitionsPage() {
-  const [key, setKey] = useState<DefinitionKey>('branches');
-  // Deep link: /definitions?tab=parties opens the tab directly.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // Deep link: /definitions?tab=parties opens the tab directly. Read at first
+  // render rather than in an effect: an effect runs after the first load, so
+  // the default tab's request was already in flight and could land after the
+  // deep-linked tab's.
+  const [key, setKey] = useState<DefinitionKey>(() => {
+    if (typeof window === 'undefined') return 'branches';
     const wanted = new URLSearchParams(window.location.search).get('tab');
-    if (wanted && NAV.some((entry) => entry.key === wanted)) setKey(wanted as DefinitionKey);
-  }, []);
+    return wanted && NAV.some((entry) => entry.key === wanted) ? (wanted as DefinitionKey) : 'branches';
+  });
 
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [units, setUnits] = useState<any[]>([]);
@@ -116,18 +118,31 @@ export default function DefinitionsPage() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
+  // Only the newest load may write: switching tabs quickly used to let a
+  // slower earlier response land on the tab the user had already left.
+  const loadSeq = useRef(0);
+
   async function load() {
+    const seq = ++loadSeq.current;
     setError('');
     setMessage('');
+    const source: Partial<Record<DefinitionKey, { path: string; apply: (rows: any) => void }>> = {
+      warehouses: { path: '/catalog/warehouses', apply: setWarehouses },
+      units: { path: '/catalog/units', apply: setUnits },
+      categories: { path: '/catalog/categories', apply: setCategories },
+      'custom-groups': { path: '/customer-classifications', apply: setClassifications },
+      reps: { path: '/sales/reps', apply: setReps },
+      countries: { path: '/shipping/countries', apply: setCountries },
+      cities: { path: '/shipping/cities', apply: setCities },
+    };
+    const fetchFor = source[key];
+    if (!fetchFor) return;
     try {
-      if (key === 'warehouses') setWarehouses(await apiFetch('/catalog/warehouses'));
-      if (key === 'units') setUnits(await apiFetch('/catalog/units'));
-      if (key === 'categories') setCategories(await apiFetch('/catalog/categories'));
-      if (key === 'custom-groups') setClassifications(await apiFetch('/customer-classifications'));
-      if (key === 'reps') setReps(await apiFetch('/sales/reps'));
-      if (key === 'countries') setCountries(await apiFetch('/shipping/countries'));
-      if (key === 'cities') setCities(await apiFetch('/shipping/cities'));
+      const rows = await apiFetch(fetchFor.path);
+      if (seq !== loadSeq.current) return;
+      fetchFor.apply(rows);
     } catch (e: any) {
+      if (seq !== loadSeq.current) return;
       setError(e?.message ?? 'تعذر التحميل');
     }
   }

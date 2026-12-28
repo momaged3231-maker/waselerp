@@ -1,0 +1,103 @@
+name: Uptime
+
+# F8 - an outage has to reach Mo before a customer calls him.
+#
+# The API does not run on Vercel, so a Vercel cron cannot watch it. This check
+# uses what the project already has: GitHub. A scheduled workflow probes the
+# public health endpoint; when the API or its database is down it opens one
+# issue labelled ops-alert, which GitHub emails to the repository owner, and it
+# closes that issue again when the API answers.
+#
+# No new account, no card, no paid service.
+#
+# Who is told: the issue is assigned to the repository owner. GitHub's default
+# subscriptions notify a person who has been assigned an issue, whether or not
+# they watch the repository — and this account's settings send those
+# notifications by email to its primary address (momaged3231@gmail.com). The
+# repository is not watched, so the assignment is what carries the alert; the
+# recovery comment reaches the same person because an assignment makes them a
+# participant in the thread.
+on:
+  schedule:
+    # Every 30 minutes. A private repository gets 2,000 Actions minutes a
+    # month and a run bills one minute, so 1,440 runs still leave room for CI.
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out (for the alert script)
+        uses: actions/checkout@v4
+
+      - name: Probe /api/health
+        id: probe
+        env:
+          HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::warning::API_HEALTH_URL is not set, so nothing is being watched yet. Set it under Settings -> Secrets and variables -> Actions -> Variables (for example https://your-api-host/api/health)."
+            echo "status=unset" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # -f is deliberately not used: a 503 is the answer we need to read.
+          code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 20 "$HEALTH_URL" || echo 000)
+          echo "status=$code" >> "$GITHUB_OUTPUT"
+          echo "health endpoint answered $code"
+          head -c 500 /tmp/health.json || true
+          echo
+
+      - name: A health route that is not deployed yet is not an outage
+        if: steps.probe.outputs.status == '404'
+        run: |
+          echo "::warning::The health endpoint answered 404: this deployment does not carry the route yet (the API deploy can lag the merge by a minute). Not opening an outage issue; the next run checks again."
+
+      - name: Open or close the outage issue
+        if: steps.probe.outputs.status != 'unset' && steps.probe.outputs.status != '404'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ steps.probe.outputs.status }}
+          HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          label=ops-alert
+          gh label create "$label" --color B60205 --description "Uptime alert opened by the uptime workflow" 2>/dev/null || true
+          open_issue=$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')
+
+          if [ "$STATUS" = "200" ]; then
+            if [ -n "$open_issue" ]; then
+              gh issue comment "$open_issue" --body "النظام رجع يرد تاني (200). اتقفل التنبيه ده أوتوماتيك. — $RUN_URL"
+              gh issue close "$open_issue"
+            fi
+            echo "healthy"
+            exit 0
+          fi
+
+          body=$(cat <<EOF
+          فحص الصحة ما ردّش بـ 200.
+
+          - الرابط: \`$HEALTH_URL\`
+          - الرد: \`$STATUS\` (200 = تمام، 503 = السيرفر شغال والقاعدة مش متاحة، 000 = مفيش رد خالص)
+          - وقت الفحص: $(date -u '+%Y-%m-%d %H:%M UTC')
+          - سجل التشغيل: $RUN_URL
+
+          الرد 503 معناه إن الـ API شغال بس قاعدة البيانات مش متاحة. الرد 000 معناه إن الـ API نفسه مش بيرد.
+          EOF
+          )
+          if [ -n "$open_issue" ]; then
+            echo "still down (issue #$open_issue already open)"
+          else
+            gh issue create --title "🔴 الـ API مش شغال — فحص الصحة رجع $STATUS" --label "$label" \
+              --assignee momaged3231-maker --body "$body"
+          fi
+          exit 1

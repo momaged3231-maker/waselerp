@@ -27,6 +27,21 @@ export function asIsoDate(value: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * F8 - a query-string date filter that is blank is not a date.
+ *
+ * The screens send `from=&to=` when the date boxes are untouched, and
+ * `''::date` is a hard error in Postgres, so the endpoint answered 500 instead
+ * of "everything". Every service that feeds a filter into `::date` takes it
+ * through here: a blank or whitespace value becomes `null`, which the queries
+ * already read as "no bound".
+ */
+export function dateParam(value?: string | null): string | null {
+  if (value == null) return null;
+  const trimmed = String(value).trim();
+  return trimmed === '' ? null : trimmed;
+}
+
 /** Today as `YYYY-MM-DD` in local time. */
 export function todayIso(): string {
   return asIsoDate(new Date()) as string;

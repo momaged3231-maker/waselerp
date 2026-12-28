@@ -33,12 +33,13 @@ export default function PeriodsPage() {
   const [bypassTarget, setBypassTarget] = useState<Period | null>(null);
   const [bypassReason, setBypassReason] = useState('');
   const [form, setForm] = useState({ name: '', startDate: '', endDate: '' });
-  // Deep link: /accounting/periods?status=open shows only the periods still open.
-  const [onlyOpen, setOnlyOpen] = useState(false);
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (new URLSearchParams(window.location.search).get('status') === 'open') setOnlyOpen(true);
-  }, []);
+  // Deep link: /accounting/periods?status=open shows only the periods still
+  // open. Read at first render rather than in an effect: an effect runs after
+  // the first paint, so the unfiltered list showed for a frame first.
+  const [onlyOpen, setOnlyOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('status') === 'open';
+  });
 
   const reload = useCallback(async () => {
     const rows = await apiFetch<any[]>('/accounting/periods');

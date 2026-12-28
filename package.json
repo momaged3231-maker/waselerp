@@ -27,6 +27,7 @@
     "backup": "node tools/backup/backup.js",
     "backup:list": "node tools/backup/list.js",
     "backup:drill": "node tools/backup/restore-drill.js",
+    "test:fx": "node tools/fx-test.js",
     "test:wiring": "node tools/wiring-test.js",
     "test:print": "node tools/print-agent-test.js",
     "test:tenant": "node tools/tenant-test.js",

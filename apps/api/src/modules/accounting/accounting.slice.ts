@@ -7,6 +7,7 @@ import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
 import { PoolClient } from 'pg';
 import { postJournal, assertPeriodOpen, requireMapping, resolveMapping, voidJournal, reverseJournal, JournalLineInput } from '../../common/posting';
+import { resolveDocumentCurrency, toBase, fxOnSettlement, recordRate } from '../../common/currency';
 import { logActivity } from '../../common/audit';
 import { assertClientRequestId } from '../../common/settings';
 import { asIsoDate } from '../../common/dates';
@@ -237,17 +238,89 @@ export class AccountingService {
     );
   }
 
-  async saveCurrency(dto: any) {
+  async saveCurrency(dto: any, user?: AuthUser) {
     const code = String(dto.currencyCode ?? '').trim().toUpperCase();
     if (!code) throw new BadRequestException('كود العملة مطلوب');
-    await this.db.query(
-      `INSERT INTO currencies (currency_code, name, symbol, is_base, rate)
-       VALUES ($1,$2,$3,$4,$5)
-       ON CONFLICT (currency_code) DO UPDATE SET name = EXCLUDED.name, symbol = EXCLUDED.symbol,
-         is_base = EXCLUDED.is_base, rate = EXCLUDED.rate, updated_at = now()`,
-      [code, dto.name ?? code, dto.symbol ?? null, !!dto.isBase, Number(dto.rate ?? 1)],
+    const wantsBase = dto.isBase === undefined ? null : !!dto.isBase;
+    return this.db.transaction(async (client) => {
+      // F4 — a company has exactly ONE base currency, and the base always
+      // converts at 1. Changing it re-prices the whole ledger, so it is
+      // refused while any posted journal exists: the accountant moves the
+      // books deliberately, not by editing a definition row.
+      if (wantsBase === false) {
+        const current = await client.query<{ is_base: boolean }>(
+          'SELECT is_base FROM currencies WHERE currency_code = $1::text', [code]);
+        if (current.rows[0]?.is_base) {
+          throw new BadRequestException(
+            'لا يمكن إلغاء العملة الأساسية — عيّن عملة أساسية أخرى بدلًا منها، أو أبقِها',
+          );
+        }
+      }
+      if (wantsBase === true) {
+        const posted = await client.query<{ c: number }>(
+          `SELECT count(*)::int AS c FROM gl_journals WHERE status = 2`);
+        if (Number(posted.rows[0]?.c ?? 0) > 0) {
+          throw new BadRequestException(
+            'لا يمكن تغيير العملة الأساسية بعد وجود قيود مرحّلة — كل الأرصدة محفوظة بالعملة الحالية. غيّرها على قاعدة جديدة أو بعد إقفال السنة',
+          );
+        }
+        await client.query('UPDATE currencies SET is_base = false WHERE currency_code <> $1::text', [code]);
+      }
+      const isBase = wantsBase === true;
+      await client.query(
+        `INSERT INTO currencies (currency_code, name, symbol, is_base, rate)
+         VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (currency_code) DO UPDATE SET name = EXCLUDED.name, symbol = EXCLUDED.symbol,
+           is_base = CASE WHEN $6::boolean THEN EXCLUDED.is_base ELSE currencies.is_base END,
+           rate = EXCLUDED.rate, updated_at = now()`,
+        [code, dto.name ?? code, dto.symbol ?? null, isBase, Number(dto.rate ?? 1), wantsBase !== null],
+      );
+      // A rate typed on this screen is a rate for TODAY, and it belongs in the
+      // history — otherwise a document dated before it would silently use it.
+      if (!isBase && Number(dto.rate ?? 0) > 0) {
+        await recordRate(client, {
+          currencyCode: code,
+          rate: Number(dto.rate),
+          rateDate: asIsoDate(dto.rateDate) ?? undefined,
+          source: 'screen',
+          userId: user?.userId ?? null,
+        });
+      }
+      if (isBase) {
+        await client.query('UPDATE currencies SET rate = 1 WHERE currency_code = $1::text', [code]);
+      }
+      return { currencyCode: code, isBase };
+    });
+  }
+
+  /** Rate history: what the company actually used, per currency, per date. */
+  async currencyRates(params: { currencyCode?: string; from?: string; to?: string; limit?: number }) {
+    const code = String(params.currencyCode ?? '').trim().toUpperCase();
+    const rows = await this.db.query<any>(
+      `SELECT r.currency_code AS "currencyCode", r.rate_date::text AS "rateDate", r.rate,
+              r.source, r.created_at AS "createdAt", u.full_name AS "createdByName"
+         FROM currency_rates r
+         LEFT JOIN users u ON u.user_id = r.created_by
+        WHERE ($1::text = '' OR r.currency_code = $1::text)
+          AND ($2::date IS NULL OR r.rate_date >= $2::date)
+          AND ($3::date IS NULL OR r.rate_date <= $3::date)
+        ORDER BY r.currency_code, r.rate_date DESC
+        LIMIT $4::int`,
+      [code, params.from || null, params.to || null, Math.min(500, Math.max(1, Number(params.limit ?? 200)))],
     );
-    return { currencyCode: code };
+    const base = await this.db.one<{ currency_code: string }>(
+      'SELECT currency_code FROM currencies WHERE is_base = true ORDER BY currency_code LIMIT 1');
+    return { baseCurrency: base?.currency_code ?? 'EGP', rates: rows };
+  }
+
+  async saveCurrencyRate(dto: any, user: AuthUser) {
+    return this.db.transaction(async (client) => recordRate(client, {
+      currencyCode: dto.currencyCode,
+      rate: Number(dto.rate),
+      rateDate: asIsoDate(dto.rateDate) ?? undefined,
+      source: 'screen',
+      userId: user?.userId ?? null,
+    }));
   }
 
   // ------------------------------------------------------------------ //
@@ -531,7 +604,7 @@ export class AccountingService {
     try {
       return await this.db.transaction(async (client) => {
       const account = await client.query<any>(
-        'SELECT cash_account_id, branch_id, gl_account_id, name FROM cash_accounts WHERE cash_account_id = $1::int',
+        'SELECT cash_account_id, branch_id, gl_account_id, name, currency_code FROM cash_accounts WHERE cash_account_id = $1::int',
         [cashAccountId],
       );
       if (!account.rows.length) throw new BadRequestException('حساب الخزينة غير موجود');
@@ -560,14 +633,33 @@ export class AccountingService {
       const partyId = dto.partyId ? Number(dto.partyId) : null;
       if (!partyId) throw new BadRequestException('حدد الطرف المقابل للسند');
 
+      // ---- F4 — the currency of the voucher ----------------------------
+      // The voucher amount is stated in the document currency; the journal is
+      // posted in the base currency at the rate of the voucher date.
+      const docCurrency = await resolveDocumentCurrency(client, {
+        currencyCode: dto.currencyCode,
+        exchangeRate: dto.exchangeRate,
+        date: asIsoDate(dto.voucherDate) ?? undefined,
+      });
+      const fxRate = docCurrency.exchangeRate;
+      const baseAmount = toBase(amount, fxRate);
+      if (docCurrency.isForeign) {
+        const accountCurrency = String(account.rows[0].currency_code ?? '').toUpperCase();
+        if (accountCurrency !== docCurrency.currencyCode) {
+          throw new BadRequestException(
+            `سند بعملة ${docCurrency.currencyCode} يُسجّل على خزينة بنفس العملة (${accountCurrency || 'غير محددة'}) — افتح خزينة ${docCurrency.currencyCode} أو استخدم خزينة بعملة الأساس`,
+          );
+        }
+      }
+
       const lines = voucherType === 1
         ? [
-          { accountId: glAccountId, debit: amount, description: dto.description ?? 'سند قبض' },
-          { accountId: counterparty.accountId, credit: amount, partyId, description: dto.description ?? 'سند قبض' },
+          { accountId: glAccountId, debit: baseAmount, description: dto.description ?? 'سند قبض' },
+          { accountId: counterparty.accountId, credit: baseAmount, partyId, description: dto.description ?? 'سند قبض' },
         ]
         : [
-          { accountId: counterparty.accountId, debit: amount, partyId, description: dto.description ?? 'سند صرف' },
-          { accountId: glAccountId, credit: amount, description: dto.description ?? 'سند صرف' },
+          { accountId: counterparty.accountId, debit: baseAmount, partyId, description: dto.description ?? 'سند صرف' },
+          { accountId: glAccountId, credit: baseAmount, description: dto.description ?? 'سند صرف' },
         ];
 
       const journalId = await postJournal(client, {
@@ -583,45 +675,42 @@ export class AccountingService {
       const inserted = await client.query<{ voucher_id: number }>(
         `INSERT INTO vouchers
            (voucher_no, voucher_type, voucher_date, branch_id, party_id, cash_account_id,
-            payment_method, amount, description, journal_id, status, created_by, client_request_id)
-         VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), $4,$5,$6,$7,$8,$9,$10,1,$11,$12)
+            payment_method, amount, description, journal_id, status, created_by, client_request_id,
+            currency_code, exchange_rate, fx_rate_date, base_amount)
+         VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), $4,$5,$6,$7,$8,$9,$10,1,$11,$12,
+                 $13::text, $14::numeric, $15::date, $16::numeric)
          RETURNING voucher_id`,
         [voucherNo, voucherType, dto.voucherDate ?? null, branchId, partyId, cashAccountId,
-          Number(dto.paymentMethod ?? 1), amount, dto.description ?? null, journalId, user.userId, clientRequestId],
+          Number(dto.paymentMethod ?? 1), amount, dto.description ?? null, journalId, user.userId, clientRequestId,
+          docCurrency.currencyCode, fxRate, docCurrency.rateDate, baseAmount],
       );
 
       // Mirror into the treasury so the drawer balance stays correct.
       await client.query(
         `INSERT INTO cash_transactions
            (branch_id, cash_account_id, direction, amount, transaction_date, description,
-            party_id, created_by)
-         VALUES ($1,$2,$3,$4, COALESCE($5::date, CURRENT_DATE),$6,$7,$8)`,
+            party_id, created_by, currency_code, exchange_rate, base_amount)
+         VALUES ($1,$2,$3,$4, COALESCE($5::date, CURRENT_DATE),$6,$7,$8,$9::text,$10::numeric,$11::numeric)`,
         [branchId, cashAccountId, voucherType === 1 ? 1 : 2, amount, dto.voucherDate ?? null,
-          `${voucherType === 1 ? 'سند قبض' : 'سند صرف'} ${voucherNo}`, partyId, user.userId],
+          `${voucherType === 1 ? 'سند قبض' : 'سند صرف'} ${voucherNo}`, partyId, user.userId,
+          docCurrency.currencyCode, fxRate, baseAmount],
       );
 
       const party = await client.query<any>(
         'SELECT party_type, name FROM parties WHERE party_id = $1::int',
         [partyId],
       );
-      // Party ledger convention: direction 1 increases the balance (they owe
-      // us / we owe them), direction 2 decreases it. Both a customer receipt
-      // and a supplier payment settle the balance, so both are credits here.
-      await client.query(
-        `INSERT INTO ledger_entries
-           (branch_id, party_id, entry_date, direction, entry_type, amount, cash_account_id,
-            reference_no, notes, created_by)
-         VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), 2, 2, $4, $5,$6,$7,$8)`,
-        [branchId, partyId, dto.voucherDate ?? null, amount,
-          cashAccountId, voucherNo, dto.description ?? null, user.userId],
-      );
 
       // ---- settle the allocated invoices ----------------------------------
       const voucherId = Number(inserted.rows[0].voucher_id);
       const settled: any[] = [];
+      // F4 — the FX result of this voucher, summed over its allocations; the
+      // party subledger is written net of it below so it matches the GL.
+      let fxTotal = 0;
       for (const allocation of allocations) {
         const invoice = await client.query<any>(
-          `SELECT invoice_id, invoice_no, invoice_type, party_id, total_amount, paid_amount, status
+          `SELECT invoice_id, invoice_no, invoice_type, party_id, total_amount, paid_amount, status,
+                  currency_code, exchange_rate, foreign_total_amount, foreign_paid_amount
              FROM invoices WHERE invoice_id = $1::bigint FOR UPDATE`,
           [allocation.invoiceId],
         );
@@ -635,8 +724,18 @@ export class AccountingService {
         if (Number(target.party_id ?? 0) !== Number(partyId)) {
           throw new BadRequestException('الفاتورة تخص طرفًا آخر');
         }
-        const remaining = Number(target.total_amount) - Number(target.paid_amount);
-        if (allocation.amount > remaining + 0.005) {
+        // F4 — the allocation is stated in the voucher currency, so the
+        // invoice it settles must be in that same currency.
+        const invoiceCurrency = String(target.currency_code ?? docCurrency.currencyCode).toUpperCase();
+        if (invoiceCurrency !== docCurrency.currencyCode) {
+          throw new BadRequestException(
+            `الفاتورة ${target.invoice_no} بعملة ${invoiceCurrency} — لا يمكن سدادها بسند بعملة ${docCurrency.currencyCode}`,
+          );
+        }
+        const invoiceRate = Number(target.exchange_rate ?? 1) || 1;
+        const remainingBase = round2(Number(target.total_amount) - Number(target.paid_amount));
+        const remainingForeign = invoiceRate > 0 ? round2(remainingBase / invoiceRate) : remainingBase;
+        if (allocation.amount > remainingForeign + 0.005) {
           throw new BadRequestException(
             `المبلغ المخصَّص أكبر من المتبقي على الفاتورة ${target.invoice_no}`,
           );
@@ -674,34 +773,102 @@ export class AccountingService {
             }
           }
         }
+        // F4 — a payment at a rate that moved creates a real FX result.
+        // The receivable/payable was carried at the INVOICE rate; the money is
+        // worth the VOUCHER rate. The difference is posted explicitly to
+        // FX_GAIN / FX_LOSS in its own journal — never absorbed silently into
+        // the customer's balance.
+        const fx = fxOnSettlement(allocation.amount, invoiceRate, fxRate);
+        if (Math.abs(fx.fxDifference) >= 0.005) {
+          const fxAccount = await requireMapping(
+            client, fx.fxDifference > 0 ? 'FX_GAIN' : 'FX_LOSS',
+            fx.fxDifference > 0 ? 'أرباح فروق العملة' : 'خسائر فروق العملة',
+          );
+          const diff = Math.abs(fx.fxDifference);
+          const fxLines: JournalLineInput[] = voucherType === 1
+            ? (fx.fxDifference > 0
+              ? [{ accountId: counterparty.accountId, debit: diff, credit: 0, partyId, description: 'فرق عملة — تسوية ذمم' },
+                { accountId: fxAccount.accountId, debit: 0, credit: diff, description: 'ربح فرق عملة' }]
+              : [{ accountId: fxAccount.accountId, debit: diff, credit: 0, description: 'خسارة فرق عملة' },
+                { accountId: counterparty.accountId, debit: 0, credit: diff, partyId, description: 'فرق عملة — تسوية ذمم' }])
+            : (fx.fxDifference > 0
+              ? [{ accountId: fxAccount.accountId, debit: diff, credit: 0, description: 'خسارة فرق عملة' },
+                { accountId: counterparty.accountId, debit: 0, credit: diff, partyId, description: 'فرق عملة — تسوية ذمم' }]
+              : [{ accountId: counterparty.accountId, debit: diff, credit: 0, partyId, description: 'فرق عملة — تسوية ذمم' },
+                { accountId: fxAccount.accountId, debit: 0, credit: diff, description: 'ربح فرق عملة' }]);
+          await postJournal(client, {
+            branchId,
+            journalDate: dto.voucherDate,
+            journalType: 4,
+            description: `فرق عملة سند ${voucherNo} — فاتورة ${target.invoice_no}`,
+            sourceType: 'fx_difference',
+            sourceId: voucherId,
+            userId: user.userId,
+            currencyCode: docCurrency.currencyCode,
+            exchangeRate: fxRate,
+            lines: fxLines,
+          });
+          fxTotal = round2(fxTotal + fx.fxDifference);
+        }
         await client.query(
-          `INSERT INTO invoice_allocations (voucher_id, invoice_id, amount, discount_amount)
-           VALUES ($1::bigint, $2::bigint, $3::numeric, $4::numeric)`,
-          [voucherId, allocation.invoiceId, allocation.amount, settlementDiscount],
+          `INSERT INTO invoice_allocations (voucher_id, invoice_id, amount, discount_amount, base_amount, fx_difference)
+           VALUES ($1::bigint, $2::bigint, $3::numeric, $4::numeric, $5::numeric, $6::numeric)`,
+          [voucherId, allocation.invoiceId, allocation.amount, settlementDiscount, fx.arBase, fx.fxDifference],
         );
         await client.query(
           `INSERT INTO invoice_payments
              (invoice_id, payment_method, amount, cash_account_id, reference_no, notes, created_by)
            VALUES ($1::bigint,$2::int,$3::numeric,$4::int,$5::text,$6::text,$7::int)`,
-          [allocation.invoiceId, Number(dto.paymentMethod ?? 1), allocation.amount,
+          [allocation.invoiceId, Number(dto.paymentMethod ?? 1), fx.arBase,
             cashAccountId, voucherNo, dto.description ?? null, user.userId],
         );
-        const newPaid = Number(target.paid_amount) + allocation.amount + settlementDiscount;
-        const newRemaining = Number(target.total_amount) - newPaid;
+        const newPaid = round2(Number(target.paid_amount) + fx.arBase + settlementDiscount);
+        let newRemaining = round2(Number(target.total_amount) - newPaid);
+        // Fully settled in the document currency: the base residual (if any)
+        // is the FX result already posted above, never an open balance.
+        if (Math.abs(newRemaining) < 0.01) newRemaining = 0;
+        const newForeignPaid = round2(Number(target.foreign_paid_amount ?? 0) + allocation.amount);
         await client.query(
           `UPDATE invoices
               SET paid_amount = $2::numeric,
+                  foreign_paid_amount = $4::numeric,
+                  fx_difference = $5::numeric,
                   payment_type = CASE WHEN $3::numeric <= 0 THEN 1 ELSE 3 END
             WHERE invoice_id = $1::bigint`,
-          [allocation.invoiceId, newPaid, newRemaining],
+          [allocation.invoiceId, newPaid, newRemaining, newForeignPaid,
+            round2(Number(target.fx_difference ?? 0) + fx.fxDifference)],
         );
         settled.push({
           invoiceId: Number(target.invoice_id),
           invoiceNo: target.invoice_no,
           amount: allocation.amount,
           discount: settlementDiscount,
+          fxDifference: fx.fxDifference,
           remaining: Math.round(newRemaining * 100) / 100,
         });
+      }
+
+      // F4 — the party subledger carries the AR/AP movement that the ledger
+      // posted: the base value of what was settled, net of the FX result that
+      // went to FX_GAIN / FX_LOSS. Without this the subledger and the control
+      // account would drift apart by exactly the FX difference.
+      // Party ledger convention: direction 1 increases the balance (they owe
+      // us / we owe them), direction 2 decreases it. Both a customer receipt
+      // and a supplier payment settle the balance, so both are credits here.
+      const settledBase = round2(baseAmount - fxTotal);
+      if (settledBase !== 0) {
+        await client.query(
+          `INSERT INTO ledger_entries
+             (branch_id, party_id, entry_date, direction, entry_type, amount, cash_account_id,
+              reference_no, notes, created_by)
+           VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), 2, 2, $4, $5,$6,$7,$8)`,
+          [branchId, partyId, dto.voucherDate ?? null, settledBase,
+            cashAccountId, voucherNo, dto.description ?? null, user.userId],
+        );
+      }
+      if (fxTotal !== 0) {
+        await client.query('UPDATE vouchers SET fx_difference = $2::numeric WHERE voucher_id = $1::bigint',
+          [voucherId, fxTotal]);
       }
 
       const voucherAction = voucherType === 1 ? 'voucher.receipt' : 'voucher.payment';
@@ -748,34 +915,47 @@ export class AccountingService {
           [voucher.journal_id],
         );
       }
+      // F4 — the FX journals of this voucher carry no receivable on their own:
+      // cancelling the receipt must void them too, or the FX gain/loss would
+      // stay in the ledger against a settlement that no longer exists.
+      await client.query(
+        `UPDATE gl_journals SET status = 3, posted_at = NULL
+          WHERE source_type = 'fx_difference' AND source_id = $1::bigint AND status = 2`,
+        [id],
+      );
       await client.query(
         `INSERT INTO cash_transactions
            (branch_id, cash_account_id, direction, amount, transaction_date, description,
-            party_id, created_by)
-         VALUES ($1,$2,$3,$4, CURRENT_DATE, $5,$6,$7)`,
+            party_id, created_by, currency_code, exchange_rate, base_amount)
+         VALUES ($1,$2,$3,$4, CURRENT_DATE, $5,$6,$7, $8::text, $9::numeric, $10::numeric)`,
         [Number(voucher.branch_id), Number(voucher.cash_account_id),
           Number(voucher.voucher_type) === 1 ? 2 : 1, Number(voucher.amount),
-          `عكس سند ${voucher.voucher_no}`, voucher.party_id, user.userId],
+          `عكس سند ${voucher.voucher_no}`, voucher.party_id, user.userId,
+          voucher.currency_code ?? 'EGP', Number(voucher.exchange_rate ?? 1),
+          Number(voucher.base_amount ?? voucher.amount)],
       );
       await client.query(
         `INSERT INTO ledger_entries
            (branch_id, party_id, entry_date, direction, entry_type, amount, cash_account_id,
             reference_no, notes, created_by)
          VALUES ($1,$2, now(), 1, 5, $3, $4,$5,$6,$7)`,
-        [Number(voucher.branch_id), voucher.party_id, Number(voucher.amount),
+        [Number(voucher.branch_id), voucher.party_id,
+          // The party subledger carried the settled base value net of the FX
+          // result, so the reversal gives back exactly that.
+          Math.round((Number(voucher.base_amount ?? voucher.amount) - Number(voucher.fx_difference ?? 0)) * 100) / 100,
           voucher.cash_account_id, voucher.voucher_no, `عكس ${voucher.voucher_no}`, user.userId],
       );
       await client.query('UPDATE vouchers SET status = 2 WHERE voucher_id = $1::bigint', [id]);
 
       // Release the invoices that were settled by this voucher.
       const allocations = await client.query<any>(
-        `SELECT allocation_id, invoice_id, amount, discount_amount
+        `SELECT allocation_id, invoice_id, amount, discount_amount, base_amount, fx_difference
            FROM invoice_allocations WHERE voucher_id = $1::bigint`,
         [id],
       );
       for (const allocation of allocations.rows) {
         const invoice = await client.query<any>(
-          'SELECT total_amount, paid_amount FROM invoices WHERE invoice_id = $1::bigint FOR UPDATE',
+          'SELECT total_amount, paid_amount, foreign_paid_amount, fx_difference FROM invoices WHERE invoice_id = $1::bigint FOR UPDATE',
           [allocation.invoice_id],
         );
         if (invoice.rows.length) {
@@ -783,8 +963,11 @@ export class AccountingService {
           // The voucher inflated paid_amount by the settlement discount too.
           // Give it back, and reverse the discount journal so GL AR matches the
           // party ledger again (no orphan posted discount on a dead voucher).
+          // F4 — paid_amount is a BASE figure: give back the allocation's base
+          // value, not its document amount.
+          const allocationBase = Number(allocation.base_amount ?? allocation.amount);
           const newPaid = Math.max(0,
-            Number(invoice.rows[0].paid_amount) - Number(allocation.amount) - discount);
+            Number(invoice.rows[0].paid_amount) - allocationBase - discount);
           if (discount > 0.005) {
             const discountJournals = await client.query<any>(
               `SELECT j.journal_id FROM gl_journals j
@@ -808,9 +991,13 @@ export class AccountingService {
           const newRemaining = Number(invoice.rows[0].total_amount) - newPaid;
           await client.query(
             `UPDATE invoices SET paid_amount = $2::numeric,
+                    foreign_paid_amount = GREATEST(0, $4::numeric - $5::numeric),
+                    fx_difference = GREATEST(0, $6::numeric - $7::numeric),
                     payment_type = CASE WHEN $2::numeric <= 0 THEN 2 WHEN $3::numeric <= 0 THEN 1 ELSE 3 END
               WHERE invoice_id = $1::bigint`,
-            [allocation.invoice_id, newPaid, newRemaining],
+            [allocation.invoice_id, newPaid, newRemaining,
+              Number(invoice.rows[0].foreign_paid_amount ?? 0), Number(allocation.amount),
+              Number(invoice.rows[0].fx_difference ?? 0), Number(allocation.fx_difference ?? 0)],
           );
         }
         await client.query(
@@ -2083,6 +2270,12 @@ export class AccountingService {
   }
 
   async generalLedger(params: { branchId: number; accountId: number; from?: string; to?: string }) {
+    // A missing accountId used to reach Postgres as NaN: the query failed with
+    // an invalid-integer error and the report answered 500 instead of saying
+    // what was missing.
+    if (!Number.isFinite(params.accountId) || params.accountId <= 0) {
+      throw new BadRequestException('رقم الحساب مطلوب لعرض دفتر الأستاذ');
+    }
     const account = await this.db.one<any>(
       'SELECT account_id, code, name, account_type, normal_side FROM gl_accounts WHERE account_id = $1::int',
       [params.accountId],
@@ -2643,6 +2836,12 @@ export class AccountingService {
   }
 
   async budgetVsActual(params: { budgetId: number; branchId: number; month?: number }) {
+    // Same as the general ledger: Number('') is 0 and Number(undefined) is NaN,
+    // and both reached the budget query as a cast error (500) instead of a
+    // 400 that says which id is missing.
+    if (!Number.isFinite(params.budgetId) || params.budgetId <= 0) {
+      throw new BadRequestException('رقم الموازنة مطلوب لعرض المخطط مقابل الفعلي');
+    }
     const header = await this.db.query<any>(
       `SELECT budget_id AS "budgetId", branch_id AS "branchId", year, name, status,
               currency_code AS "currencyCode"
@@ -2803,8 +3002,25 @@ export class AccountingController {
 
   @RequirePermissions('accounting.manage')
   @Post('currencies')
-  saveCurrency(@Body() dto: any) {
-    return this.service.saveCurrency(dto);
+  saveCurrency(@Body() dto: any, @CurrentUser() user: AuthUser) {
+    return this.service.saveCurrency(dto, user);
+  }
+
+  @RequirePermissions('accounting.view')
+  @Get('currency-rates')
+  currencyRates(
+    @Query('currencyCode') currencyCode: string,
+    @Query('from') from: string,
+    @Query('to') to: string,
+    @Query('limit') limit: string,
+  ) {
+    return this.service.currencyRates({ currencyCode, from, to, limit: Number(limit) || 200 });
+  }
+
+  @RequirePermissions('accounting.manage')
+  @Post('currency-rates')
+  saveCurrencyRate(@Body() dto: any, @CurrentUser() user: AuthUser) {
+    return this.service.saveCurrencyRate(dto, user);
   }
 
   // ---- journals ------------------------------------------------------ //

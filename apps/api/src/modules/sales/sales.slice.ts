@@ -7,8 +7,9 @@ import { PoolClient } from 'pg';
 import { DatabaseService } from '../../common/database/database.service';
 import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../common/stock';
 import { getBooleanSetting, assertClientRequestId } from '../../common/settings';
-import { asIsoDate, todayIso } from '../../common/dates';
+import { asIsoDate, dateParam, todayIso } from '../../common/dates';
 import { resolveTaxCategory } from '../../common/tax';
+import { resolveDocumentCurrency, toBase, round4 } from '../../common/currency';
 import { postInvoiceJournal, resolveMapping, resolvePeriod, reverseJournal } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { resolvePrices, asRunner } from '../../common/pricing';
@@ -19,16 +20,6 @@ import {
 } from '../../common/security';
 import { LiveEventsService } from '../events/live-events.service';
 import { EventsModule } from '../events/events.slice';
-
-/**
- * An empty query string is not a date. The reports screen sends `from=&to=`
- * when its date boxes are untouched, and `''::date` is a hard error in
- * Postgres — the report answered 500 instead of "everything".
- */
-function dateParam(value?: string): string | null {
-  const trimmed = (value ?? '').trim();
-  return trimmed === '' ? null : trimmed;
-}
 
 export interface CartLineInput {
   itemId: number;
@@ -105,6 +96,13 @@ export interface InvoiceInput {
   /** PURCH-035 — supplier e-invoice evidence (purchase invoices only). */
   supplierEInvoiceUuid?: string;
   supplierTaxRegistration?: string;
+  /**
+   * F4 — the currency the document is issued in (defaults to the company base
+   * currency). `exchangeRate` is base units per 1 unit of that currency; when
+   * omitted the rate of the document date is used.
+   */
+  currencyCode?: string;
+  exchangeRate?: number;
   /** SALES-022 — price list whose active version supplies prices for this invoice. */
   priceListId?: number;
 }
@@ -649,6 +647,45 @@ export class SalesService {
         ?? asIsoDate(dto.invoiceDate)
         ?? asIsoDate(editedInvoice?.invoice_date)
         ?? todayIso();
+
+      // ---- F4 — the currency of this document -----------------------------
+      // A return or a credit note mirrors its parent: same currency AND the
+      // parent's rate, so it takes back exactly what the original posted —
+      // re-pricing a reversal at today's rate would create a fake FX result.
+      const docCurrency = isReturn || isCreditNote
+        ? await resolveDocumentCurrency(client, {
+          currencyCode: parent?.currency_code ?? undefined,
+          exchangeRate: parent?.exchange_rate ?? undefined,
+          date: String(parent?.fx_rate_date ?? parent?.invoice_date ?? businessDate).slice(0, 10),
+        })
+        : await resolveDocumentCurrency(client, {
+          currencyCode: dto.currencyCode,
+          exchangeRate: dto.exchangeRate,
+          date: businessDate,
+        });
+      const fxRate = docCurrency.exchangeRate;
+      // A foreign invoice is collected in its own currency: the drawer cannot
+      // hold dollars the invoice never asked for. Anything else is settled
+      // later with a receipt voucher, where the FX difference is booked.
+      if (docCurrency.isForeign) {
+        // The drawer is either the explicit payment list or the single
+        // `cashAccountId` the POS sends with a paid amount.
+        const drawers = paymentRows.length
+          ? paymentRows.map((payment) => Number(payment.cashAccountId))
+          : (cashAccountId && Number(dto.paidAmount ?? 0) > 0 ? [Number(cashAccountId)] : []);
+        for (const drawerId of drawers) {
+          const currencyRow = await client.query<{ currency_code: string }>(
+            'SELECT currency_code FROM cash_accounts WHERE cash_account_id = $1::int',
+            [drawerId],
+          );
+          const accountCurrency = String(currencyRow.rows[0]?.currency_code ?? '').toUpperCase();
+          if (accountCurrency !== docCurrency.currencyCode) {
+            throw new BadRequestException(
+              `فاتورة بعملة ${docCurrency.currencyCode} تُحصَّل في خزينة بنفس العملة (${accountCurrency || 'غير محددة'}) — افتح خزينة ${docCurrency.currencyCode} أو سجّل الفاتورة آجلة وسدّدها بسند قبض`,
+            );
+          }
+        }
+      }
       const period = await client.query<{ period_id: number; is_closed: boolean; manual_lock: boolean; name: string | null }>(
         `SELECT period_id, is_closed, manual_lock, name FROM periods
           WHERE branch_id = $1
@@ -689,7 +726,7 @@ export class SalesService {
       }>();
       if (isReturn && parent) {
         const rows = await client.query<any>(
-          `SELECT l.invoice_line_id, l.item_id, l.unit_id, l.quantity, l.unit_price, l.tax_pct, l.unit_cost,
+          `SELECT l.invoice_line_id, l.item_id, l.unit_id, l.quantity, l.unit_price, l.foreign_unit_price, l.tax_pct, l.unit_cost,
                   GREATEST(
                     COALESCE((SELECT SUM(rl.quantity) FROM invoice_lines rl
                                JOIN invoices ri ON ri.invoice_id = rl.invoice_id
@@ -707,6 +744,9 @@ export class SalesService {
           const entry = {
             lineId: Number(row.invoice_line_id), itemId: Number(row.item_id), unitId: Number(row.unit_id),
             unitPrice: Number(row.unit_price), taxPct: Number(row.tax_pct ?? 0),
+            // F4 — the parent's OWN price is what a return mirrors; `unit_price`
+            // is the base value, so returning it would convert twice.
+            foreignUnitPrice: Number(row.foreign_unit_price ?? 0) || Number(row.unit_price),
             unitCost: Number(row.unit_cost), remaining: Number(row.quantity) - Number(row.returned_qty),
           };
           parentLines.set(`${row.item_id}:${row.unit_id}`, entry);
@@ -719,7 +759,7 @@ export class SalesService {
       // spend the same balance. Returns already consumed part of the line.
       if (isCreditNote && parent) {
         const rows = await client.query<any>(
-          `SELECT l.invoice_line_id, l.item_id, l.unit_id, l.unit_price, l.tax_pct,
+          `SELECT l.invoice_line_id, l.item_id, l.unit_id, l.unit_price, l.foreign_unit_price, l.tax_pct,
                   (l.line_total - l.tax_amount) AS original_net,
                   COALESCE((SELECT SUM(rl.line_total - rl.tax_amount)
                               FROM invoice_lines rl
@@ -740,6 +780,7 @@ export class SalesService {
           const entry = {
             lineId: Number(row.invoice_line_id), itemId: Number(row.item_id), unitId: Number(row.unit_id),
             unitPrice: Number(row.unit_price), taxPct: Number(row.tax_pct ?? 0),
+            foreignUnitPrice: Number(row.foreign_unit_price ?? 0) || Number(row.unit_price),
             unitCost: 0,
             remaining: round2(Number(row.original_net) - Number(row.returned_net) - Number(row.cn_net)),
           };
@@ -877,10 +918,12 @@ export class SalesService {
             throw new BadRequestException('الصنف أو وحدة القياس غير موجودة في الفاتورة الأصلية');
           }
           if (line.unitPrice !== undefined && line.unitPrice !== null
-              && Math.abs(Number(line.unitPrice) - Number(returnParentLine.unitPrice)) > 0.000001) {
+              && Math.abs(Number(line.unitPrice) - Number(returnParentLine.foreignUnitPrice ?? returnParentLine.unitPrice)) > 0.000001) {
             throw new BadRequestException('لا يمكن تعديل سعر سطر المرتجع — يُؤخذ من الفاتورة الأصلية');
           }
-          unitPrice = round2(Number(returnParentLine.unitPrice));
+          // F4 — the parent's document-currency price, so the return prints the
+          // same number as the invoice it reverses.
+          unitPrice = round2(Number(returnParentLine.foreignUnitPrice ?? returnParentLine.unitPrice));
         }
         // B5.4 — credit note settles an exact pre-tax amount on one original line.
         if (isCreditNote) {
@@ -901,7 +944,10 @@ export class SalesService {
             throw new BadRequestException(`تجاوز إشعار الدائن الرصيد المتاح للسطر (المتبقي = ${cnParentLine.remaining})`);
           }
           cnParentLine.remaining = round2(cnParentLine.remaining - settleAmount);
-          unitPrice = round2(settleAmount);
+          // F4 — the credit note is issued in the parent's currency: the
+          // remaining balance is a base figure, so it is stated back in the
+          // document currency before it becomes a line price.
+          unitPrice = fxRate > 0 && fxRate !== 1 ? round2(settleAmount / fxRate) : round2(settleAmount);
         }
         if (isGiftReturn) unitPrice = 0;
         if (!isGift && !isModifier && listPrice && listPrice.minPrice > 0 && unitPrice > 0 && unitPrice < listPrice.minPrice) {
@@ -969,7 +1015,7 @@ export class SalesService {
           if (!(baseUnitCost > 0)) baseUnitCost = Number(item.cost_price ?? 0);
         } else if (invoiceType === 2) {
           // Purchase: the price on the line becomes the new weighted-average cost.
-          baseUnitCost = baseQty > 0 ? net / baseQty : 0;
+          baseUnitCost = baseQty > 0 ? toBase(net, fxRate) / baseQty : 0;
         } else if (invoiceType === 1) {
           // Sale: cost of goods sold comes from the warehouse average, not the item card.
           baseUnitCost = await getWarehouseCost(client, Number(item.item_id), Number(dto.warehouseId));
@@ -1068,7 +1114,7 @@ export class SalesService {
 
         // The purchase value is the line net; deriving it back from the base
         // unit cost would introduce a float drift that breaks the journal.
-        const lineCost = invoiceType === 2 ? net : round2(baseQty * baseUnitCost);
+        const lineCost = invoiceType === 2 ? toBase(net, fxRate) : round2(baseQty * baseUnitCost);
         const unitCostSelling = quantity > 0 ? lineCost / quantity : 0;
 
         subTotal = round2(subTotal + gross);
@@ -1232,7 +1278,28 @@ export class SalesService {
         throw new BadRequestException('إجمالي المدفوع أكبر من إجمالي الفاتورة');
       }
       const remaining = round2(Math.max(0, totalAmount - paidAmount));
-      const profit = round2(totalAmount - taxTotal - costTotal);
+
+      // ---- F4 — base-currency figures -------------------------------------
+      // Everything typed above is in the DOCUMENT currency. The books are kept
+      // in the company base currency at the rate of the document date; the
+      // document's own numbers are stored untouched in `foreign_*` so the
+      // customer's invoice still says 100.00 USD and not 4,850 EGP.
+      const foreignSubTotal = subTotal;
+      const foreignDiscountAmount = round2(discountTotal + headerDiscount);
+      const foreignTaxAmount = taxTotal;
+      const foreignTotalAmount = totalAmount;
+      const foreignPaidAmount = paidAmount;
+      const foreignDeliveryFee = deliveryFee;
+      const foreignServiceCharge = serviceCharge;
+      const baseSubTotal = toBase(foreignSubTotal, fxRate);
+      const baseDiscountAmount = toBase(foreignDiscountAmount, fxRate);
+      const baseTaxAmount = toBase(foreignTaxAmount, fxRate);
+      const baseTotalAmount = toBase(foreignTotalAmount, fxRate);
+      const basePaidAmount = toBase(foreignPaidAmount, fxRate);
+      const baseRemaining = round2(baseTotalAmount - basePaidAmount);
+      // costTotal is already base (warehouse average cost), so the margin is a
+      // base-currency figure and never a mix of two currencies.
+      const baseProfit = round2(baseTotalAmount - baseTaxAmount - costTotal);
 
       // A collected amount must land in a cash account, otherwise the drawer
       // and the invoice would disagree with no trace of where the money went.
@@ -1252,7 +1319,7 @@ export class SalesService {
       // exposure from v_customer_exposure (ledger + uncollected PDC, no GL change TD-37);
       // overdue + over-limit = absolute block; over-limit alone = permission override.
       let pendingCreditOverride: { exposure: number; limit: number; excess: number; reason: string } | null = null;
-      if (invoiceType === 1 && partyId && remaining > 0) {
+      if (invoiceType === 1 && partyId && baseRemaining > 0) {
         const exp = await client.query<any>(
           'SELECT credit_limit, credit_unlimited, grace_days, exposure, ledger_balance, uncollected_pdc FROM v_customer_exposure WHERE party_id=$1::int',
           [partyId],
@@ -1266,7 +1333,7 @@ export class SalesService {
           if (!(limit > 0)) {
             throw new BadRequestException('حد الائتمان غير محدد لهذا العميل — لا يمكن البيع الآجل');
           }
-          if (exposure + remaining > limit + 0.005) {
+          if (exposure + baseRemaining > limit + 0.005) {
             // DEC-SALES-006: overdue is a FACT (today > due_date, aging only);
             // hard block is POLICY (today > due_date + grace_days). Only the
             // latter triggers the absolute block; within grace → override path.
@@ -1277,7 +1344,7 @@ export class SalesService {
               [partyId],
             );
             const isHardBlock = Number(od.rows[0]?.c ?? 0) > 0;
-            const excess = round2(exposure + remaining - limit);
+            const excess = round2(exposure + baseRemaining - limit);
             if (isHardBlock) {
               throw new ForbiddenException('العميل متأخر بعد فترة السماح ومتجاوز لحد الائتمان — يجب السداد أولًا (حظر مطلق)');
             }
@@ -1312,18 +1379,24 @@ export class SalesService {
                   order_type = $19::smallint, delivery_address = $20::text, delivery_fee = $21::numeric,
                   driver_name = $22::text, driver_phone = $23::text, table_ref = $24::text,
                   rep_id = $25::int,
+                  currency_code = $26::text, exchange_rate = $27::numeric, fx_rate_date = $28::date,
+                  foreign_sub_total = $29::numeric, foreign_discount_amount = $30::numeric,
+                  foreign_tax_amount = $31::numeric, foreign_total_amount = $32::numeric,
+                  foreign_paid_amount = $33::numeric,
                   gl_journal_id = NULL, is_posted = true, posted_at = now()
             WHERE invoice_id = $1::bigint
             RETURNING invoice_id`,
           [
             Number(editedInvoice.invoice_id), invoiceType, dto.warehouseId, partyId ?? null,
             dto.invoiceDate ?? null, periodId, dto.paymentType ?? 1,
-            subTotal, discountTotal + headerDiscount, Number(dto.discountPct ?? 0), taxTotal,
-            totalAmount, paidAmount, costTotal, profit, cashAccountId, dto.notes ?? null,
+            baseSubTotal, baseDiscountAmount, Number(dto.discountPct ?? 0), baseTaxAmount,
+            baseTotalAmount, basePaidAmount, costTotal, baseProfit, cashAccountId, dto.notes ?? null,
             couponRow?.code ?? null,
-            Number(dto.orderType ?? 1), dto.deliveryAddress ?? null, deliveryFee,
+            Number(dto.orderType ?? 1), dto.deliveryAddress ?? null, toBase(deliveryFee, fxRate),
             dto.driverName ?? null, dto.driverPhone ?? null, dto.tableRef ?? null,
             repId ?? null,
+            docCurrency.currencyCode, fxRate, docCurrency.rateDate,
+            foreignSubTotal, foreignDiscountAmount, foreignTaxAmount, foreignTotalAmount, foreignPaidAmount,
           ],
         )
         : await client.query<{ invoice_id: number }>(
@@ -1332,24 +1405,29 @@ export class SalesService {
             sub_total, discount_amount, discount_pct, tax_amount, total_amount, paid_amount, cost_total, profit_amount,
             cash_account_id, cashier_id, created_by, notes, is_posted, posted_at, client_request_id, parent_invoice_id,
             coupon_code, order_type, delivery_address, delivery_fee, service_charge, driver_name, driver_phone, table_ref, rep_id,
-             supplier_e_invoice_uuid, supplier_tax_registration, due_date)
+             supplier_e_invoice_uuid, supplier_tax_registration, due_date,
+             currency_code, exchange_rate, fx_rate_date, foreign_sub_total, foreign_discount_amount,
+             foreign_tax_amount, foreign_total_amount, foreign_paid_amount)
          VALUES ($1,$2,$3,$4,$5, COALESCE($6, now()), $7, 2, $8, $9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20, true, now(), $21, $22, $23,
                  $24::smallint, $25::text, $26::numeric, $27::numeric, $28::text, $29::text, $30::text, $31::int, $32::text, $33::text,
-                 COALESCE($34::date, COALESCE($6::date, CURRENT_DATE) + $35::int))
+                 COALESCE($34::date, COALESCE($6::date, CURRENT_DATE) + $35::int),
+                 $36::text, $37::numeric, $38::date, $39::numeric, $40::numeric, $41::numeric, $42::numeric, $43::numeric)
          RETURNING invoice_id`,
         [
           invoiceNo, invoiceType, effectiveBranch, dto.warehouseId, partyId ?? null,
           dto.invoiceDate ?? null, periodId, dto.paymentType ?? 1,
-          subTotal, discountTotal + headerDiscount, Number(dto.discountPct ?? 0), taxTotal, totalAmount, paidAmount,
-          costTotal, profit, cashAccountId, user.userId, user.userId, dto.notes ?? null,
+          baseSubTotal, baseDiscountAmount, Number(dto.discountPct ?? 0), baseTaxAmount, baseTotalAmount, basePaidAmount,
+          costTotal, baseProfit, cashAccountId, user.userId, user.userId, dto.notes ?? null,
           clientRequestId, dto.parentInvoiceId ?? null,
           couponRow?.code ?? null,
-          Number(dto.orderType ?? 1), dto.deliveryAddress ?? null, deliveryFee, serviceCharge,
+          Number(dto.orderType ?? 1), dto.deliveryAddress ?? null, toBase(deliveryFee, fxRate), toBase(serviceCharge, fxRate),
           dto.driverName ?? null, dto.driverPhone ?? null, dto.tableRef ?? null, repId ?? null,
            invoiceType === 2 ? (String(dto.supplierEInvoiceUuid ?? '').trim() || null) : null,
            invoiceType === 2 ? (String(dto.supplierTaxRegistration ?? '').trim() || null) : null,
            // F2 — an explicit due date wins; otherwise the party's terms.
            asIsoDate(dto.dueDate) ?? null, partyTermsDays,
+           docCurrency.currencyCode, fxRate, docCurrency.rateDate,
+           foreignSubTotal, foreignDiscountAmount, foreignTaxAmount, foreignTotalAmount, foreignPaidAmount,
         ],
       );
       const invoiceId = Number(invoice.rows[0].invoice_id);
@@ -1513,17 +1591,23 @@ export class SalesService {
              (invoice_id, line_number, item_id, unit_id, quantity, unit_price, discount_pct, discount_amount,
               tax_pct, tax_amount, line_total, unit_cost, serial_no, expiry_date, notes,
               parent_line_id, is_modifier, returned_from_line_id, damaged_qty, cn_parent_line_id, tax_category_id,
-              price_list_id, price_list_version_id)
+              price_list_id, price_list_version_id,
+              foreign_unit_price, foreign_discount_amount, foreign_tax_amount, foreign_line_total)
            VALUES ($1::bigint,$2::int,$3::int,$4::int,$5::numeric,$6::numeric,$7::numeric,$8::numeric,
                    $9::numeric,$10::numeric,$11::numeric,$12::numeric,$13::text,$14::date,$15::text,
                    $16::bigint,$17::boolean,$18::bigint,$19::numeric,$20::bigint,$21::smallint,
-                   $22::bigint,$23::bigint)
+                   $22::bigint,$23::bigint,
+                   $24::numeric,$25::numeric,$26::numeric,$27::numeric)
            RETURNING invoice_line_id`,
           [
-            invoiceId, line.lineNumber, line.itemId, line.unitId, line.quantity, line.unitPrice, line.discountPct,
-            line.discountAmount, line.taxPct, line.taxAmount, line.lineTotal, line.unitCost, line.serialNo,
+            invoiceId, line.lineNumber, line.itemId, line.unitId, line.quantity,
+            // F4 — the accounting columns carry the base-currency value; the
+            // `foreign_*` columns keep exactly what the document printed.
+            round4(Number(line.unitPrice) * fxRate), line.discountPct, toBase(line.discountAmount, fxRate),
+            line.taxPct, toBase(line.taxAmount, fxRate), toBase(line.lineTotal, fxRate), line.unitCost, line.serialNo,
             line.expiryDate, line.notes, parentLineId, !!line.isModifier, line.returnedFromLineId ?? null, line.damagedQty ?? 0, line.cnParentLineId ?? null, line.taxCategoryId ?? null,
             line.priceListId ?? null, line.priceListVersionId ?? null,
+            Number(line.unitPrice), line.discountAmount, line.taxAmount, line.lineTotal,
           ],
         );
         insertedLineIds.push(Number(insertedLine.rows[0].invoice_line_id));
@@ -1587,7 +1671,7 @@ export class SalesService {
         );
       }
       // customer / supplier ledger
-      if (partyId && remaining !== 0) {
+      if (partyId && baseRemaining !== 0) {
         const partyDebit = invoiceType === 1 || invoiceType === 4;
         await client.query(
           `INSERT INTO ledger_entries
@@ -1595,7 +1679,7 @@ export class SalesService {
               reference_no, notes, created_by)
            VALUES ($1,$2,$10::date, $3, 1, $4, $5, $6, $7, $8, $9)`,
           [
-            effectiveBranch, partyId, partyDebit ? 1 : 2, remaining, invoiceId, cashAccountId,
+            effectiveBranch, partyId, partyDebit ? 1 : 2, baseRemaining, invoiceId, cashAccountId,
             invoiceNo, dto.notes ?? null, user.userId,
             // F4 — the subsidiary ledger is dated by the document, never by the
             // moment it was typed, or the statement disagrees with the GL.
@@ -1612,19 +1696,20 @@ export class SalesService {
           `INSERT INTO invoice_payments
              (invoice_id, payment_method, amount, cash_account_id, reference_no, notes, created_by)
            VALUES ($1::bigint,$2::int,$3::numeric,$4::int,$5::text,$6::text,$7::int)`,
-          [invoiceId, payment.method, payment.amount, payment.cashAccountId,
+          [invoiceId, payment.method, toBase(payment.amount, fxRate), payment.cashAccountId,
             payment.referenceNo, payment.notes, user.userId],
         );
         await client.query(
           `INSERT INTO cash_transactions
              (branch_id, cash_account_id, direction, amount, transaction_date, description, party_id, invoice_id,
-              period_id, shift_id, created_by)
-           VALUES ($1,$2,$3,$4, $11::date, $5, $6, $7, $8, $9, $10)`,
+              period_id, shift_id, created_by, currency_code, exchange_rate, base_amount)
+           VALUES ($1,$2,$3,$4, $11::date, $5, $6, $7, $8, $9, $10, $12::text, $13::numeric, $14::numeric)`,
           [
             effectiveBranch, payment.cashAccountId, cashIn ? 1 : 2, payment.amount,
             `فاتورة ${invoiceNo}`, partyId ?? null, invoiceId, periodId,
             payment.cashAccountId === shiftAccountId ? shiftId : null, user.userId,
             businessDate,
+            docCurrency.currencyCode, fxRate, toBase(payment.amount, fxRate),
           ],
         );
         const glAccount = await client.query<{ gl_account_id: number | null }>(
@@ -1633,7 +1718,7 @@ export class SalesService {
         );
         const glAccountId = glAccount.rows[0]?.gl_account_id
           ?? (await resolveMapping(client, 'CASH'))?.accountId;
-        if (glAccountId) glPayments.push({ glAccountId: Number(glAccountId), amount: payment.amount });
+        if (glAccountId) glPayments.push({ glAccountId: Number(glAccountId), amount: toBase(payment.amount, fxRate) });
       }
 
       // ---- general ledger ------------------------------------------------
@@ -1646,15 +1731,15 @@ export class SalesService {
         invoiceNo,
         partyId: partyId ?? null,
         cashAccountId: cashAccountId ?? null,
-        paidAmount,
-        remaining,
+        paidAmount: basePaidAmount,
+        remaining: baseRemaining,
         payments: glPayments,
-        grossSales: subTotal,
-        discountTotal: discountTotal + headerDiscount,
-        headerDiscount,
-        taxTotal,
-        deliveryFee,
-        serviceCharge,
+        grossSales: baseSubTotal,
+        discountTotal: baseDiscountAmount,
+        headerDiscount: toBase(headerDiscount, fxRate),
+        taxTotal: baseTaxAmount,
+        deliveryFee: toBase(deliveryFee, fxRate),
+        serviceCharge: toBase(serviceCharge, fxRate),
         costTotal,
         damagedCost: isReturn ? damagedCostTotal : 0,
         grnProvisional: invoiceType === 2 ? grnProvisional : 0,
@@ -1666,6 +1751,10 @@ export class SalesService {
         landedCostAmount: invoiceType === 4 ? landedReturnTotal : undefined,
         userId: user.userId,
         journalDate: businessDate,
+        // F4 — the journal records the document's currency and rate while its
+        // entry amounts stay in the base currency.
+        currencyCode: docCurrency.currencyCode,
+        exchangeRate: fxRate,
         backpostReason: documentBackpostReason,
       });
       if (journalId) {
@@ -1705,7 +1794,14 @@ export class SalesService {
         invoiceId,
       });
 
-      return { invoiceId, invoiceNo, totalAmount, paidAmount, remaining, parentInvoiceId: dto.parentInvoiceId ?? null };
+      return {
+        invoiceId, invoiceNo,
+        // Base-currency figures (the books) plus the document's own figures.
+        totalAmount: baseTotalAmount, paidAmount: basePaidAmount, remaining: baseRemaining,
+        currencyCode: docCurrency.currencyCode, exchangeRate: fxRate, rateDate: docCurrency.rateDate,
+        foreignTotalAmount, foreignPaidAmount,
+        parentInvoiceId: dto.parentInvoiceId ?? null,
+      };
     });
     } catch (err: any) {
       // GAP-06: atomic idempotency — on concurrent duplicate insert the UNIQUE
@@ -1960,7 +2056,9 @@ export class SalesService {
               i.payment_type AS "paymentType", i.sub_total AS "subTotal", i.discount_amount AS "discountAmount",
               i.tax_amount AS "taxAmount", i.total_amount AS "totalAmount", i.paid_amount AS "paidAmount",
               (i.total_amount - i.paid_amount) AS remaining,
-              i.profit_amount AS "profitAmount", i.status, i.notes, i.parent_invoice_id AS "parentInvoiceId"
+              i.profit_amount AS "profitAmount", i.status, i.notes, i.parent_invoice_id AS "parentInvoiceId",
+              i.currency_code AS "currencyCode", i.exchange_rate AS "exchangeRate",
+              i.foreign_total_amount AS "foreignTotalAmount", i.foreign_paid_amount AS "foreignPaidAmount"
          ${from} ${where}
         ORDER BY i.invoice_date DESC, i.invoice_id DESC
         LIMIT $9 OFFSET $10`,
@@ -1993,6 +2091,10 @@ export class SalesService {
               i.driver_name AS "driverName",
               i.driver_phone AS "driverPhone", i.table_ref AS "tableRef",
               i.gl_journal_id AS "glJournalId",
+              i.currency_code AS "currencyCode", i.exchange_rate AS "exchangeRate", i.fx_rate_date AS "fxRateDate",
+              i.foreign_sub_total AS "foreignSubTotal", i.foreign_discount_amount AS "foreignDiscountAmount",
+              i.foreign_tax_amount AS "foreignTaxAmount", i.foreign_total_amount AS "foreignTotalAmount",
+              i.foreign_paid_amount AS "foreignPaidAmount", i.fx_difference AS "fxDifference",
               i.parent_invoice_id AS "parentInvoiceId", pi.invoice_no AS "parentInvoiceNo"
          FROM invoices i
          LEFT JOIN parties p ON p.party_id = i.party_id
@@ -2015,6 +2117,8 @@ export class SalesService {
               l.quantity, l.unit_price AS "unitPrice", l.discount_pct AS "discountPct",
               l.discount_amount AS "discountAmount", l.tax_pct AS "taxPct", l.tax_amount AS "taxAmount",
               l.line_total AS "lineTotal", l.unit_cost AS "unitCost", l.serial_no AS "serialNo",
+              l.foreign_unit_price AS "foreignUnitPrice", l.foreign_discount_amount AS "foreignDiscountAmount",
+              l.foreign_tax_amount AS "foreignTaxAmount", l.foreign_line_total AS "foreignLineTotal",
               l.expiry_date AS "expiryDate", l.notes,
               l.parent_line_id AS "parentLineId", l.is_modifier AS "isModifier"
          FROM invoice_lines l

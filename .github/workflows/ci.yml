@@ -140,6 +140,12 @@ jobs:
       - name: Scheduler test (end-to-end)
         run: node tools/scheduler-test.js
 
+      # F4 — multi-currency: a USD invoice posts in the base currency at the
+      # rate of its date, a payment at a moved rate books the FX difference,
+      # and the subledger still reconciles with the control accounts.
+      - name: Multi-currency test (F4)
+        run: node tools/fx-test.js
+
       - name: Stop API
         if: always()
         run: kill $(cat /tmp/api.pid) || true

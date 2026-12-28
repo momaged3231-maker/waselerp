@@ -473,6 +473,9 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       isCashier: false,
       isSalesRep: false,
       maxDiscountPct: 0,
+      // F8 — a synthetic actor, never a token: the session version is irrelevant
+      // here and must only satisfy the shape the posting services take.
+      tokenVersion: 0,
       tenantId: null,
       tenantCode: null,
       companyName: null,

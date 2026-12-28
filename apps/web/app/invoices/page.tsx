@@ -52,6 +52,16 @@ export default function InvoicesPage() {
   const [printNote, setPrintNote] = useState('');
   const timeZone = useDisplayTimezone();
 
+  // F4 — a foreign-currency invoice keeps its own amounts for the customer.
+  // The API stores the books in the base currency, so the screen shows the
+  // document figures (and the rate) whenever the document was issued in
+  // another currency, and the base figures stay visible underneath.
+  const fxHeader = detail?.header;
+  const isFx = Number(fxHeader?.exchangeRate ?? 1) !== 1;
+  const fxMoney = (base: any, foreign: any) => (
+    isFx ? formatMoney(foreign ?? base, fxHeader?.currencyCode) : formatMoney(base)
+  );
+
   async function load(overrideType?: number) {
     try {
       const query = new URLSearchParams({ type: String(overrideType ?? type), pageSize: '100' });
@@ -248,7 +258,12 @@ export default function InvoicesPage() {
                   <td className="whitespace-nowrap">{formatDocumentDateTime(row.invoiceDate, row.createdAt, timeZone)}</td>
                   <td>{row.partyName ?? 'عميل نقدي'}</td>
                   <td className="text-slate-500">{row.branchName}</td>
-                  <td className="font-bold">{formatMoney(row.totalAmount)}</td>
+                  <td className="font-bold">
+                    {formatMoney(row.totalAmount)}
+                    {Number(row.exchangeRate ?? 1) !== 1 && (
+                      <div className="text-[10px] font-normal text-slate-500">{formatMoney(row.foreignTotalAmount, row.currencyCode)}</div>
+                    )}
+                  </td>
                   <td className="text-emerald-700">{formatMoney(row.paidAmount)}</td>
                   <td className={Number(row.totalAmount) - Number(row.paidAmount) > 0 ? 'text-rose-600 font-bold' : ''}>
                     {formatMoney(Number(row.totalAmount) - Number(row.paidAmount))}
@@ -273,7 +288,10 @@ export default function InvoicesPage() {
         <table className="table w-full mt-4"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>
           {(printDoc.lines ?? []).map((l: any) => <tr key={l.invoiceLineId}><td>{l.itemName}</td><td>{String(l.quantity)}</td><td>{formatMoney(l.unitPrice)}</td><td>{formatMoney(l.taxAmount)}</td><td>{formatMoney(l.lineTotal)}</td></tr>)}
         </tbody></table>
-        <div className="mt-4 font-extrabold">الإجمالي: {formatMoney(printDoc.header.totalAmount)}</div>
+        <div className="mt-4 font-extrabold">الإجمالي: {Number(printDoc.header.exchangeRate ?? 1) !== 1 ? formatMoney(printDoc.header.foreignTotalAmount, printDoc.header.currencyCode) : formatMoney(printDoc.header.totalAmount)}</div>
+        {Number(printDoc.header.exchangeRate ?? 1) !== 1 && (
+          <div className="text-xs text-slate-500">سعر الصرف {Number(printDoc.header.exchangeRate).toFixed(4)} — القيد بالعملة الأساسية {formatMoney(printDoc.header.totalAmount)}</div>
+        )}
       </div>}
       <style jsx global>{`@media print { body * { visibility: hidden !important; } .inv-printable, .inv-printable * { visibility: visible !important; } .inv-printable { display: block !important; position: absolute; inset: 0; } @page { size: A4; margin: 12mm; } }`}</style>
 
@@ -392,7 +410,7 @@ export default function InvoicesPage() {
                           onChange={(e) => setEditLines((rows) => rows.map((r, i) => i === index ? { ...r, unitPrice: Number(e.target.value) } : r))}
                         />
                       ) : (
-                        formatMoney(line.unitPrice)
+                        fxMoney(line.unitPrice, line.foreignUnitPrice)
                       )}
                     </td>
                     <td>
@@ -414,10 +432,10 @@ export default function InvoicesPage() {
                           onChange={(e) => setEditLines((rows) => rows.map((r, i) => i === index ? { ...r, taxPct: Number(e.target.value) } : r))}
                         />
                       ) : (
-                        formatMoney(line.taxAmount)
+                        fxMoney(line.taxAmount, line.foreignTaxAmount)
                       )}
                     </td>
-                    <td className="font-bold">{formatMoney(line.lineTotal)}</td>
+                    <td className="font-bold">{fxMoney(line.lineTotal, line.foreignLineTotal)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -434,11 +452,20 @@ export default function InvoicesPage() {
             )}
 
             <div className="mt-3 space-y-1 text-sm border-t border-dashed border-slate-300 pt-3">
-              <div className="flex justify-between"><span>الإجمالي</span><span>{formatMoney(detail.header.subTotal)}</span></div>
-              <div className="flex justify-between"><span>الخصم</span><span>{formatMoney(detail.header.discountAmount)}</span></div>
-              <div className="flex justify-between"><span>الضريبة</span><span>{formatMoney(detail.header.taxAmount)}</span></div>
-              <div className="flex justify-between font-extrabold text-base"><span>الصافي</span><span>{formatMoney(detail.header.totalAmount)}</span></div>
-              <div className="flex justify-between"><span>المدفوع</span><span>{formatMoney(detail.header.paidAmount)}</span></div>
+              {isFx && (
+                <div className="rounded-lg bg-slate-50 px-2 py-1 text-xs text-slate-600">
+                  بعملة <b>{detail.header.currencyCode}</b> — سعر الصرف {Number(detail.header.exchangeRate).toFixed(4)} بتاريخ {String(detail.header.fxRateDate ?? '').slice(0, 10) || '—'}
+                  <div className="text-[11px] text-slate-400">الأسعار معروضة بعملة المستند. القيود والأرصدة بالعملة الأساسية ({formatMoney(detail.header.totalAmount)}).</div>
+                </div>
+              )}
+              <div className="flex justify-between"><span>الإجمالي</span><span>{fxMoney(detail.header.subTotal, detail.header.foreignSubTotal)}</span></div>
+              <div className="flex justify-between"><span>الخصم</span><span>{fxMoney(detail.header.discountAmount, detail.header.foreignDiscountAmount)}</span></div>
+              <div className="flex justify-between"><span>الضريبة</span><span>{fxMoney(detail.header.taxAmount, detail.header.foreignTaxAmount)}</span></div>
+              <div className="flex justify-between font-extrabold text-base"><span>الصافي</span><span>{fxMoney(detail.header.totalAmount, detail.header.foreignTotalAmount)}</span></div>
+              <div className="flex justify-between"><span>المدفوع</span><span>{fxMoney(detail.header.paidAmount, detail.header.foreignPaidAmount)}</span></div>
+              {Number(detail.header.fxDifference ?? 0) !== 0 && (
+                <div className="flex justify-between text-xs"><span>فرق عملة مرحّل</span><span className={Number(detail.header.fxDifference) > 0 ? 'text-emerald-700' : 'text-rose-600'}>{formatMoney(detail.header.fxDifference)}</span></div>
+              )}
               {Number(detail.header.profitAmount) !== 0 && (
                 <div className="flex justify-between"><span>الربح</span><span className="text-emerald-700 font-bold">{formatMoney(detail.header.profitAmount)}</span></div>
               )}
