@@ -211,6 +211,9 @@ async function main() {
 
     // One consistent snapshot of the app's own schemas. --no-owner /
     // --no-privileges keep the dump restorable by any role on any server.
+    // pg_dump must be told where the database is: the app connects with
+    // DATABASE_URL, but pg_dump only reads PGHOST/PG* — without this it would
+    // silently dump whatever answers on the local socket (or nothing).
     const dumpArgs = [
       '--format=custom',
       '--compress=6',
@@ -218,6 +221,7 @@ async function main() {
       '--no-privileges',
       '--file',
       dumpPath,
+      ...(process.env.DATABASE_URL ? [`--dbname=${process.env.DATABASE_URL}`] : []),
       ...schemas.flatMap((schema) => ['--schema', schema]),
     ];
     execFileSync(pgDump, dumpArgs, {
