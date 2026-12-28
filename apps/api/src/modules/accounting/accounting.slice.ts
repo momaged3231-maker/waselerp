@@ -7,6 +7,7 @@ import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
 import { PoolClient } from 'pg';
 import { postJournal, assertPeriodOpen, requireMapping, resolveMapping, voidJournal, reverseJournal, JournalLineInput } from '../../common/posting';
+import { resolveDocumentCurrency, toBase, fxOnSettlement } from '../../common/currency';
 import { logActivity } from '../../common/audit';
 import { assertClientRequestId } from '../../common/settings';
 import { asIsoDate } from '../../common/dates';
@@ -560,14 +561,33 @@ export class AccountingService {
       const partyId = dto.partyId ? Number(dto.partyId) : null;
       if (!partyId) throw new BadRequestException('حدد الطرف المقابل للسند');
 
+      // ---- F4 — the currency of the voucher ----------------------------
+      // The voucher amount is stated in the document currency; the journal is
+      // posted in the base currency at the rate of the voucher date.
+      const docCurrency = await resolveDocumentCurrency(client, {
+        currencyCode: dto.currencyCode,
+        exchangeRate: dto.exchangeRate,
+        date: asIsoDate(dto.voucherDate) ?? undefined,
+      });
+      const fxRate = docCurrency.exchangeRate;
+      const baseAmount = toBase(amount, fxRate);
+      if (docCurrency.isForeign) {
+        const accountCurrency = String(account.rows[0].currency_code ?? '').toUpperCase();
+        if (accountCurrency !== docCurrency.currencyCode) {
+          throw new BadRequestException(
+            `سند بعملة ${docCurrency.currencyCode} يُسجّل على خزينة بنفس العملة (${accountCurrency || 'غير محددة'}) — افتح خزينة ${docCurrency.currencyCode} أو استخدم خزينة بعملة الأساس`,
+          );
+        }
+      }
+
       const lines = voucherType === 1
         ? [
-          { accountId: glAccountId, debit: amount, description: dto.description ?? 'سند قبض' },
-          { accountId: counterparty.accountId, credit: amount, partyId, description: dto.description ?? 'سند قبض' },
+          { accountId: glAccountId, debit: baseAmount, description: dto.description ?? 'سند قبض' },
+          { accountId: counterparty.accountId, credit: baseAmount, partyId, description: dto.description ?? 'سند قبض' },
         ]
         : [
-          { accountId: counterparty.accountId, debit: amount, partyId, description: dto.description ?? 'سند صرف' },
-          { accountId: glAccountId, credit: amount, description: dto.description ?? 'سند صرف' },
+          { accountId: counterparty.accountId, debit: baseAmount, partyId, description: dto.description ?? 'سند صرف' },
+          { accountId: glAccountId, credit: baseAmount, description: dto.description ?? 'سند صرف' },
         ];
 
       const journalId = await postJournal(client, {
@@ -583,45 +603,42 @@ export class AccountingService {
       const inserted = await client.query<{ voucher_id: number }>(
         `INSERT INTO vouchers
            (voucher_no, voucher_type, voucher_date, branch_id, party_id, cash_account_id,
-            payment_method, amount, description, journal_id, status, created_by, client_request_id)
-         VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), $4,$5,$6,$7,$8,$9,$10,1,$11,$12)
+            payment_method, amount, description, journal_id, status, created_by, client_request_id,
+            currency_code, exchange_rate, fx_rate_date, base_amount)
+         VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), $4,$5,$6,$7,$8,$9,$10,1,$11,$12,
+                 $13::text, $14::numeric, $15::date, $16::numeric)
          RETURNING voucher_id`,
         [voucherNo, voucherType, dto.voucherDate ?? null, branchId, partyId, cashAccountId,
-          Number(dto.paymentMethod ?? 1), amount, dto.description ?? null, journalId, user.userId, clientRequestId],
+          Number(dto.paymentMethod ?? 1), amount, dto.description ?? null, journalId, user.userId, clientRequestId,
+          docCurrency.currencyCode, fxRate, docCurrency.rateDate, baseAmount],
       );
 
       // Mirror into the treasury so the drawer balance stays correct.
       await client.query(
         `INSERT INTO cash_transactions
            (branch_id, cash_account_id, direction, amount, transaction_date, description,
-            party_id, created_by)
-         VALUES ($1,$2,$3,$4, COALESCE($5::date, CURRENT_DATE),$6,$7,$8)`,
+            party_id, created_by, currency_code, exchange_rate, base_amount)
+         VALUES ($1,$2,$3,$4, COALESCE($5::date, CURRENT_DATE),$6,$7,$8,$9::text,$10::numeric,$11::numeric)`,
         [branchId, cashAccountId, voucherType === 1 ? 1 : 2, amount, dto.voucherDate ?? null,
-          `${voucherType === 1 ? 'سند قبض' : 'سند صرف'} ${voucherNo}`, partyId, user.userId],
+          `${voucherType === 1 ? 'سند قبض' : 'سند صرف'} ${voucherNo}`, partyId, user.userId,
+          docCurrency.currencyCode, fxRate, baseAmount],
       );
 
       const party = await client.query<any>(
         'SELECT party_type, name FROM parties WHERE party_id = $1::int',
         [partyId],
       );
-      // Party ledger convention: direction 1 increases the balance (they owe
-      // us / we owe them), direction 2 decreases it. Both a customer receipt
-      // and a supplier payment settle the balance, so both are credits here.
-      await client.query(
-        `INSERT INTO ledger_entries
-           (branch_id, party_id, entry_date, direction, entry_type, amount, cash_account_id,
-            reference_no, notes, created_by)
-         VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), 2, 2, $4, $5,$6,$7,$8)`,
-        [branchId, partyId, dto.voucherDate ?? null, amount,
-          cashAccountId, voucherNo, dto.description ?? null, user.userId],
-      );
 
       // ---- settle the allocated invoices ----------------------------------
       const voucherId = Number(inserted.rows[0].voucher_id);
       const settled: any[] = [];
+      // F4 — the FX result of this voucher, summed over its allocations; the
+      // party subledger is written net of it below so it matches the GL.
+      let fxTotal = 0;
       for (const allocation of allocations) {
         const invoice = await client.query<any>(
-          `SELECT invoice_id, invoice_no, invoice_type, party_id, total_amount, paid_amount, status
+          `SELECT invoice_id, invoice_no, invoice_type, party_id, total_amount, paid_amount, status,
+                  currency_code, exchange_rate, foreign_total_amount, foreign_paid_amount
              FROM invoices WHERE invoice_id = $1::bigint FOR UPDATE`,
           [allocation.invoiceId],
         );
@@ -635,8 +652,18 @@ export class AccountingService {
         if (Number(target.party_id ?? 0) !== Number(partyId)) {
           throw new BadRequestException('الفاتورة تخص طرفًا آخر');
         }
-        const remaining = Number(target.total_amount) - Number(target.paid_amount);
-        if (allocation.amount > remaining + 0.005) {
+        // F4 — the allocation is stated in the voucher currency, so the
+        // invoice it settles must be in that same currency.
+        const invoiceCurrency = String(target.currency_code ?? docCurrency.currencyCode).toUpperCase();
+        if (invoiceCurrency !== docCurrency.currencyCode) {
+          throw new BadRequestException(
+            `الفاتورة ${target.invoice_no} بعملة ${invoiceCurrency} — لا يمكن سدادها بسند بعملة ${docCurrency.currencyCode}`,
+          );
+        }
+        const invoiceRate = Number(target.exchange_rate ?? 1) || 1;
+        const remainingBase = round2(Number(target.total_amount) - Number(target.paid_amount));
+        const remainingForeign = invoiceRate > 0 ? round2(remainingBase / invoiceRate) : remainingBase;
+        if (allocation.amount > remainingForeign + 0.005) {
           throw new BadRequestException(
             `المبلغ المخصَّص أكبر من المتبقي على الفاتورة ${target.invoice_no}`,
           );
@@ -674,34 +701,102 @@ export class AccountingService {
             }
           }
         }
+        // F4 — a payment at a rate that moved creates a real FX result.
+        // The receivable/payable was carried at the INVOICE rate; the money is
+        // worth the VOUCHER rate. The difference is posted explicitly to
+        // FX_GAIN / FX_LOSS in its own journal — never absorbed silently into
+        // the customer's balance.
+        const fx = fxOnSettlement(allocation.amount, invoiceRate, fxRate);
+        if (Math.abs(fx.fxDifference) >= 0.005) {
+          const fxAccount = await requireMapping(
+            client, fx.fxDifference > 0 ? 'FX_GAIN' : 'FX_LOSS',
+            fx.fxDifference > 0 ? 'أرباح فروق العملة' : 'خسائر فروق العملة',
+          );
+          const diff = Math.abs(fx.fxDifference);
+          const fxLines: JournalLineInput[] = voucherType === 1
+            ? (fx.fxDifference > 0
+              ? [{ accountId: counterparty.accountId, debit: diff, credit: 0, partyId, description: 'فرق عملة — تسوية ذمم' },
+                { accountId: fxAccount.accountId, debit: 0, credit: diff, description: 'ربح فرق عملة' }]
+              : [{ accountId: fxAccount.accountId, debit: diff, credit: 0, description: 'خسارة فرق عملة' },
+                { accountId: counterparty.accountId, debit: 0, credit: diff, partyId, description: 'فرق عملة — تسوية ذمم' }])
+            : (fx.fxDifference > 0
+              ? [{ accountId: fxAccount.accountId, debit: diff, credit: 0, description: 'خسارة فرق عملة' },
+                { accountId: counterparty.accountId, debit: 0, credit: diff, partyId, description: 'فرق عملة — تسوية ذمم' }]
+              : [{ accountId: counterparty.accountId, debit: diff, credit: 0, partyId, description: 'فرق عملة — تسوية ذمم' },
+                { accountId: fxAccount.accountId, debit: 0, credit: diff, description: 'ربح فرق عملة' }]);
+          await postJournal(client, {
+            branchId,
+            journalDate: dto.voucherDate,
+            journalType: 4,
+            description: `فرق عملة سند ${voucherNo} — فاتورة ${target.invoice_no}`,
+            sourceType: 'fx_difference',
+            sourceId: allocation.invoiceId,
+            userId: user.userId,
+            currencyCode: docCurrency.currencyCode,
+            exchangeRate: fxRate,
+            lines: fxLines,
+          });
+          fxTotal = round2(fxTotal + fx.fxDifference);
+        }
         await client.query(
-          `INSERT INTO invoice_allocations (voucher_id, invoice_id, amount, discount_amount)
-           VALUES ($1::bigint, $2::bigint, $3::numeric, $4::numeric)`,
-          [voucherId, allocation.invoiceId, allocation.amount, settlementDiscount],
+          `INSERT INTO invoice_allocations (voucher_id, invoice_id, amount, discount_amount, base_amount, fx_difference)
+           VALUES ($1::bigint, $2::bigint, $3::numeric, $4::numeric, $5::numeric, $6::numeric)`,
+          [voucherId, allocation.invoiceId, allocation.amount, settlementDiscount, fx.arBase, fx.fxDifference],
         );
         await client.query(
           `INSERT INTO invoice_payments
              (invoice_id, payment_method, amount, cash_account_id, reference_no, notes, created_by)
            VALUES ($1::bigint,$2::int,$3::numeric,$4::int,$5::text,$6::text,$7::int)`,
-          [allocation.invoiceId, Number(dto.paymentMethod ?? 1), allocation.amount,
+          [allocation.invoiceId, Number(dto.paymentMethod ?? 1), fx.arBase,
             cashAccountId, voucherNo, dto.description ?? null, user.userId],
         );
-        const newPaid = Number(target.paid_amount) + allocation.amount + settlementDiscount;
-        const newRemaining = Number(target.total_amount) - newPaid;
+        const newPaid = round2(Number(target.paid_amount) + fx.arBase + settlementDiscount);
+        let newRemaining = round2(Number(target.total_amount) - newPaid);
+        // Fully settled in the document currency: the base residual (if any)
+        // is the FX result already posted above, never an open balance.
+        if (Math.abs(newRemaining) < 0.01) newRemaining = 0;
+        const newForeignPaid = round2(Number(target.foreign_paid_amount ?? 0) + allocation.amount);
         await client.query(
           `UPDATE invoices
               SET paid_amount = $2::numeric,
+                  foreign_paid_amount = $4::numeric,
+                  fx_difference = $5::numeric,
                   payment_type = CASE WHEN $3::numeric <= 0 THEN 1 ELSE 3 END
             WHERE invoice_id = $1::bigint`,
-          [allocation.invoiceId, newPaid, newRemaining],
+          [allocation.invoiceId, newPaid, newRemaining, newForeignPaid,
+            round2(Number(target.fx_difference ?? 0) + fx.fxDifference)],
         );
         settled.push({
           invoiceId: Number(target.invoice_id),
           invoiceNo: target.invoice_no,
           amount: allocation.amount,
           discount: settlementDiscount,
+          fxDifference: fx.fxDifference,
           remaining: Math.round(newRemaining * 100) / 100,
         });
+      }
+
+      // F4 — the party subledger carries the AR/AP movement that the ledger
+      // posted: the base value of what was settled, net of the FX result that
+      // went to FX_GAIN / FX_LOSS. Without this the subledger and the control
+      // account would drift apart by exactly the FX difference.
+      // Party ledger convention: direction 1 increases the balance (they owe
+      // us / we owe them), direction 2 decreases it. Both a customer receipt
+      // and a supplier payment settle the balance, so both are credits here.
+      const settledBase = round2(baseAmount - fxTotal);
+      if (settledBase !== 0) {
+        await client.query(
+          `INSERT INTO ledger_entries
+             (branch_id, party_id, entry_date, direction, entry_type, amount, cash_account_id,
+              reference_no, notes, created_by)
+           VALUES ($1,$2, COALESCE($3::date, CURRENT_DATE), 2, 2, $4, $5,$6,$7,$8)`,
+          [branchId, partyId, dto.voucherDate ?? null, settledBase,
+            cashAccountId, voucherNo, dto.description ?? null, user.userId],
+        );
+      }
+      if (fxTotal !== 0) {
+        await client.query('UPDATE vouchers SET fx_difference = $2::numeric WHERE voucher_id = $1::bigint',
+          [voucherId, fxTotal]);
       }
 
       const voucherAction = voucherType === 1 ? 'voucher.receipt' : 'voucher.payment';
