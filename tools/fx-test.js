@@ -139,11 +139,20 @@ const today = () => new Date().toISOString().slice(0, 10);
 
   const journals = await call('GET', `/accounting/journals?limit=200`);
   const invoiceJournal = (journals ?? []).find((row) => row.sourceType === 'invoice' && Number(row.sourceId) === Number(sale.invoiceId));
-  check('F4: the invoice journal is posted in base at the document rate',
-    invoiceJournal && money(invoiceJournal.totalDebit) === EXPECTED_BASE && money(invoiceJournal.exchangeRate) === RATE,
-    invoiceJournal ? `${invoiceJournal.totalDebit} @ ${invoiceJournal.exchangeRate}` : 'no journal');
-  check('F4: the journal records the document currency',
-    String(invoiceJournal?.currencyCode ?? '').toUpperCase() === 'USD', String(invoiceJournal?.currencyCode));
+  check('F4: the journal records the document currency and rate',
+    invoiceJournal && String(invoiceJournal.currencyCode ?? '').toUpperCase() === 'USD'
+      && money(invoiceJournal.exchangeRate) === RATE,
+    invoiceJournal ? `${invoiceJournal.currencyCode} @ ${invoiceJournal.exchangeRate}` : 'no journal');
+  // The invoice journal also carries cost of sales, so the receivable is the
+  // line to prove: the party line must be the base value of 100 USD.
+  const journalDetail = invoiceJournal ? await call('GET', `/accounting/journals/${invoiceJournal.journalId}`) : null;
+  const receivableLine = (journalDetail?.lines ?? []).find((row) => Number(row.partyId) === Number(party.partyId));
+  check('F4: the receivable is posted in the base currency at the document rate',
+    receivableLine && money(receivableLine.debit) === EXPECTED_BASE,
+    receivableLine ? `${receivableLine.debit} on ${receivableLine.accountCode}` : 'no party line');
+  check('F4: the invoice journal is balanced',
+    journalDetail && money(journalDetail.header.totalDebit) === money(journalDetail.header.totalCredit),
+    journalDetail ? `${journalDetail.header.totalDebit} / ${journalDetail.header.totalCredit}` : '');
 
   // A USD invoice cannot be collected into a base-currency drawer at creation.
   const wrongDrawer = await raw('POST', '/sales/invoices', {

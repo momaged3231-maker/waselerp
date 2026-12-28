@@ -678,10 +678,15 @@ export class SalesService {
       // hold dollars the invoice never asked for. Anything else is settled
       // later with a receipt voucher, where the FX difference is booked.
       if (docCurrency.isForeign) {
-        for (const payment of paymentRows) {
+        // The drawer is either the explicit payment list or the single
+        // `cashAccountId` the POS sends with a paid amount.
+        const drawers = paymentRows.length
+          ? paymentRows.map((payment) => Number(payment.cashAccountId))
+          : (cashAccountId && Number(dto.paidAmount ?? 0) > 0 ? [Number(cashAccountId)] : []);
+        for (const drawerId of drawers) {
           const currencyRow = await client.query<{ currency_code: string }>(
             'SELECT currency_code FROM cash_accounts WHERE cash_account_id = $1::int',
-            [payment.cashAccountId],
+            [drawerId],
           );
           const accountCurrency = String(currencyRow.rows[0]?.currency_code ?? '').toUpperCase();
           if (accountCurrency !== docCurrency.currencyCode) {
