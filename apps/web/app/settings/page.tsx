@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import AppShell from '@/components/AppShell';
 import {
   SettingsProvider, useSettings,
@@ -59,13 +59,15 @@ const TABS: { key: SettingTab; label: string }[] = [
 ];
 
 function SettingsInner() {
-  const [tab, setTab] = useState<SettingTab>('general');
-  // Deep link: /settings?tab=users opens the tab directly.
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  // Deep link: /settings?tab=users opens the tab directly. Read at first
+  // render rather than in an effect: an effect runs after the first load, so
+  // the default tab mounted, loaded and could overwrite what the deep-linked
+  // tab had already shown.
+  const [tab, setTab] = useState<SettingTab>(() => {
+    if (typeof window === 'undefined') return 'general';
     const wanted = new URLSearchParams(window.location.search).get('tab');
-    if (wanted && TABS.some((entry) => entry.key === wanted)) setTab(wanted as SettingTab);
-  }, []);
+    return wanted && TABS.some((entry) => entry.key === wanted) ? (wanted as SettingTab) : 'general';
+  });
   const { map, loading, error, savedAt, saveAll, reloadAll, bumpRefresh, refreshKey } = useSettings();
 
   const saved = savedAt !== null && Date.now() - savedAt < 4000;
