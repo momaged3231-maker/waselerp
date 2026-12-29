@@ -154,6 +154,12 @@ jobs:
       - name: Multi-currency test (F4)
         run: node tools/fx-test.js
 
+      # F10 — the invoice logo and signature: empty means the printed page is
+      # unchanged, a company image reaches the print context, and a station's
+      # own image overrides it.
+      - name: Print images test (F10)
+        run: node tools/print-images-test.js
+
       - name: Stop API
         if: always()
         run: kill $(cat /tmp/api.pid) || true

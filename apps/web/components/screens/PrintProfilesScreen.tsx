@@ -33,7 +33,7 @@ export default function PrintProfilesScreen() {
       receiptCopies: 1, autoOpenDrawer: true, receiptWidth: 42,
       kitchenTicketEnabled: false, kitchenTicketCopies: 1, kitchenPrinterName: '',
       showTaxOnReceipt: null, receiptShowBranchName: null, receiptShowPartyName: null,
-      receiptShowTotals: null, isDefault: false,
+      receiptShowTotals: null, logoUrl: null, signatureUrl: null, isDefault: false,
     });
   }
 
@@ -45,6 +45,29 @@ export default function PrintProfilesScreen() {
   function triState(value: any): boolean | null {
     if (value === '' || value === null || value === undefined) return null;
     return value === '1' || value === true;
+  }
+
+  /**
+   * F10 — an image override for this station. Empty keeps the company image;
+   * the file becomes a data URL small enough to print and to store.
+   */
+  function readProfileImage(event: React.ChangeEvent<HTMLInputElement>, key: 'logoUrl' | 'signatureUrl') {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
+      setError('اختر صورة PNG أو JPG أو WEBP أو GIF');
+      return;
+    }
+    if (file.size > 300 * 1024) {
+      setError('حجم الصورة أكبر من 300 كيلوبايت — صغّرها أولًا');
+      return;
+    }
+    setError('');
+    const reader = new FileReader();
+    reader.onload = () => setPrintForm((f: any) => ({ ...f, [key]: String(reader.result ?? '') }));
+    reader.onerror = () => setError('تعذر قراءة الصورة');
+    reader.readAsDataURL(file);
   }
 
   async function savePrintProfile() {
@@ -177,6 +200,24 @@ export default function PrintProfilesScreen() {
           </div>
           <div className="text-[11px] text-slate-500">
             «افتراضي النظام» يعني أن الملف لا يتدخل في هذا البند ويُستخدم الإعداد العام من التبويب المختص في «الإعدادات».
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-3 border-t border-slate-100 pt-3">
+            {([['logoUrl', 'شعار المحطة (اختياري)'], ['signatureUrl', 'توقيع المحطة (اختياري)']] as const).map(([key, label]) => (
+              <div key={key} data-testid={`profile-image-${key}`}>
+                <label className="label">{label}</label>
+                <div className="flex items-center gap-2">
+                  {printForm[key]
+                    ? <img src={printForm[key]} alt="" className="h-10 w-auto max-w-[100px] object-contain border border-slate-200 rounded-lg bg-white" />
+                    : <span className="text-[11px] text-slate-400">فارغ = شعار الشركة</span>}
+                  <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="text-xs"
+                    onChange={(e) => readProfileImage(e, key)} />
+                  {printForm[key] && (
+                    <button type="button" className="text-xs text-rose-600 font-semibold" onClick={() => setPrintField(key, null)}>مسح</button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
 
           <div className="flex gap-2">

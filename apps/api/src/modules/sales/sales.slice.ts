@@ -146,6 +146,7 @@ export class SalesService {
     const rows = await this.db.query<{ setting_key: string; setting_value: string | null }>(
       `SELECT setting_key, setting_value FROM app_settings WHERE setting_key = ANY($1::text[])`,
       [['CompanyName', 'CompanyPhone', 'CompanyAddress', 'TaxNumber',
+        'CompanyLogoUrl', 'CompanySignatureUrl',
         'InvoiceFooter', 'ShowTaxOnReceipt', 'TaxName',
         'ReceiptShowBranchName', 'ReceiptShowPartyName', 'ReceiptShowTotals',
         'ReceiptCopies', 'ReceiptPaperSize', 'KitchenTicketEnabled', 'KitchenTicketCopies', 'KitchenPrinterName',
@@ -175,6 +176,11 @@ export class SalesService {
       companyPhone: value('CompanyPhone'),
       companyAddress: value('CompanyAddress'),
       taxNumber: value('TaxNumber'),
+      // F10 — empty means the printed invoice is exactly what it was before.
+      companyLogoUrl: value('CompanyLogoUrl'),
+      companySignatureUrl: value('CompanySignatureUrl'),
+      logoUrl: value('CompanyLogoUrl'),
+      signatureUrl: value('CompanySignatureUrl'),
       invoiceFooter: value('InvoiceFooter') || 'شكراً لتعاملكم معنا',
       showTaxOnReceipt: bool('ShowTaxOnReceipt', true),
       taxName: value('TaxName') || 'الضريبة',
@@ -209,7 +215,8 @@ export class SalesService {
       const profile = await this.db.one<any>(
         `SELECT profile_id, name, default_printer, paper_size, receipt_copies, auto_open_drawer,
                 receipt_width, kitchen_ticket_enabled, kitchen_ticket_copies, kitchen_printer_name,
-                show_tax_on_receipt, receipt_show_branch_name, receipt_show_party_name, receipt_show_totals
+                show_tax_on_receipt, receipt_show_branch_name, receipt_show_party_name, receipt_show_totals,
+                logo_url, signature_url
            FROM print_profiles
           WHERE profile_id = $1::int AND branch_id = $2::int`,
         [profileId, branchId],
@@ -231,6 +238,9 @@ export class SalesService {
         if (profile.kitchen_printer_name !== null && profile.kitchen_printer_name !== undefined) {
           ctx.kitchenPrinterName = profile.kitchen_printer_name;
         }
+        // A profile image replaces the company one only when it is set.
+        if (profile.logo_url) ctx.logoUrl = profile.logo_url;
+        if (profile.signature_url) ctx.signatureUrl = profile.signature_url;
         if (profile.show_tax_on_receipt !== null && profile.show_tax_on_receipt !== undefined) {
           ctx.showTaxOnReceipt = !!profile.show_tax_on_receipt;
         }

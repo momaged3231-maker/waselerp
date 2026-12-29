@@ -111,6 +111,30 @@ check('the rate resolution lives in one place, mirroring the API rule',
 check('a base-currency document sends neither field (nothing changes for an EGP shop)',
   has(pos, 'const isForeign = !!currencyCode && currencyCode.toUpperCase() !== baseCurrency.toUpperCase();'));
 
+// F10 — logo and signature on the printed invoice. Both are optional, and the
+// images must never change the paper when they are not set: every <img> sits
+// behind a truthy check, so an unset image renders nothing at all.
+const companyScreen = 'apps/web/components/screens/CompanyScreen.tsx';
+const printProfilesScreen = 'apps/web/components/screens/PrintProfilesScreen.tsx';
+const invoicePage = 'apps/web/app/invoices/page.tsx';
+const salesSlice = 'apps/api/src/modules/sales/sales.slice.ts';
+const printProfilesApi = 'apps/api/src/modules/settings/print-profiles.slice.ts';
+check('the company screen uploads a logo and a signature',
+  has(companyScreen, 'CompanyLogoUrl') && has(companyScreen, 'CompanySignatureUrl') && has(companyScreen, 'readAsDataURL'));
+check('a print profile can override both images',
+  has(printProfilesScreen, 'logoUrl') && has(printProfilesScreen, 'signatureUrl') && has(printProfilesScreen, 'readProfileImage'));
+check('the print context carries the company images and lets the profile override them',
+  has(salesSlice, "value('CompanyLogoUrl')") && has(salesSlice, 'if (profile.logo_url) ctx.logoUrl')
+  && has(salesSlice, 'if (profile.signature_url) ctx.signatureUrl'));
+check('the profile stores the two image columns',
+  has(printProfilesApi, 'logo_url') && has(printProfilesApi, 'signature_url'));
+check('the invoice print renders each image only when it is set',
+  has(invoicePage, '{printCtx?.logoUrl && (') && has(invoicePage, '{printCtx?.signatureUrl && ('));
+check('the POS receipt renders each image only when it is set',
+  has(pos, '{printContext?.logoUrl && (') && has(pos, '{printContext?.signatureUrl && ('));
+check('the images are constrained so a wrong shape cannot break the page',
+  has(invoicePage, "objectFit: 'contain'") && has(companyScreen, '300 * 1024'));
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} wiring checks passed`);
 if (failed.length) {
