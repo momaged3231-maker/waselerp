@@ -5,11 +5,16 @@ import { AppModule } from './app.module';
 import { AllExceptionsFilter } from './common/http-error.filter';
 import { normalizeBlankDateQuery } from './common/query-dates';
 import * as express from 'express';
+import { allowedOrigins, isOriginAllowed } from './common/cors';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
+    // F9 — a comma-separated list, with `*` allowed in an entry so a Vercel
+    // preview build can call the API without widening the production origin.
     cors: {
-      origin: process.env.FRONTEND_URL ?? true,
+      origin: (origin: string | undefined, callback: (error: Error | null, allow?: boolean) => void) => {
+        callback(null, isOriginAllowed(origin, allowedOrigins()));
+      },
       credentials: true,
     },
     bodyParser: false,
