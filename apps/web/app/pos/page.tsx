@@ -521,6 +521,12 @@ export default function PosPage() {
     ? cashAccounts.filter((a) => String(a.currencyCode ?? 'EGP').toUpperCase() === currencyCode.toUpperCase())
     : cashAccounts;
 
+  // F4 — the receipt shows the document's own currency, with the base value
+  // underneath so the cashier sees what the books actually carry.
+  const receiptIsFx = Number(receipt?.header?.exchangeRate ?? 1) !== 1;
+  const receiptCurrency = receipt?.header?.currencyCode as string | undefined;
+  const receiptMoney = (value: any) => formatMoney(value, receiptIsFx ? receiptCurrency : undefined);
+
   async function pickCurrency(code: string) {
     setCurrencyCode(code);
     if (!code || code.toUpperCase() === baseCurrency.toUpperCase()) {
@@ -1527,8 +1533,8 @@ export default function PosPage() {
               <tbody>
                 {receipt.lines.map((line: any) => (
                   <tr key={line.invoiceLineId} className="border-b border-slate-100">
-                    <td className="py-1.5">{line.itemName}<div className="text-[10px] text-slate-400">{line.quantity} × {formatMoney(line.unitPrice)}</div></td>
-                    <td className="py-1.5 text-left font-bold">{formatMoney(line.lineTotal)}</td>
+                    <td className="py-1.5">{line.itemName}<div className="text-[10px] text-slate-400">{line.quantity} × {receiptMoney(line.unitPrice)}</div></td>
+                    <td className="py-1.5 text-left font-bold">{receiptMoney(line.lineTotal)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1537,18 +1543,24 @@ export default function PosPage() {
             <div className="mt-3 space-y-1 text-xs border-t border-dashed border-slate-300 pt-2">
               {printContext?.receiptShowTotals !== false && (
                 <>
-                  <div className="flex justify-between"><span>الإجمالي</span><span>{formatMoney(receipt.header.subTotal)}</span></div>
-                  <div className="flex justify-between"><span>الخصم</span><span>{formatMoney(receipt.header.discountAmount)}</span></div>
+                  <div className="flex justify-between"><span>الإجمالي</span><span>{receiptMoney(receipt.header.subTotal)}</span></div>
+                  <div className="flex justify-between"><span>الخصم</span><span>{receiptMoney(receipt.header.discountAmount)}</span></div>
                 </>
               )}
               {printContext?.showTaxOnReceipt !== false && (
                 <div className="flex justify-between">
                   <span>{printContext?.taxName || 'الضريبة'}</span>
-                  <span>{formatMoney(receipt.header.taxAmount)}</span>
+                  <span>{receiptMoney(receipt.header.taxAmount)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-sm font-extrabold"><span>المطلوب</span><span>{formatMoney(receipt.header.totalAmount)}</span></div>
-              <div className="flex justify-between"><span>المدفوع</span><span>{formatMoney(receipt.header.paidAmount)}</span></div>
+              <div className="flex justify-between text-sm font-extrabold"><span>المطلوب</span><span>{receiptMoney(receipt.header.totalAmount)}</span></div>
+              <div className="flex justify-between"><span>المدفوع</span><span>{receiptMoney(receipt.header.paidAmount)}</span></div>
+              {receiptIsFx && (
+                <div className="flex justify-between text-[11px] text-slate-500">
+                  <span>بالعملة الأساسية (سعر {Number(receipt.header.exchangeRate).toFixed(4)})</span>
+                  <span>{formatMoney(receipt.header.totalAmount)}</span>
+                </div>
+              )}
             </div>
 
             {printContext?.invoiceFooter && <div className="mt-2 text-center text-xs text-slate-500">{printContext.invoiceFooter}</div>}
