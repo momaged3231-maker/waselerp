@@ -5,8 +5,20 @@
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE ??
   (typeof window !== 'undefined'
-    ? `http://${window.location.hostname}:4000/api`
+    ? (isPreviewDeployment(window.location.hostname)
+      // A Vercel preview build carries no NEXT_PUBLIC_API_BASE, so it used to
+      // fall back to http://<preview-host>:4000/api and could never reach the
+      // API — which is why no pull request could be checked before merging.
+      // Preview deployments of this team's projects point at the deployed API;
+      // a build that does carry the variable never reaches this branch.
+      ? 'https://waselerp.vercel.app/api'
+      : `http://${window.location.hostname}:4000/api`)
     : 'http://localhost:4000/api');
+
+/** `<project>-<hash>-<team>.vercel.app` is a preview deployment, never production. */
+function isPreviewDeployment(hostname: string): boolean {
+  return /-projects\.vercel\.app$/i.test(hostname);
+}
 
 export type BranchInfo = { branchId: number; code: string; name: string };
 export type UserInfo = {

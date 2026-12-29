@@ -76,6 +76,12 @@ jobs:
       # own schedule. The endpoint must refuse without the shared secret,
       # refuse when no dispatch token is set, and call GitHub correctly when
       # one is. No database, no network: fetch and config are stubs.
+      # F9 — the API origin list: production stays exact, preview builds of this
+      # team's projects are allowed, everything else is refused. No network.
+      - name: CORS origin matcher test (unit)
+        working-directory: apps/api
+        run: npx ts-node --transpile-only -P tests/tsconfig.json tests/unit/cors.test.ts
+
       - name: Backup cron trigger test (unit)
         working-directory: apps/api
         run: npx ts-node --transpile-only -P tests/tsconfig.json tests/ops/backup-cron.test.ts
