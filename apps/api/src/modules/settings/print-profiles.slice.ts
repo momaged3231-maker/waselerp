@@ -193,7 +193,7 @@ export class PrintProfilesService {
         [id, branchId, data.name, data.code, data.defaultPrinter, data.paperSize, data.receiptCopies,
          data.autoOpenDrawer, data.receiptWidth, data.kitchenTicketEnabled, data.kitchenTicketCopies,
          data.kitchenPrinterName, data.showTaxOnReceipt, data.receiptShowBranchName,
-         data.receiptShowPartyName, data.receiptShowTotals, data.isDefault],
+         data.receiptShowPartyName, data.receiptShowTotals, data.logoUrl, data.signatureUrl, data.isDefault],
       );
       await logActivity(client, { userId: user.userId, branchId, action: 'print_profile.update',
         entity: 'print_profile', entityId: String(id), details: data.name, ip });
