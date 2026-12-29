@@ -208,6 +208,29 @@ const monthsAgo = (months, day = 5) => {
     check('نقطة الـ cron تعمل بالسر الصحيح', right.ok, String(right.status));
   }
 
+  // --------------------------------------------------- backup cron endpoint
+  // The nightly backup is triggered from Vercel cron, not from GitHub's own
+  // schedule (which silently drops runs). CI has no dispatch token on purpose,
+  // so this also proves the missing-credential path: the endpoint records the
+  // gap and answers the scheduler with a success instead of a red run nightly.
+  const backupNoSecret = await raw('GET', '/cron/backup', null, null);
+  check('نقطة تشغيل النسخ ترفض بدون سر', backupNoSecret.status === 401, String(backupNoSecret.status));
+  if (SCHEDULER_SECRET) {
+    const backupStatus = await fetch(`${BASE}/cron/backup/status`, {
+      headers: { 'x-scheduler-secret': SCHEDULER_SECRET },
+    });
+    check('حالة تشغيل النسخ تُقرأ بالسر', backupStatus.ok, String(backupStatus.status));
+
+    const backupCall = await fetch(`${BASE}/cron/backup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-scheduler-secret': SCHEDULER_SECRET },
+    });
+    const backupBody = await backupCall.json().catch(() => null);
+    check('تشغيل النسخ بدون توكن لا يفشل الكرون', backupCall.ok, String(backupCall.status));
+    check('ويقول صراحة إنه تخطّى', backupBody?.skipped === true, JSON.stringify(backupBody).slice(0, 140));
+    check('ويسجّل التخطي في سجل النسخ', Number(backupBody?.recorded?.runId) > 0, JSON.stringify(backupBody?.recorded));
+  }
+
   const failed = results.filter((row) => !row.ok);
   console.log('');
   console.log(`${results.length - failed.length}/${results.length} فحصًا ناجحًا`);

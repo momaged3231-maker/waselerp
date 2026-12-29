@@ -13,10 +13,23 @@ name: Backup
 # create databases), so the drill cannot touch real data.
 # Optional: BACKUP_BUCKET (default wasel-backups), BACKUP_RETENTION (default 14)
 
+# TWO TRIGGERS, ON PURPOSE
+#   schedule            GitHub's own scheduler. It silently skips runs (on
+#                       2026-12-29 the 02:00 UTC run never existed), so it is
+#                       the belt, not the only belt.
+#   workflow_dispatch   Called by /api/cron/backup from Vercel cron, which runs
+#                       on different infrastructure and does fire. An API call
+#                       is not a scheduled event, so it is not subject to the
+#                       scheduler that drops them.
 on:
   schedule:
     - cron: '0 2 * * *'   # 02:00 UTC = 04:00 Cairo
   workflow_dispatch:
+    inputs:
+      label:
+        description: 'وسم التشغيل: nightly للجدولة، vcron لمجدول Vercel، manual لليدوي'
+        required: false
+        default: 'manual'
 
 concurrency:
   group: backup
@@ -84,7 +97,9 @@ jobs:
           BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
           BACKUP_RETENTION: ${{ secrets.BACKUP_RETENTION }}
           PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
-        run: node tools/backup/backup.js --label nightly
+        # The label says who asked for this run: the GitHub schedule, the Vercel
+        # cron endpoint, or a person. It lands in platform.backup_runs.
+        run: node tools/backup/backup.js --label "${{ inputs.label || 'nightly' }}"
 
       - name: Restore drill (throwaway database)
         env:

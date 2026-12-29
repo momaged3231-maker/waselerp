@@ -72,6 +72,14 @@ jobs:
         working-directory: apps/api
         run: npx nest build
 
+      # Ops — the backup is triggered from Vercel cron now, not from GitHub's
+      # own schedule. The endpoint must refuse without the shared secret,
+      # refuse when no dispatch token is set, and call GitHub correctly when
+      # one is. No database, no network: fetch and config are stubs.
+      - name: Backup cron trigger test (unit)
+        working-directory: apps/api
+        run: npx ts-node --transpile-only -P tests/tsconfig.json tests/ops/backup-cron.test.ts
+
       # ---------------- Schema + seed ----------------
       - name: Check schema ordering
         run: node tools/pg/check-schema-order.js
