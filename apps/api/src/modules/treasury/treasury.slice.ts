@@ -8,6 +8,7 @@ import { assertClientRequestId, getBooleanSetting } from '../../common/settings'
 import { CashJournalResult, isGLPostingEnabled, postCashJournal, postJournal, requireMapping, resolveMapping } from '../../common/posting';
 import { AuthUser, CurrentBranch, CurrentUser, RequirePermissions } from '../../common/security';
 import { logActivity } from '../../common/audit';
+import { companyCurrency } from '../../common/currency';
 import { Request } from 'express';
 
 export interface CashTransactionInput {
@@ -179,6 +180,9 @@ export class TreasuryService {
         if (opening > 0 && !glAccountId) {
           throw new BadRequestException('الرصيد الافتتاحي الموجب يتطلب ربط حساب محاسبي (glAccountId) — لا يمكن إنشاء خزينة برصيد افتتاحي بلا قيد مقابل في الأستاذ العام');
         }
+        // F9 — a drawer holds the company's currency; a drawer in another
+        // currency would be a way back in for a foreign document.
+        const currencyCode = await companyCurrency(client, dto.currencyCode);
         const inserted = await client.query<{ cash_account_id: number }>(
           `INSERT INTO cash_accounts
              (branch_id, name, type, account_no, bank_name, currency_code, opening_balance,
@@ -186,7 +190,7 @@ export class TreasuryService {
            VALUES ($1::int,$2,$3::int,$4,$5,$6,$7::numeric,$8,$9,$10::int,$11)
            RETURNING cash_account_id`,
           [branchId, name, type, dto.accountNo ?? null, dto.bankName ?? null,
-            dto.currencyCode ?? 'EGP', opening,
+            currencyCode, opening,
             dto.isActive !== false, dto.notes ?? null, glAccountId, key],
         );
         const accountId = Number(inserted.rows[0].cash_account_id);
@@ -201,7 +205,7 @@ export class TreasuryService {
             description: `رصيد افتتاحي — ${name}`,
             sourceType: 'opening_balance',
             sourceId: accountId,
-            currencyCode: String(dto.currencyCode ?? 'EGP').trim().toUpperCase(),
+            currencyCode,
             exchangeRate: dto.exchangeRate === undefined || dto.exchangeRate === null || dto.exchangeRate === ''
               ? undefined : Number(dto.exchangeRate),
             userId: user.userId,
@@ -238,6 +242,11 @@ export class TreasuryService {
       [id],
     );
     if (!existing) throw new BadRequestException('حساب الخزينة غير موجود');
+    // F9 — only checked when a currency is actually supplied, so an existing
+    // drawer keeps its stored value untouched.
+    if (dto.currencyCode !== undefined && dto.currencyCode !== null && dto.currencyCode !== '') {
+      await companyCurrency(this.db as any, dto.currencyCode);
+    }
     await this.db.query(
       `UPDATE cash_accounts SET name = $2, type = $3::int, account_no = $4, bank_name = $5,
               currency_code = $6, is_active = $7, notes = $8, gl_account_id = $9

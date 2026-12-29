@@ -7,7 +7,7 @@ import { DatabaseService } from '../../common/database/database.service';
 import { assertDeletionAllowed } from '../../common/delete-guard';
 import { PoolClient } from 'pg';
 import { postJournal, assertPeriodOpen, requireMapping, resolveMapping, voidJournal, reverseJournal, JournalLineInput } from '../../common/posting';
-import { resolveDocumentCurrency, toBase, fxOnSettlement, recordRate } from '../../common/currency';
+import { resolveDocumentCurrency, toBase, fxOnSettlement, recordRate, companyHasDocuments } from '../../common/currency';
 import { logActivity } from '../../common/audit';
 import { assertClientRequestId } from '../../common/settings';
 import { asIsoDate } from '../../common/dates';
@@ -238,6 +238,31 @@ export class AccountingService {
     );
   }
 
+  /**
+   * F9 — the company currency, and whether it can still be changed.
+   *
+   * The screen shows the lock instead of letting someone hit a refusal: a
+   * company that has never posted a document can still choose its currency,
+   * which is the case a new customer hits on day one.
+   */
+  async companyCurrency() {
+    return this.db.transaction(async (client) => {
+      const row = await client.query<{ currencyCode: string; name: string | null; symbol: string | null }>(
+        `SELECT currency_code AS "currencyCode", name, symbol
+           FROM currencies WHERE is_base = true ORDER BY currency_code LIMIT 1`,
+      );
+      const posted = await client.query<{ c: number }>(
+        `SELECT count(*)::int AS c FROM gl_journals WHERE status = 2`);
+      const documents = await companyHasDocuments(client);
+      return {
+        currencyCode: row.rows[0]?.currencyCode ?? 'EGP',
+        name: row.rows[0]?.name ?? null,
+        symbol: row.rows[0]?.symbol ?? null,
+        locked: documents || Number(posted.rows[0]?.c ?? 0) > 0,
+      };
+    });
+  }
+
   async saveCurrency(dto: any, user?: AuthUser) {
     const code = String(dto.currencyCode ?? '').trim().toUpperCase();
     if (!code) throw new BadRequestException('كود العملة مطلوب');
@@ -257,11 +282,16 @@ export class AccountingService {
         }
       }
       if (wantsBase === true) {
+        // F9 — the company currency is fixed once the company has any document.
+        // An invoice, a voucher or a cash movement carries amounts in the
+        // currency of its day; changing the currency afterwards would silently
+        // re-price all of them, so it is refused rather than "converted".
+        const documents = await companyHasDocuments(client);
         const posted = await client.query<{ c: number }>(
           `SELECT count(*)::int AS c FROM gl_journals WHERE status = 2`);
-        if (Number(posted.rows[0]?.c ?? 0) > 0) {
+        if (documents || Number(posted.rows[0]?.c ?? 0) > 0) {
           throw new BadRequestException(
-            'لا يمكن تغيير العملة الأساسية بعد وجود قيود مرحّلة — كل الأرصدة محفوظة بالعملة الحالية. غيّرها على قاعدة جديدة أو بعد إقفال السنة',
+            'الشركة التي تعمل بعملة أخرى تُفتح كشركة منفصلة — لا يمكن تغيير عملة الشركة بعد وجود مستندات (فواتير أو سندات أو حركات خزينة)، لأن كل المبالغ محفوظة بالعملة الحالية',
           );
         }
         await client.query('UPDATE currencies SET is_base = false WHERE currency_code <> $1::text', [code]);
@@ -277,7 +307,10 @@ export class AccountingService {
       );
       // A rate typed on this screen is a rate for TODAY, and it belongs in the
       // history — otherwise a document dated before it would silently use it.
-      if (!isBase && Number(dto.rate ?? 0) > 0) {
+      // Only a rate that was actually supplied belongs in the history: adding
+      // a currency is not a rate event, and a default of 1 would sit in the
+      // history as if the company had used it.
+      if (!isBase && dto.rate !== undefined && dto.rate !== null && Number(dto.rate) > 0) {
         await recordRate(client, {
           currencyCode: code,
           rate: Number(dto.rate),
@@ -2995,6 +3028,11 @@ export class AccountingController {
   }
 
   @RequirePermissions('accounting.view')
+  @Get('company-currency')
+  companyCurrency() {
+    return this.service.companyCurrency();
+  }
+
   @Get('currencies')
   currencies() {
     return this.service.currencies();
