@@ -80,6 +80,22 @@ async function main() {
     return { subsidiary: round2(subsidiary), ap: round2(ap), gap: round2(subsidiary - ap) };
   };
 
+  /** Inventory control account (1104) and the stock value it must agree with. */
+  const inventory = async () => {
+    const gl = await scalar(
+      `SELECT COALESCE(SUM(e.debit - e.credit), 0) AS v
+         FROM gl_entries e JOIN gl_accounts a ON a.account_id = e.account_id
+        WHERE a.code = '1104'`,
+    );
+    const stock = await scalar(
+      `SELECT COALESCE(SUM(q.on_hand_qty * q.avg_cost) - SUM(q.nrv_write_down), 0) AS v
+         FROM item_warehouse_qty q JOIN warehouses w ON w.warehouse_id = q.warehouse_id
+        WHERE w.branch_id = $1`,
+      [BRANCH_ID],
+    );
+    return { gl: round2(gl), stock: round2(stock), gap: round2(gl - stock) };
+  };
+
   const ledgerRows = async (reference: string) => (await client.query(
     `SELECT direction, entry_type, amount FROM ledger_entries WHERE reference_no = $1 ORDER BY ledger_entry_id`,
     [reference],
@@ -157,6 +173,52 @@ async function main() {
     check('cancelling an unsettled claim leaves the supplier ledger alone',
       round2(now.subsidiary - beforeCancel.subsidiary) === 0, `moved ${round2(now.subsidiary - beforeCancel.subsidiary)}`);
     check('reconciliation still ties after cancelling an unsettled claim', now.gap === base.gap, `gap ${now.gap}`);
+    // ---- 6. a money claim never touches inventory --------------------------
+    const invBase = await inventory();
+    await svc.create({ partyId, claimAmount: 120, claimType: 3, notes: 'test price difference' }, user, BRANCH_ID, '127.0.0.1');
+    const invAfterMoney = await inventory();
+    check('a price-difference claim leaves the inventory control account alone',
+      round2(invAfterMoney.gl - invBase.gl) === 0, `moved ${round2(invAfterMoney.gl - invBase.gl)}`);
+    check('a price-difference claim leaves the stock value alone',
+      round2(invAfterMoney.stock - invBase.stock) === 0, `moved ${round2(invAfterMoney.stock - invBase.stock)}`);
+    check('inventory and stock still agree after a price-difference claim', invAfterMoney.gap === invBase.gap);
+
+    // ---- 7. a goods claim takes stock out and credits inventory by the same value
+    const receipt = await client.query<any>(
+      `SELECT r.receipt_id, l.unit_cost
+         FROM purchase_receipts r JOIN purchase_receipt_lines l ON l.receipt_id = r.receipt_id
+        WHERE r.party_id = $1 AND l.unit_cost > 0 ORDER BY r.receipt_id, l.line_id LIMIT 1`,
+      [partyId],
+    );
+    if (receipt.rows.length) {
+      const row = receipt.rows[0];
+      const qty = 2;
+      const stockValue = round2(qty * Number(row.unit_cost));
+      const before = await inventory();
+      await svc.create({
+        partyId, claimAmount: stockValue, claimType: 1, receiptId: Number(row.receipt_id), claimedQty: qty,
+        notes: 'test damaged goods',
+      }, user, BRANCH_ID, '127.0.0.1');
+      const after = await inventory();
+      check('a goods claim takes the stock value out of inventory',
+        round2(after.stock - before.stock) === -stockValue, `moved ${round2(after.stock - before.stock)} expected ${-stockValue}`);
+      check('a goods claim credits the inventory control account by the same value',
+        round2(after.gl - before.gl) === -stockValue, `moved ${round2(after.gl - before.gl)} expected ${-stockValue}`);
+      check('inventory and stock still agree after a goods claim', after.gap === before.gap,
+        `gap ${after.gap} was ${before.gap}`);
+
+      const beforeOver = await inventory();
+      await svc.create({
+        partyId, claimAmount: round2(stockValue + 75), claimType: 1, receiptId: Number(row.receipt_id), claimedQty: qty,
+        notes: 'test damaged goods with a price difference',
+      }, user, BRANCH_ID, '127.0.0.1');
+      const afterOver = await inventory();
+      check('only the stock value of an over-valued claim leaves inventory',
+        round2(afterOver.gl - beforeOver.gl) === -stockValue, `moved ${round2(afterOver.gl - beforeOver.gl)} expected ${-stockValue}`);
+      check('inventory and stock still agree after an over-valued claim', afterOver.gap === beforeOver.gap);
+    } else {
+      console.log('[claim-subledger] no receipt line for this supplier — goods-claim cases skipped');
+    }
   } catch (error: any) {
     check('run completed without throwing', false, error?.message ?? String(error));
   } finally {

@@ -79,14 +79,48 @@ export class SupplierClaimsService {
         }
         const seq = await this.db.nextNumber(client, `claim:${branchId}`);
         const claimNo = `CLM-${branchId}-${new Date().getFullYear()}-${String(seq).padStart(6, '0')}`;
+        const claimedQty = Number(dto?.claimedQty ?? 0) > 0 ? Number(dto.claimedQty) : null;
         const inserted = await client.query<{ claim_id: number }>(
           `INSERT INTO supplier_claims (party_id, receipt_id, invoice_id, branch_id, claim_no, claim_type,
-              claim_amount, status, client_request_id, notes, created_at)
-           VALUES ($1::int,$2::bigint,NULL,$3::int,$4,$5,$6,1,$7,$8,now()) RETURNING claim_id`,
-          [partyId, receiptId, branchId, claimNo, claimType, amount, key, String(dto?.notes ?? '').trim() || null]);
+              claim_amount, claimed_qty, status, client_request_id, notes, created_at)
+           VALUES ($1::int,$2::bigint,NULL,$3::int,$4,$5,$6,$7,1,$8,$9,now()) RETURNING claim_id`,
+          [partyId, receiptId, branchId, claimNo, claimType, amount, claimedQty, key,
+            String(dto?.notes ?? '').trim() || null]);
         const id = Number(inserted.rows[0].claim_id);
+        // Goods claims (تالف / نقص كمية / مرتجع) take stock out of the warehouse.
+        // The stock movement and the INVENTORY credit must be the same value, or
+        // 1104 drifts from the stock value; a claim with no goods behind it
+        // (فرق سعر / خصم / أخرى, or no receipt link) never touches inventory.
+        const goodsClaim = [1, 2, 4].includes(claimType);
+        let inventoryCredit = 0;
+        if (goodsClaim && receiptId) {
+          const line = await client.query<any>(
+            `SELECT l.item_id, l.unit_id, l.unit_cost, i.base_unit_id
+               FROM purchase_receipt_lines l JOIN items i ON i.item_id = l.item_id
+              WHERE l.receipt_id = $1::bigint ORDER BY l.line_id LIMIT 1`,
+            [receiptId],
+          );
+          const defaultWh = await client.query<{ warehouse_id: number }>(
+            'SELECT warehouse_id FROM warehouses WHERE branch_id=$1::int AND is_active=true ORDER BY is_default DESC LIMIT 1',
+            [branchId],
+          );
+          if (line.rows.length && defaultWh.rows.length) {
+            const li = line.rows[0];
+            const quantity = claimedQty ?? 1;
+            const unitCost = Number(li.unit_cost);
+            inventoryCredit = round2(Math.min(round2(quantity * unitCost), amount));
+            await applyMovement(client, {
+              branchId, warehouseId: Number(defaultWh.rows[0].warehouse_id),
+              itemId: Number(li.item_id), unitId: Number(li.unit_id), baseUnitId: Number(li.base_unit_id),
+              moveType: 'purchaseReturn', quantity, unitCost,
+              referenceType: 6, referenceId: id, referenceNo: claimNo,
+              notes: `مطالبة مورد ${claimNo}`, userId: user.userId,
+            });
+          }
+        }
         const journalId = await postSupplierClaimJournal(client, {
-          branchId, supplierId: partyId, claimId: id, amount, description: `مطالبة مورد ${claimNo}`,
+          branchId, supplierId: partyId, claimId: id, amount,
+          description: `مطالبة مورد ${claimNo}`, inventoryCredit,
         });
         await client.query('UPDATE supplier_claims SET journal_id=$2::bigint WHERE claim_id=$1::bigint', [id, journalId]);
         // The create journal debits the claim-receivable account, not AP, so the
