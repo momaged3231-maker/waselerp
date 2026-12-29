@@ -111,6 +111,17 @@ check('the rate resolution lives in one place, mirroring the API rule',
 check('a base-currency document sends neither field (nothing changes for an EGP shop)',
   has(pos, 'const isForeign = !!currencyCode && currencyCode.toUpperCase() !== baseCurrency.toUpperCase();'));
 
+// A foreign sale must also *read* as foreign on the screen that made it: the
+// cart summary, the tender window and the receipt are what the cashier and the
+// customer see, and they showed the base label on a USD invoice.
+check('the POS cart, tender window and receipt label amounts in the sale currency',
+  has(pos, 'const money = (value: any) => formatMoney(value, saleCurrency);') &&
+  has(pos, 'const receiptMoney = (value: any) => formatMoney(value, receiptIsFx ? receiptCurrency : undefined);') &&
+  has(pos, '{money(totals.total)}') &&
+  !/formatMoney\(totals\./.test(read(pos)));
+check('no hardcoded base-currency label is left on the POS screen',
+  !read(pos).includes('\u062c.\u0645'));
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} wiring checks passed`);
 if (failed.length) {
