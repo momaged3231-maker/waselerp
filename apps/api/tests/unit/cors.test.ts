@@ -46,7 +46,9 @@ check('both entries of a comma-separated list are allowed',
 check('a comma-separated list still refuses anything else',
   !isOriginAllowed('https://admin.example.test.evil.test', list));
 check('an unset FRONTEND_URL allows any origin (local development)',
-  isOriginAllowed('http://localhost:3000', allowedOrigins(undefined)));
+  isOriginAllowed('http://localhost:3000', allowedOrigins('')));
+check('an unset FRONTEND_URL does not leave the list half-configured',
+  allowedOrigins('').length === 0 && allowedOrigins(undefined).length === 0);
 check('parse trims and drops empty entries',
   JSON.stringify(parseAllowedOrigins(' a , ,b, ')) === JSON.stringify(['a', 'b']));
 check('credentials survive: a refused origin gets no allow flag',

@@ -22,9 +22,16 @@ export function parseAllowedOrigins(raw: string | null | undefined): string[] {
     .filter(Boolean);
 }
 
-/** The configured origins plus the preview deployments of this team's projects. */
+/**
+ * The configured origins plus the preview deployments of this team's projects.
+ *
+ * With nothing configured the list stays empty, and an empty list means "allow
+ * any origin" — the local development default, unchanged.
+ */
 export function allowedOrigins(raw: string | null | undefined = process.env.FRONTEND_URL): string[] {
-  return [...parseAllowedOrigins(raw), ...PREVIEW_ORIGIN_PATTERNS];
+  const configured = parseAllowedOrigins(raw);
+  if (!configured.length) return [];
+  return [...configured, ...PREVIEW_ORIGIN_PATTERNS];
 }
 
 /**
