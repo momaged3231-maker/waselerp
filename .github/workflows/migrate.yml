@@ -1,0 +1,141 @@
+name: Migrate
+
+# Applies pending migrations to production as part of the merge, because the
+# merge is what ships the code that needs them.
+#
+# Why this exists: on 2026-12-28 the F8 migration (users.token_version) was
+# merged and Vercel served the new code before the column existed, so login and
+# every authenticated request answered 500 until somebody ran the migration by
+# hand. Twice now code has reached production ahead of its schema. A note in a
+# document did not stop it; a workflow that runs the repo's own migration
+# runner does.
+#
+# How it is safe:
+#   - it uses tools/pg/migrate-all-tenants.js, the runner the team already
+#     uses, so it applies the same files in the same order to public, the
+#     tenant template and every company schema;
+#   - that runner keeps a per-schema ledger (schema_migrations), so a re-run
+#     skips what is already applied — running it twice is not a risk;
+#   - it only runs on a push to main, i.e. after a human merged, or by hand;
+#   - a failure turns the job red and opens one assigned issue, exactly like a
+#     failed backup, so it reaches the same inbox.
+#
+# Why not a boot check that refuses to serve until the schema matches:
+# refusing to serve is itself an outage, and it makes the recovery path
+# (somebody runs a migration) the only way back. Applying the migration and
+# letting the deploy continue is strictly better: the old code keeps working
+# while the additive migration runs, and the new code finds what it needs.
+#
+# Known limit: Vercel starts its own build the moment the commit lands, in
+# parallel with this job. The migration is additive and usually finishes first
+# (npm ci plus a migration against a schema ledger is tens of seconds; a Vercel
+# build is a minute or more), but it is not a guarantee. A guarantee needs the
+# production deploy to happen after this job: turn off Vercel's automatic
+# production deploy and call a Deploy Hook from here. That is one setting and
+# one secret, and it is Mo's call.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'db/migrations/**'
+      - 'db/schema.postgres.sql'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: migrate-production
+  cancel-in-progress: false
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The migration runner borrows the API's pg driver, the same way the
+      # backup scripts do.
+      - name: Install API dependencies
+        working-directory: apps/api
+        run: npm ci
+
+      - name: Refuse to run without a database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::لا يوجد DATABASE_URL في أسرار المستودع — الترحيل لم يُنفَّذ. أضِفه في Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+
+      - name: Apply pending migrations (public + tenant template + every company schema)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: node tools/pg/migrate-all-tenants.js
+
+      - name: Prove the deployed API still answers (sign-in canary, no session created)
+        env:
+          HEALTH_URL: ${{ vars.API_HEALTH_URL }}
+          COMPANY_CODE: ${{ vars.API_COMPANY_CODE }}
+        run: |
+          if [ -z "$HEALTH_URL" ]; then
+            echo "::warning::API_HEALTH_URL is not set, so the canary cannot run."
+            exit 0
+          fi
+          login_url="${HEALTH_URL%/health}/auth/login"
+          company="${COMPANY_CODE:-79DYTD}"
+          payload=$(printf '{"userName":"uptime-canary-not-a-user","password":"uptime-canary-not-a-password","companyCode":"%s"}' "$company")
+          # The deploy may still be rolling out, so give it a few minutes. A
+          # 401 means the API reached the database with the new schema; a 500
+          # means it did not, which is exactly what this workflow exists to
+          # catch.
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS -o /tmp/auth.json -w '%{http_code}' --max-time 20 \
+              -X POST "$login_url" -H 'Content-Type: application/json' -d "$payload" 2>/dev/null) || true
+            code="${code:-000}"
+            echo "attempt $attempt: sign-in canary answered $code"
+            if [ "$code" = "401" ]; then
+              echo "the deployed API answers the sign-in path (401) — the schema and the code agree"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::مسار تسجيل الدخول رد $code بعد الترحيل — الكود المنشور مش قادر يقرأ المخطط."
+          head -c 500 /tmp/auth.json || true
+          exit 1
+
+      - name: Open an issue when the migration or the canary fails
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          label=migration-alert
+          gh label create "$label" --color D93F0B --description "A production migration failed or the API could not read the new schema" 2>/dev/null || true
+          open_issue=$(gh issue list --label "$label" --state open --json number --jq '.[0].number // empty')
+          body=$(cat <<EOF
+          ترحيل قاعدة بيانات الإنتاج فشل، أو الكود المنشور مش قادر يقرأ المخطط الجديد.
+
+          - الـ commit: \`$COMMIT_SHA\`
+          - سجل التشغيل: $RUN_URL
+          - اللي اتعمل: \`node tools/pg/migrate-all-tenants.js\` على قاعدة الإنتاج، وبعده فحص تسجيل الدخول
+
+          اقرأ سجل التشغيل، وصلّح الترحيل، وبعدها شغّل الـ workflow يدوياً من صفحة Actions (Migrate → Run workflow).
+          لو الكود اتنشر قبل الترحيل، رجّع الدمج لحد ما الترحيل ينجح.
+          EOF
+          )
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$body"
+          else
+            gh issue create --title "🔴 ترحيل الإنتاج فشل — $COMMIT_SHA" --label "$label" \
+              --assignee momaged3231-maker --body "$body"
+          fi
