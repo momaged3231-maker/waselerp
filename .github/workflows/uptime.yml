@@ -141,3 +141,106 @@ jobs:
               --assignee momaged3231-maker --body "$body"
           fi
           exit 1
+
+  # A scheduled job that silently never fires is worse than one that fails:
+  # there is no red run to look at. This watchdog does not care why a nightly
+  # is missing — it reads the newest object in the backup bucket and raises the
+  # same ops-alert issue when it is older than the allowed age, so a dead
+  # schedule, a failed upload and a disabled workflow all reach Mo.
+  backup-age:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Newest backup must be younger than 30 hours
+        id: age
+        env:
+          BACKUP_STORAGE: supabase
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
+        run: |
+          set -uo pipefail
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_SERVICE_ROLE_KEY:-}" ]; then
+            echo "state=unconfigured" >> "$GITHUB_OUTPUT"
+            echo "::warning::تخزين النسخ غير مضبوط (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY) — لا يمكن فحص عمر النسخة."
+            exit 0
+          fi
+          if node tools/backup/latest.js --json > /tmp/backup-age.json 2>/tmp/backup-age.err; then
+            cat /tmp/backup-age.json
+          else
+            echo "no-backup" > /tmp/backup-age.json
+          fi
+          node -e '
+            const fs = require("fs");
+            let info = {};
+            try { info = JSON.parse(fs.readFileSync("/tmp/backup-age.json", "utf8")); } catch { info = { found: false }; }
+            const age = info.ageHours;
+            const lines = [
+              `state=${!info.found ? "missing" : (age > 30 ? "stale" : "fresh")}`,
+              `name=${info.name ?? ""}`,
+              `age=${age == null ? "" : age}`,
+              `size=${info.sizeBytes ?? ""}`,
+              `updated=${info.updatedAt ?? ""}`,
+            ];
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n");
+            console.log(lines.join(" "));
+          '
+
+      - name: Raise or clear the backup-age alert
+        if: steps.age.outputs.state != 'unconfigured'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ steps.age.outputs.state }}
+          NAME: ${{ steps.age.outputs.name }}
+          AGE: ${{ steps.age.outputs.age }}
+          SIZE: ${{ steps.age.outputs.size }}
+          UPDATED: ${{ steps.age.outputs.updated }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          label=ops-alert
+          gh label create "$label" --color B60205 --description "Uptime alert opened by the uptime workflow" 2>/dev/null || true
+          title="🟠 النسخة الاحتياطية قديمة — لا نسخة أحدث من 30 ساعة"
+          open_issue=$(gh issue list --label "$label" --state open --search "النسخة الاحتياطية in:title" --json number --jq '.[0].number // empty')
+          last_run=$(gh run list --workflow backup.yml --limit 1 --json conclusion,displayTitle,createdAt,url --jq '.[0] | "آخر تشغيل للنسخ: \(.conclusion // "قيد التشغيل") — \(.displayTitle) — \(.createdAt) — \(.url)"' 2>/dev/null || echo "آخر تشغيل للنسخ: غير معروف")
+
+          if [ "$STATE" = "fresh" ]; then
+            if [ -n "$open_issue" ]; then
+              gh issue comment "$open_issue" --body "النسخة رجعت حديثة (آخر نسخة عمرها ${AGE} ساعة). اتقفل التنبيه أوتوماتيك. — $RUN_URL"
+              gh issue close "$open_issue"
+            fi
+            echo "backup fresh (${AGE}h)"
+            exit 0
+          fi
+
+          if [ "$STATE" = "missing" ]; then
+            what="لا توجد أي نسخة احتياطية في التخزين."
+          else
+            what="أحدث نسخة عمرها **${AGE} ساعة**، والحد المسموح 30 ساعة."
+          fi
+          body=$(cat <<EOF
+          فحص عمر النسخة الاحتياطية فشل.
+
+          $what
+
+          - أحدث نسخة: \`${NAME:-لا يوجد}\`
+          - وقتها: ${UPDATED:-—}
+          - حجمها: ${SIZE:-—} بايت
+          - $last_run
+          - وقت الفحص: $(date -u '+%Y-%m-%d %H:%M UTC')
+          - سجل هذا الفحص: $RUN_URL
+
+          السبب الغالب واحد من ثلاثة: الجدولة اليومية لم تعمل (نسخة لم تُنتج أصلًا)، أو التشغيل اليومي فشل (افتح Backup في تبويب Actions واقرأ الخطوة الحمراء)، أو التخزين تغيّر. النسخة الاحتياطية غير موثوقة حتى يُصلح هذا.
+          EOF
+          )
+          if [ -n "$open_issue" ]; then
+            echo "backup age alert already open (#$open_issue)"
+          else
+            gh issue create --title "$title" --label "$label" --assignee momaged3231-maker --body "$body"
+          fi
+          exit 1
