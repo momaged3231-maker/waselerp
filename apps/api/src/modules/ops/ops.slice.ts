@@ -13,7 +13,6 @@ import {
   Put,
   Query,
   Req,
-  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
@@ -28,6 +27,8 @@ import {
   scheduledForDate,
   todayKey,
 } from '../../common/schedule-time';
+import { assertOpsSecret } from './ops-secret';
+import { BackupDispatchService } from './backup-cron';
 import { FixedAssetsModule, FixedAssetsService } from '../fixed-assets/fixed-assets.slice';
 import { BankExpensesModule, BankExpensesService } from '../bank-expenses/bank-expenses.slice';
 
@@ -558,6 +559,28 @@ export class BackupRunsService {
     };
   }
 
+  /**
+   * A scheduler call that could not start a backup because the dispatch token
+   * is missing. Recorded once per 12 hours — enough for the gap to be visible
+   * in the run list without a duplicate row on every retry.
+   */
+  async recordSkipped(reason: string) {
+    await this.tables.ensure();
+    const recent = await this.db.one<any>(
+      `SELECT run_id FROM platform.backup_runs
+        WHERE kind = 'backup_skipped' AND started_at > now() - interval '12 hours'
+        ORDER BY run_id DESC LIMIT 1`,
+    );
+    if (recent) return { recorded: false, runId: Number(recent.run_id) };
+    const row = await this.db.one<any>(
+      `INSERT INTO platform.backup_runs (kind, status, storage, started_at, finished_at, details, error)
+       VALUES ('backup_skipped', 'skipped', 'none', now(), now(), $1::jsonb, $2)
+       RETURNING run_id`,
+      [JSON.stringify({ source: 'cron', endpoint: '/api/cron/backup' }), String(reason).slice(0, 500)],
+    );
+    return { recorded: true, runId: Number(row.run_id) };
+  }
+
   async health(maxAgeHours = 30) {
     const newestBackup = await this.db.one<any>(
       `SELECT * FROM platform.backup_runs WHERE kind = 'backup' AND status = 'success'
@@ -645,20 +668,85 @@ export class CronController {
 
   private assertSecret(req: Request) {
     // Vercel cron sends `Authorization: Bearer $CRON_SECRET` automatically, so
-    // either name works; without one the endpoint refuses every call.
-    const expected =
-      this.config.get<string>('SCHEDULER_SECRET') ??
-      process.env.SCHEDULER_SECRET ??
-      this.config.get<string>('CRON_SECRET') ??
-      process.env.CRON_SECRET;
-    if (!expected) {
-      throw new UnauthorizedException('SCHEDULER_SECRET غير مضبوط — لا يمكن تشغيل المجدول من الخارج');
+    // either name works; without one the endpoint refuses every call. The same
+    // guard, and the same secret, protect /api/cron/backup.
+    assertOpsSecret(req, this.config, 'SCHEDULER_SECRET غير مضبوط — لا يمكن تشغيل المجدول من الخارج');
+  }
+}
+
+/**
+ * Cron entry point for the backup.
+ *
+ * The endpoint does not take the dump itself: `pg_dump` is a native binary the
+ * serverless runtime does not have, and a full dump outruns the function
+ * duration limit. It starts the one existing implementation on a runner that
+ * does have it, then reports the run — see backup-cron.ts for the full reason.
+ */
+@Controller('cron')
+export class BackupCronController {
+  constructor(
+    private readonly dispatch: BackupDispatchService,
+    private readonly backupRuns: BackupRunsService,
+    private readonly config: ConfigService,
+  ) {}
+
+  @Public()
+  @Get('backup')
+  runGet(@Req() req: Request, @Query() query: any) {
+    return this.handle(req, query);
+  }
+
+  @Public()
+  @Post('backup')
+  runPost(@Req() req: Request, @Query() query: any) {
+    return this.handle(req, query);
+  }
+
+  @Public()
+  @Get('backup/status')
+  async status(@Req() req: Request) {
+    assertOpsSecret(req, this.config, 'سر التشغيل غير مضبوط — لا يمكن قراءة حالة التشغيل من الخارج');
+    return this.dispatch.status();
+  }
+
+  private async handle(req: Request, query: any) {
+    assertOpsSecret(req, this.config, 'سر التشغيل غير مضبوط — لا يمكن تشغيل النسخة الاحتياطية من الخارج');
+    const outcome: any = await this.dispatch.dispatch({
+      label: query?.label,
+      waitSeconds: Number(query?.wait ?? 0),
+    });
+    if (outcome?.skipped) {
+      // The cron did its job; the credential is missing. Record the gap once
+      // and answer the scheduler with a success — a red run every night only
+      // teaches everyone to ignore it.
+      try {
+        outcome.recorded = await this.backupRuns.recordSkipped(String(outcome.reason ?? ''));
+      } catch (error: any) {
+        outcome.recorded = null;
+        outcome.recordError = String(error?.message ?? error).slice(0, 200);
+      }
+      return outcome;
     }
-    const header = String(req.headers['x-scheduler-secret'] ?? '');
-    const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
-    if (header !== expected && bearer !== expected) {
-      throw new UnauthorizedException('سر المجدول غير صحيح');
+    // With `wait` the caller also gets the newest recorded run, so a scheduler
+    // check can see the backup chain itself and not only that a run started.
+    if (Number(query?.wait ?? 0) > 0) {
+      try {
+        const { runs } = await this.backupRuns.runs(1);
+        const row = runs?.[0];
+        outcome.newest = row
+          ? {
+              kind: row.kind,
+              status: row.status,
+              at: row.startedAt,
+              sizeBytes: row.sizeBytes ?? null,
+              tables: row.tables ?? null,
+            }
+          : null;
+      } catch {
+        outcome.newest = null;
+      }
     }
+    return outcome;
   }
 }
 
@@ -681,7 +769,7 @@ export class BackupRunsController {
 
 @Module({
   imports: [FixedAssetsModule, BankExpensesModule],
-  controllers: [SchedulerController, CronController, BackupRunsController],
-  providers: [OpsTablesService, SchedulerService, BackupRunsService],
+  controllers: [SchedulerController, CronController, BackupCronController, BackupRunsController],
+  providers: [OpsTablesService, SchedulerService, BackupRunsService, BackupDispatchService],
 })
 export class OpsModule {}
