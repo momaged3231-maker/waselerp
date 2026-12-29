@@ -1,0 +1,71 @@
+name: Migration gate
+
+# Blocks a pull request that carries a migration production has not applied.
+#
+# The rule "migrations go first" lived in AGENTS.md and was ignored twice; on
+# 2026-12-28 the F8 migration merged, Vercel shipped code that read its column,
+# and login answered 500 until somebody ran the migration by hand. A sentence
+# does not fail a pull request. This does.
+#
+# It reads the migration files in the pull request and the ledger production
+# actually has - schema_migrations, the same table tools/pg/migrate-all.js
+# writes - using the DATABASE_URL secret the backup workflow already holds. It
+# is read-only and never writes to the database.
+#
+# When it fails, apply the migration to production and push again (or re-run
+# the job):
+#   DATABASE_URL=... node tools/pg/migrate-all-tenants.js
+#
+# Order this enforces: expand, then contract. An additive migration is applied
+# while the old code still runs, and the code that needs it merges afterwards.
+# A migration that drops or narrows something cannot follow that order safely;
+# it needs its own two-step release (additive half first, removal in a later
+# merge).
+#
+# This is a check, not a required check. Turning it into a required check on
+# main is a repository setting and belongs to Mo.
+on:
+  pull_request:
+    paths:
+      - 'db/migrations/**'
+      - 'db/schema.postgres.sql'
+      - 'tools/pg/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: migration-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The check borrows the API's pg driver, the same way the backup and
+      # migration workflows do.
+      - name: Install API dependencies
+        working-directory: apps/api
+        run: npm ci
+
+      - name: Refuse to guess without the production database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::لا يوجد DATABASE_URL في أسرار المستودع، فلا يمكن التأكد إن الترحيلات مطبَّقة على الإنتاج. الفحص بيفشل مقفول بدل ما يعدّي على العميان."
+            exit 1
+          fi
+
+      - name: Every migration in this pull request must already be applied to production
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: node tools/pg/pending-migrations.js
