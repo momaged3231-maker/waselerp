@@ -521,6 +521,12 @@ export default function PosPage() {
     ? cashAccounts.filter((a) => String(a.currencyCode ?? 'EGP').toUpperCase() === currencyCode.toUpperCase())
     : cashAccounts;
 
+  // Every amount that belongs to the sale itself (cart, tender, summary, receipt)
+  // is labelled with the document's own currency. Base-only figures — the drawer
+  // balance, the customer's credit limit — stay in the base currency on purpose.
+  const saleCurrency = isForeign ? currencyCode.toUpperCase() : undefined;
+  const money = (value: any) => formatMoney(value, saleCurrency);
+
   // F4 — the receipt shows the document's own currency, with the base value
   // underneath so the cashier sees what the books actually carry.
   const receiptIsFx = Number(receipt?.header?.exchangeRate ?? 1) !== 1;
@@ -1098,7 +1104,7 @@ export default function PosPage() {
                   </div>
 
                   <div className="col-span-2 font-bold text-sm text-left">
-                    {line.isGift ? <span className="text-emerald-700">هدية</span> : formatMoney(line.quantity * line.unitPrice * (1 - line.discountPct / 100))}
+                    {line.isGift ? <span className="text-emerald-700">هدية</span> : money(line.quantity * line.unitPrice * (1 - line.discountPct / 100))}
                   </div>
                 </div>
 
@@ -1143,26 +1149,26 @@ export default function PosPage() {
             <div className={`grid gap-1 text-center border-b border-slate-100 pb-1.5 ${totals.fee > 0 ? 'grid-cols-4' : 'grid-cols-3'}`}>
               <div className="min-w-0">
                 <div className="text-[9px] text-slate-400 leading-3">الإجمالي</div>
-                <div className="font-num text-[11px] font-bold tabular-nums leading-4">{formatMoney(totals.subtotal)}</div>
+                <div className="font-num text-[11px] font-bold tabular-nums leading-4">{money(totals.subtotal)}</div>
               </div>
               <div className="min-w-0">
                 <div className="text-[9px] text-slate-400 leading-3">الخصم</div>
-                <div className="font-num text-[11px] font-bold tabular-nums leading-4">{formatMoney(totals.headerDiscount)}</div>
+                <div className="font-num text-[11px] font-bold tabular-nums leading-4">{money(totals.headerDiscount)}</div>
               </div>
               <div className="min-w-0">
                 <div className="text-[9px] text-slate-400 leading-3">الضريبة</div>
-                <div className="font-num text-[11px] font-bold tabular-nums leading-4">{formatMoney(totals.tax)}</div>
+                <div className="font-num text-[11px] font-bold tabular-nums leading-4">{money(totals.tax)}</div>
               </div>
               {totals.fee > 0 && (
                 <div className="min-w-0">
                   <div className="text-[9px] text-slate-400 leading-3">رسوم</div>
-                  <div className="font-num text-[11px] font-bold tabular-nums leading-4">{formatMoney(totals.fee)}</div>
+                  <div className="font-num text-[11px] font-bold tabular-nums leading-4">{money(totals.fee)}</div>
                 </div>
               )}
             </div>
             <div className="flex items-baseline justify-between gap-2 py-1.5 border-b border-dashed border-slate-200">
               <span className="font-extrabold text-slate-700 text-xs">المطلوب</span>
-              <span className="font-num font-extrabold text-lg text-brand-800 tabular-nums">{formatMoney(totals.total)}</span>
+              <span className="font-num font-extrabold text-lg text-brand-800 tabular-nums">{money(totals.total)}</span>
             </div>
 
           {/* payment — coupon + method buttons in one compact row */}
@@ -1218,7 +1224,7 @@ export default function PosPage() {
               <select className="input" value={cashAccountId ?? ''} onChange={(e) => setCashAccountId(Number(e.target.value))}
                 disabled={!!currentShift}>
                 {drawerAccounts.map((a) => (
-                  <option key={a.cashAccountId} value={a.cashAccountId}>{a.name} ({formatMoney(a.balance)})</option>
+                  <option key={a.cashAccountId} value={a.cashAccountId}>{a.name} ({formatMoney(a.balance, a.currencyCode ?? undefined)})</option>
                 ))}
               </select>
             </div>
@@ -1356,7 +1362,9 @@ export default function PosPage() {
 
           {selectedParty && paymentType !== 1 && Number(selectedParty.creditLimit ?? 0) > 0 && (() => {
             const paid = paymentType === 2 ? 0 : Math.min(Number(totals.total), (Number(paidAmount) || 0) + (Number(secondPayment?.amount) || 0));
-            const remaining = Math.max(0, Number(totals.total) - paid);
+            // The credit limit and the balance are base-currency figures, so a
+            // foreign sale is converted to base before it is measured against them.
+            const remaining = toBaseAmount(Math.max(0, Number(totals.total) - paid), exchangeRate);
             const balance = Number(selectedParty.balance ?? 0);
             const limit = Number(selectedParty.creditLimit);
             const availableBefore = limit - balance;
@@ -1428,7 +1436,7 @@ export default function PosPage() {
                   <div key={held.heldId} className="flex items-center gap-2 text-xs">
                     <span className="font-mono text-slate-500">{held.heldNo}</span>
                     <span className="flex-1">{held.customerName ?? 'بدون اسم'}</span>
-                    <span className="font-bold">{formatMoney(held.totalAmount)}</span>
+                    <span className="font-bold">{formatMoney(held.totalAmount, (held as any).currencyCode ?? saleCurrency)}</span>
                     <button className="btn-soft text-[11px] py-0.5" onClick={() => resumeCart(held)}>استرجاع</button>
                   </div>
                 ))}
@@ -1446,7 +1454,7 @@ export default function PosPage() {
           )}
 
           <button className="btn-success w-full mt-2 py-2.5 text-sm" data-testid="pos-complete" onClick={openPayment} disabled={busy || !cart.length}>
-            {busy ? 'جارٍ الحفظ…' : `إتمام البيع — ${formatMoney(totals.total)}`}
+            {busy ? 'جارٍ الحفظ…' : `إتمام البيع — ${money(totals.total)}`}
           </button>
           {cart.length > 0 && (
             <button className="btn-soft w-full mt-2 text-xs" onClick={parkCart} disabled={busy}>
@@ -1467,7 +1475,7 @@ export default function PosPage() {
             </div>
             <div className="flex items-baseline justify-between mt-1">
               <span className="text-sm font-bold text-slate-600">الإجمالي</span>
-              <span className="text-2xl font-extrabold text-brand-700">{formatMoney(totals.total)}</span>
+              <span className="text-2xl font-extrabold text-brand-700">{money(totals.total)}</span>
             </div>
 
             <label className="label mt-4">المدفوع</label>
@@ -1489,7 +1497,7 @@ export default function PosPage() {
 
             <div className="flex justify-between items-baseline mt-3 pt-3 border-t border-dashed border-slate-200">
               <span className="text-sm text-slate-500">الباقي للعميل</span>
-              <span className="text-xl font-extrabold text-emerald-600">{formatMoney(Math.max(0, Number(tendered || 0) - totals.total))}</span>
+              <span className="text-xl font-extrabold text-emerald-600">{money(Math.max(0, Number(tendered || 0) - totals.total))}</span>
             </div>
 
             {tenderError && (
@@ -1520,6 +1528,9 @@ export default function PosPage() {
               {printContext?.taxNumber && <div className="text-[11px] text-slate-500">الرقم الضريبي: <span dir="ltr">{printContext.taxNumber}</span></div>}
               <div className="text-xs text-slate-500 mt-1">فاتورة مبيعات</div>
               <div className="text-xs text-slate-500">{receipt.header.invoiceNo}</div>
+              {receiptIsFx && (
+                <div className="text-xs font-bold text-brand-700">بعملة {receiptCurrency} — سعر الصرف {Number(receipt.header.exchangeRate).toFixed(4)}</div>
+              )}
               <div className="text-xs text-slate-500">{formatDateTime(receipt.header.invoiceDate, timeZone, true)}</div>
               {printContext?.receiptShowPartyName !== false && receipt.header.partyName && (
                 <div className="text-xs text-slate-600 font-semibold">العميل: {receipt.header.partyName}</div>
@@ -1587,7 +1598,7 @@ export default function PosPage() {
         <div className="flex items-center gap-2">
           <div className="min-w-0 shrink-0">
             <div className="text-[10px] text-slate-500 leading-4">{itemCount} قطعة</div>
-            <div className="text-base font-extrabold text-brand-800 tabular-nums leading-5">{formatMoney(totals.total)}</div>
+            <div className="text-base font-extrabold text-brand-800 tabular-nums leading-5">{money(totals.total)}</div>
           </div>
           <button
             className="btn-soft flex-1 text-xs !px-2 relative"
@@ -1652,7 +1663,7 @@ export default function PosPage() {
                     </div>
                     <div className="text-left shrink-0">
                       <div className="font-num font-extrabold text-sm tabular-nums">
-                        {line.isGift ? 'مجاني' : formatMoney(line.quantity * line.unitPrice * (1 - line.discountPct / 100))}
+                        {line.isGift ? 'مجاني' : money(line.quantity * line.unitPrice * (1 - line.discountPct / 100))}
                       </div>
                       {line.discountPct > 0 && <div className="text-[10px] text-amber-700 font-bold">خصم {line.discountPct}%</div>}
                     </div>
@@ -1663,7 +1674,7 @@ export default function PosPage() {
                       <span className="w-10 text-center font-num font-extrabold tabular-nums">{line.quantity}</span>
                       <button type="button" className="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 font-bold" onClick={() => changeQuantity(line.itemId, 1)} aria-label="زيادة">+</button>
                     </div>
-                    <div className="text-[11px] text-slate-500">{formatMoney(line.unitPrice)} / {line.unitName}</div>
+                    <div className="text-[11px] text-slate-500">{money(line.unitPrice)} / {line.unitName}</div>
                     <button
                       type="button"
                       className="text-rose-500 text-xs font-bold px-2 h-9 rounded-xl hover:bg-rose-50"
@@ -1681,11 +1692,11 @@ export default function PosPage() {
 
             {cart.length > 0 && (
               <div className="px-4 pt-3 border-t border-slate-100 space-y-1.5 text-sm">
-                <div className="flex justify-between"><span className="text-slate-500">الإجمالي قبل الخصم</span><span className="tabular-nums">{formatMoney(totals.subtotal)}</span></div>
-                <div className="flex justify-between"><span className="text-slate-500">الضريبة</span><span className="tabular-nums">{formatMoney(totals.tax)}</span></div>
+                <div className="flex justify-between"><span className="text-slate-500">الإجمالي قبل الخصم</span><span className="tabular-nums">{money(totals.subtotal)}</span></div>
+                <div className="flex justify-between"><span className="text-slate-500">الضريبة</span><span className="tabular-nums">{money(totals.tax)}</span></div>
                 <div className="flex justify-between items-baseline pt-1.5 border-t border-dashed border-slate-200">
                   <span className="font-extrabold text-slate-700">المطلوب</span>
-                  <span className="font-num font-extrabold text-xl text-brand-800 tabular-nums">{formatMoney(totals.total)}</span>
+                  <span className="font-num font-extrabold text-xl text-brand-800 tabular-nums">{money(totals.total)}</span>
                 </div>
               </div>
             )}
