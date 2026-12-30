@@ -92,24 +92,22 @@ check('the API does not register a default company on boot',
 check('seeding a company schema registers that company explicitly',
   read('apps/api/src/cli/seed.ts').includes('INSERT INTO platform.tenants'));
 
-// F4 — a money document issued in a foreign currency must carry its currency
-// and rate from the screen that creates it, or the API stores an EGP document
-// with foreign numbers. Static, like the rest of this file: it pins the field
-// in the request body of every creation screen.
+// F9 — the currency belongs to the company. No screen may offer a per-document
+// currency: a cashier who could flip it turned a 380 EGP item into a 380 USD
+// sale. These checks pin the absence, and the screen that owns the setting.
 const pos = 'apps/web/app/pos/page.tsx';
 const purchaseModal = 'apps/web/components/purchases/NewPurchaseInvoiceModal.tsx';
-const currencyLib = 'apps/web/lib/currency.ts';
-check('POS sends currencyCode + exchangeRate on a foreign sale',
-  has(pos, '...(isForeign ? { currencyCode: currencyCode.toUpperCase(), exchangeRate } : {})'));
-check('purchase invoice form sends currencyCode + exchangeRate too',
-  has(purchaseModal, '...(isForeign ? { currencyCode: currencyCode.toUpperCase(), exchangeRate } : {})'));
-check('both screens take the currency list and the dated rate from the API helpers',
-  has(pos, "loadCurrencyOptions") && has(pos, "rateForDate") &&
-  has(purchaseModal, "loadCurrencyOptions") && has(purchaseModal, "rateForDate"));
-check('the rate resolution lives in one place, mirroring the API rule',
-  has(currencyLib, '/accounting/currency-rates') && has(currencyLib, 'export function rateForDate'));
-check('a base-currency document sends neither field (nothing changes for an EGP shop)',
-  has(pos, 'const isForeign = !!currencyCode && currencyCode.toUpperCase() !== baseCurrency.toUpperCase();'));
+const currenciesScreen = 'apps/web/components/screens/CurrenciesScreen.tsx';
+check('the POS offers no per-document currency',
+  !has(pos, 'currencyOptions') && !has(pos, 'currencyCode') && !has(pos, 'exchangeRate'));
+check('the purchase invoice form offers no per-document currency',
+  !has(purchaseModal, 'currencyOptions') && !has(purchaseModal, 'currencyCode') && !has(purchaseModal, 'exchangeRate'));
+check('no screen sends a currency on a document',
+  !has(pos, 'currencyCode:') && !has(purchaseModal, 'currencyCode:'));
+check('the currencies screen shows the company currency and its lock',
+  has(currenciesScreen, '/accounting/company-currency') && has(currenciesScreen, 'locked'));
+check('the currencies screen can still set the company currency before the first document',
+  has(currenciesScreen, 'isBase: true') && has(currenciesScreen, 'company-currency-pick'));
 
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} wiring checks passed`);
