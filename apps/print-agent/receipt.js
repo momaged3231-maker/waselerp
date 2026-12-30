@@ -131,6 +131,11 @@ function receiptLines(receipt, paperWidth = DEFAULT_WIDTH) {
   const taxName = String(receipt.taxName ?? 'الضريبة');
 
   // ---- Who is selling ----
+  // A logo arrives already packed for the printer (see logo.js). When it is
+  // missing or unreadable there is simply no image row: the receipt prints.
+  if (receipt.logo && receipt.logo.data && receipt.logo.widthBytes && receipt.logo.heightDots) {
+    out.push({ image: receipt.logo, align: 'center' });
+  }
   push(store.name ?? 'WaselERP', { align: 'center', bold: true, double: true });
   if (store.address) push(store.address, { align: 'center' });
   if (store.phone) push(`هاتف: ${store.phone}`, { align: 'center' });

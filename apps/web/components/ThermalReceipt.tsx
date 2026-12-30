@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { formatMoney } from '@/lib/api';
 
 /**
@@ -15,6 +16,8 @@ import { formatMoney } from '@/lib/api';
  */
 export type ThermalReceiptData = {
   store: { name?: string; address?: string; phone?: string; taxNumber?: string };
+  /** The company/station logo as a data URI. Absent or broken: text only. */
+  logo?: string;
   header: any;
   lines: any[];
   footer?: string;
@@ -34,6 +37,8 @@ export default function ThermalReceipt({ receipt }: { receipt: ThermalReceiptDat
   const narrow = receipt.paperSize === 'thermal58';
   const width = narrow ? '58mm' : '80mm';
   const font = narrow ? 10 : 11;
+  const [logoBroken, setLogoBroken] = useState(false);
+  const logo = receipt.logo && !logoBroken ? receipt.logo : null;
   const showTax = receipt.showTax !== false;
   const showTotals = receipt.showTotals !== false;
   const taxName = receipt.taxName || 'الضريبة';
@@ -62,6 +67,16 @@ export default function ThermalReceipt({ receipt }: { receipt: ThermalReceiptDat
       }}
     >
       <div style={{ textAlign: 'center' }}>
+        {/* The logo prints at the paper width, never wider, and a logo that
+            will not load leaves the receipt exactly as it was without one. */}
+        {logo && (
+          <img
+            src={logo}
+            alt=""
+            onError={() => setLogoBroken(true)}
+            style={{ display: 'block', margin: '0 auto 2mm', maxWidth: '100%', maxHeight: '18mm', width: 'auto', objectFit: 'contain' }}
+          />
+        )}
         <div style={{ fontSize: `${font + 4}px`, fontWeight: 800 }}>{store?.name || 'واصل ERP'}</div>
         {store?.address && <div style={{ fontSize: `${font - 1}px` }}>{store.address}</div>}
         {store?.phone && <div style={{ fontSize: `${font - 1}px` }}>هاتف: <span dir="ltr">{store.phone}</span></div>}

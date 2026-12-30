@@ -21,6 +21,7 @@ const net = require('node:net');
 const { execFile } = require('node:child_process');
 const iconv = require('iconv-lite');
 const { receiptLines, clampWidth } = require('./receipt');
+const { rasterFromLogo } = require('./logo');
 
 const PORT = Number(process.env.AGENT_PORT ?? 4100);
 const HOST = process.env.AGENT_HOST ?? '127.0.0.1';
@@ -76,6 +77,12 @@ const cmd = {
   cut: () => Buffer.from([GS, 0x56, 0x00]),
   drawer: () => Buffer.from([ESC, 0x70, 0x00, 0x19, 0xfa]),
   codePage: (n) => Buffer.from([ESC, 0x74, Number(n) & 0xff]),
+  /** GS v 0 — a 1-bit raster image, width in bytes, height in dots. */
+  raster: ({ widthBytes, heightDots, data }) => Buffer.concat([
+    Buffer.from([GS, 0x76, 0x30, 0x00, widthBytes & 0xff, (widthBytes >> 8) & 0xff,
+      heightDots & 0xff, (heightDots >> 8) & 0xff]),
+    data,
+  ]),
 };
 
 /** Arabic-capable thermal printers usually speak Windows-1256 / CP864. */
@@ -111,6 +118,11 @@ function bytesFromLines(lines, paperWidth = 42) {
   }
   chunks.push(cmd.spacing(24));
   for (const row of lines) {
+    if (row.image) {
+      chunks.push(cmd.raster(row.image));
+      chunks.push(Buffer.from('\r\n'));
+      continue;
+    }
     const double = !!row.double;
     // A double-width character eats two columns: the line can only hold half.
     const limit = double ? wide : width;
@@ -137,7 +149,11 @@ function bytesFromLines(lines, paperWidth = 42) {
 function buildReceiptBytes(receipt, width = 42) {
   const paperWidth = clampWidth(width);
   const header = receipt.header ?? {};
-  const lines = receiptLines({ ...receipt, stamp: receiptStamp(header) }, paperWidth);
+  // 80mm is 576 dots at 203dpi, 58mm is 384. A logo that cannot be read is
+  // dropped here, so a broken image can never stop a receipt.
+  const dots = paperWidth <= 32 ? 384 : 576;
+  const logo = receipt.logo ? rasterFromLogo(receipt.logo, dots) : null;
+  const lines = receiptLines({ ...receipt, logo, stamp: receiptStamp(header) }, paperWidth);
   return bytesFromLines(lines, paperWidth);
 }
 
