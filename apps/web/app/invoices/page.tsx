@@ -49,6 +49,9 @@ export default function InvoicesPage() {
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelError, setCancelError] = useState('');
   const [printDoc, setPrintDoc] = useState<any>(null);
+  // F10 — the images the printed invoice carries (company default or the
+  // station's own). Both may be empty: then the page prints exactly as before.
+  const [printCtx, setPrintCtx] = useState<any>(null);
   const [printNote, setPrintNote] = useState('');
   const timeZone = useDisplayTimezone();
 
@@ -165,6 +168,7 @@ export default function InvoicesPage() {
         setPrintNote('تم إرسال الفاتورة للطباعة');
         return;
       }
+      setPrintCtx(ctx);
       setPrintDoc(detail);
       setTimeout(() => window.print(), 80);
     } catch (e: any) { setPrintNote(e?.message ?? 'تعذر طباعة الفاتورة'); }
@@ -283,6 +287,9 @@ export default function InvoicesPage() {
 
       {printNote && <div className="px-5 py-2 text-sm text-emerald-700" data-testid="inv-print-note">{printNote}</div>}
       {printDoc && <div className="inv-printable hidden print:block p-6">
+        {printCtx?.logoUrl && (
+          <img src={printCtx.logoUrl} alt="" className="block mb-3" style={{ height: 64, width: 'auto', maxWidth: 200, objectFit: 'contain' }} />
+        )}
         <h1 className="text-xl font-extrabold">{printDoc.header.invoiceNo}</h1>
         <p dir="ltr" className="text-xs text-slate-500">{printDoc.header.invoiceDate}</p>
         <table className="table w-full mt-4"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>
@@ -291,6 +298,12 @@ export default function InvoicesPage() {
         <div className="mt-4 font-extrabold">الإجمالي: {Number(printDoc.header.exchangeRate ?? 1) !== 1 ? formatMoney(printDoc.header.foreignTotalAmount, printDoc.header.currencyCode) : formatMoney(printDoc.header.totalAmount)}</div>
         {Number(printDoc.header.exchangeRate ?? 1) !== 1 && (
           <div className="text-xs text-slate-500">سعر الصرف {Number(printDoc.header.exchangeRate).toFixed(4)} — القيد بالعملة الأساسية {formatMoney(printDoc.header.totalAmount)}</div>
+        )}
+        {printCtx?.signatureUrl && (
+          <div className="mt-8">
+            <img src={printCtx.signatureUrl} alt="" className="block" style={{ height: 56, width: 'auto', maxWidth: 180, objectFit: 'contain' }} />
+            <div className="text-xs text-slate-500 mt-1">التوقيع</div>
+          </div>
         )}
       </div>}
       <style jsx global>{`@media print { body * { visibility: hidden !important; } .inv-printable, .inv-printable * { visibility: visible !important; } .inv-printable { display: block !important; position: absolute; inset: 0; } @page { size: A4; margin: 12mm; } }`}</style>

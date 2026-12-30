@@ -15,7 +15,7 @@ const SELECT_PROFILE = `
          receipt_copies, auto_open_drawer, receipt_width,
          kitchen_ticket_enabled, kitchen_ticket_copies, kitchen_printer_name,
          show_tax_on_receipt, receipt_show_branch_name, receipt_show_party_name,
-         receipt_show_totals, is_default, created_at
+         receipt_show_totals, logo_url, signature_url, is_default, created_at
     FROM print_profiles`;
 
 function alias(row: any) {
@@ -36,6 +36,9 @@ function alias(row: any) {
     receiptShowBranchName: row.receipt_show_branch_name,
     receiptShowPartyName: row.receipt_show_party_name,
     receiptShowTotals: row.receipt_show_totals,
+    // F10 — empty means "use the company's image", not "print nothing".
+    logoUrl: row.logo_url ?? null,
+    signatureUrl: row.signature_url ?? null,
     isDefault: row.is_default,
     createdAt: row.created_at,
   };
@@ -68,6 +71,14 @@ function clampInt(value: any, min: number, max: number, fallback: number): numbe
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
+/** An image override: empty/null clears it and the company image is used. */
+function imageUrl(value: any): string | null {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  if (text.length > 400 * 1024) throw new BadRequestException('حجم الصورة كبير — استخدم صورة أصغر');
+  return text;
+}
+
 /** Normalizes the write payload; throws on invalid enum values. */
 function sanitize(dto: any) {
   const name = String(dto?.name ?? '').trim();
@@ -89,6 +100,8 @@ function sanitize(dto: any) {
     receiptShowBranchName: boolOrNull(dto?.receiptShowBranchName),
     receiptShowPartyName: boolOrNull(dto?.receiptShowPartyName),
     receiptShowTotals: boolOrNull(dto?.receiptShowTotals),
+    logoUrl: imageUrl(dto?.logoUrl),
+    signatureUrl: imageUrl(dto?.signatureUrl),
     isDefault: boolOrNull(dto?.isDefault) ?? false,
   };
 }
@@ -134,17 +147,18 @@ export class PrintProfilesService {
         `INSERT INTO print_profiles
            (branch_id, name, code, default_printer, paper_size, receipt_copies, auto_open_drawer,
             receipt_width, kitchen_ticket_enabled, kitchen_ticket_copies, kitchen_printer_name,
-            show_tax_on_receipt, receipt_show_branch_name, receipt_show_party_name, receipt_show_totals, is_default)
+            show_tax_on_receipt, receipt_show_branch_name, receipt_show_party_name, receipt_show_totals,
+            logo_url, signature_url, is_default)
          VALUES ($1::int,$2::text,$3::text,$4::text,$5::text,$6::int,$7::bool,$8::int,$9::bool,$10::int,$11::text,
-                 $12::bool,$13::bool,$14::bool,$15::bool,$16::bool)
+                 $12::bool,$13::bool,$14::bool,$15::bool,$16::text,$17::text,$18::bool)
          RETURNING profile_id, branch_id, name, code, default_printer, paper_size, receipt_copies,
                    auto_open_drawer, receipt_width, kitchen_ticket_enabled, kitchen_ticket_copies,
                    kitchen_printer_name, show_tax_on_receipt, receipt_show_branch_name,
-                   receipt_show_party_name, receipt_show_totals, is_default, created_at`,
+                   receipt_show_party_name, receipt_show_totals, logo_url, signature_url, is_default, created_at`,
         [branchId, data.name, data.code, data.defaultPrinter, data.paperSize, data.receiptCopies,
          data.autoOpenDrawer, data.receiptWidth, data.kitchenTicketEnabled, data.kitchenTicketCopies,
          data.kitchenPrinterName, data.showTaxOnReceipt, data.receiptShowBranchName,
-         data.receiptShowPartyName, data.receiptShowTotals, data.isDefault],
+         data.receiptShowPartyName, data.receiptShowTotals, data.logoUrl, data.signatureUrl, data.isDefault],
       );
       await logActivity(client, { userId: user.userId, branchId, action: 'print_profile.create',
         entity: 'print_profile', entityId: String(rows[0].profile_id), details: data.name, ip });
@@ -169,16 +183,17 @@ export class PrintProfilesService {
            receipt_copies = $7::int, auto_open_drawer = $8::bool, receipt_width = $9::int,
            kitchen_ticket_enabled = $10::bool, kitchen_ticket_copies = $11::int, kitchen_printer_name = $12::text,
            show_tax_on_receipt = $13::bool, receipt_show_branch_name = $14::bool,
-           receipt_show_party_name = $15::bool, receipt_show_totals = $16::bool, is_default = $17::bool
+           receipt_show_party_name = $15::bool, receipt_show_totals = $16::bool,
+           logo_url = $17::text, signature_url = $18::text, is_default = $19::bool
          WHERE profile_id = $1::int AND branch_id = $2::int
          RETURNING profile_id, branch_id, name, code, default_printer, paper_size, receipt_copies,
                    auto_open_drawer, receipt_width, kitchen_ticket_enabled, kitchen_ticket_copies,
                    kitchen_printer_name, show_tax_on_receipt, receipt_show_branch_name,
-                   receipt_show_party_name, receipt_show_totals, is_default, created_at`,
+                   receipt_show_party_name, receipt_show_totals, logo_url, signature_url, is_default, created_at`,
         [id, branchId, data.name, data.code, data.defaultPrinter, data.paperSize, data.receiptCopies,
          data.autoOpenDrawer, data.receiptWidth, data.kitchenTicketEnabled, data.kitchenTicketCopies,
          data.kitchenPrinterName, data.showTaxOnReceipt, data.receiptShowBranchName,
-         data.receiptShowPartyName, data.receiptShowTotals, data.isDefault],
+         data.receiptShowPartyName, data.receiptShowTotals, data.logoUrl, data.signatureUrl, data.isDefault],
       );
       await logActivity(client, { userId: user.userId, branchId, action: 'print_profile.update',
         entity: 'print_profile', entityId: String(id), details: data.name, ip });

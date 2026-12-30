@@ -1444,6 +1444,10 @@ export default function PosPage() {
           {printContext?.receiptPaperSize === 'a4' && <style>{'@media print { @page { size: A4; } }'}</style>}
           <div className="card w-full max-w-sm p-5 max-h-[90vh] overflow-y-auto">
             <div className="text-center border-b border-dashed border-slate-300 pb-3 mb-3">
+              {/* F10 — optional company/station image; nothing renders when unset. */}
+              {printContext?.logoUrl && (
+                <img src={printContext.logoUrl} alt="" className="mx-auto mb-2 block" style={{ height: 56, width: 'auto', maxWidth: 180, objectFit: 'contain' }} />
+              )}
               <div className="font-extrabold text-lg">{printContext?.companyName || 'واصل ERP'}</div>
               {printContext?.companyAddress && <div className="text-xs text-slate-500">{printContext.companyAddress}</div>}
               {printContext?.companyPhone && <div className="text-[11px] text-slate-500">هاتف: <span dir="ltr">{printContext.companyPhone}</span></div>}
@@ -1487,6 +1491,12 @@ export default function PosPage() {
               <div className="flex justify-between"><span>المدفوع</span><span>{formatMoney(receipt.header.paidAmount)}</span></div>
             </div>
 
+            {printContext?.signatureUrl && (
+              <div className="mt-4 flex flex-col items-center">
+                <img src={printContext.signatureUrl} alt="" style={{ height: 48, width: 'auto', maxWidth: 160, objectFit: 'contain' }} />
+                <div className="text-[11px] text-slate-500">التوقيع</div>
+              </div>
+            )}
             {printContext?.invoiceFooter && <div className="mt-2 text-center text-xs text-slate-500">{printContext.invoiceFooter}</div>}
 
             {printError && <div className="text-xs text-rose-600">{printError}</div>}

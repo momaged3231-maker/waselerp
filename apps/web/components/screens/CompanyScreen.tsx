@@ -4,6 +4,12 @@ import { useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/api';
 
 const KEYS = ['CompanyName', 'CompanyPhone', 'CompanyAddress', 'TaxNumber', 'InvoiceFooter'] as const;
+/** F10 — optional images printed on the invoice. Empty means "print as before". */
+const IMAGE_KEYS = ['CompanyLogoUrl', 'CompanySignatureUrl'] as const;
+const IMAGE_LABELS: Record<(typeof IMAGE_KEYS)[number], string> = {
+  CompanyLogoUrl: 'شعار الشركة (يُطبع أعلى الفاتورة A5/A4)',
+  CompanySignatureUrl: 'صورة التوقيع/الختم (تُطبع أسفل الفاتورة A5/A4)',
+};
 const LABELS: Record<(typeof KEYS)[number], { label: string; placeholder?: string; dir?: string; textarea?: boolean }> = {
   CompanyName: { label: 'اسم الشركة (يُطبع أعلى الإيصال والفاتورة)', placeholder: 'شركة الوصل للتجارة' },
   CompanyPhone: { label: 'تليفون الشركة', placeholder: '02-12345678', dir: 'ltr' },
@@ -23,7 +29,7 @@ export default function CompanyScreen() {
     try {
       const settings = await apiFetch<Record<string, string>>('/admin/settings');
       const next: Record<string, string> = {};
-      for (const key of KEYS) next[key] = settings[key] ?? '';
+      for (const key of [...KEYS, ...IMAGE_KEYS]) next[key] = settings[key] ?? '';
       setForm(next);
       setError('');
     } catch (e: any) {
@@ -31,6 +37,29 @@ export default function CompanyScreen() {
     }
   }
   useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+
+  /**
+   * F10 — an image becomes a data URL, kept small enough to print and to store:
+   * a shop logo is a few tens of kilobytes, and a 3 MB phone photo is not.
+   */
+  function readImage(event: React.ChangeEvent<HTMLInputElement>, key: string) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpe?g|webp|gif)$/i.test(file.type)) {
+      setError('اختر صورة PNG أو JPG أو WEBP أو GIF');
+      return;
+    }
+    if (file.size > 300 * 1024) {
+      setError('حجم الصورة أكبر من 300 كيلوبايت — صغّرها أولًا');
+      return;
+    }
+    setError('');
+    const reader = new FileReader();
+    reader.onload = () => setForm((f) => ({ ...f, [key]: String(reader.result ?? '') }));
+    reader.onerror = () => setError('تعذر قراءة الصورة');
+    reader.readAsDataURL(file);
+  }
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -40,6 +69,8 @@ export default function CompanyScreen() {
     try {
       const payload: Record<string, string> = {};
       for (const key of KEYS) payload[key] = String(form[key] ?? '').trim();
+      // Images are data URLs — trimmed of whitespace only, never re-encoded.
+      for (const key of IMAGE_KEYS) payload[key] = String(form[key] ?? '').trim();
       await apiFetch('/admin/settings', { method: 'PUT', body: payload });
       setMessage('تم حفظ بيانات الشركة — تظهر فورًا على الإيصال والفاتورة المطبوعة');
     } catch (err: any) {
@@ -66,6 +97,34 @@ export default function CompanyScreen() {
             </div>
           );
         })}
+        <div className="border-t border-slate-100 pt-3 mt-1">
+          <div className="font-bold text-slate-700 mb-2">الصور على الفاتورة (اختياري)</div>
+          {IMAGE_KEYS.map((key) => (
+            <div key={key} className="mb-3" data-testid={`company-image-${key}`}>
+              <label className="label" htmlFor={`company-${key}`}>{IMAGE_LABELS[key]}</label>
+              <div className="flex items-center gap-3">
+                {form[key]
+                  ? <img src={form[key]} alt="" className="h-12 w-auto max-w-[120px] object-contain border border-slate-200 rounded-lg bg-white" />
+                  : <span className="text-[11px] text-slate-400">لا توجد صورة — الفاتورة تُطبع كما هي اليوم</span>}
+                <input
+                  id={`company-${key}`}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  className="text-xs"
+                  onChange={(e) => readImage(e, key)}
+                />
+                {form[key] && (
+                  <button type="button" className="text-xs text-rose-600 font-semibold" onClick={() => setForm({ ...form, [key]: '' })}>
+                    مسح
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+          <div className="text-[11px] text-slate-400 leading-5">
+            الصور تُحفظ مع بيانات الشركة وتظهر على فاتورة A5/A4 المطبوعة من المتصفح فقط — الإيصال الحراري 80/58 مم لا يتغيّر.
+          </div>
+        </div>
         {error && <div className="text-xs text-rose-600">{error}</div>}
         {message && <div className="text-xs text-emerald-700">{message}</div>}
         <button type="submit" className="btn-primary w-full" disabled={busy}>{busy ? 'جارٍ الحفظ…' : 'حفظ بيانات الشركة'}</button>

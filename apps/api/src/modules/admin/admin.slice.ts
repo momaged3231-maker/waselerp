@@ -281,6 +281,21 @@ export class AdminService {
   }
 
   async updateSettings(values: Record<string, string>) {
+    // F10 — the logo and the signature are images, not text: they are stored as
+    // data URLs, so they are held to an image type and a size a printed page can
+    // actually carry. An empty value clears the image.
+    const imageKeys = new Set(['CompanyLogoUrl', 'CompanySignatureUrl']);
+    for (const [key, value] of Object.entries(values ?? {})) {
+      if (imageKeys.has(key) && value) {
+        const text = String(value);
+        if (!/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(text)) {
+          throw new BadRequestException('صورة الشركة يجب أن تكون صورة PNG أو JPG أو WEBP أو GIF');
+        }
+        if (text.length > 400 * 1024) {
+          throw new BadRequestException('حجم الصورة كبير — استخدم صورة أصغر (حد أقصى نحو 300 كيلوبايت)');
+        }
+      }
+    }
     for (const [key, value] of Object.entries(values ?? {})) {
       await this.db.query(
         `INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES ($1,$2, now())
