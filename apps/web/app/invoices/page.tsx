@@ -291,7 +291,7 @@ export default function InvoicesPage() {
           <img src={printCtx.logoUrl} alt="" className="block mb-3" style={{ height: 64, width: 'auto', maxWidth: 200, objectFit: 'contain' }} />
         )}
         <h1 className="text-xl font-extrabold">{printDoc.header.invoiceNo}</h1>
-        <p dir="ltr" className="text-xs text-slate-500">{printDoc.header.invoiceDate}</p>
+        <p dir="ltr" className="text-xs text-slate-500">{formatDocumentDateTime(printDoc.header.invoiceDate, printDoc.header.createdAt, timeZone)}</p>
         <table className="table w-full mt-4"><thead><tr><th>الصنف</th><th>الكمية</th><th>السعر</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>
           {(printDoc.lines ?? []).map((l: any) => <tr key={l.invoiceLineId}><td>{l.itemName}</td><td>{String(l.quantity)}</td><td>{formatMoney(l.unitPrice)}</td><td>{formatMoney(l.taxAmount)}</td><td>{formatMoney(l.lineTotal)}</td></tr>)}
         </tbody></table>
