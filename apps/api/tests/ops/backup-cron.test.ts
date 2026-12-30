@@ -13,6 +13,7 @@
 import { ConfigService } from '@nestjs/config';
 import { BackupDispatchService } from '../../src/modules/ops/backup-cron';
 import { assertOpsSecret, opsSecrets } from '../../src/modules/ops/ops-secret';
+import { BackupFreshnessController, BackupRunsService } from '../../src/modules/ops/ops.slice';
 
 const results: { name: string; ok: boolean; detail: string }[] = [];
 function check(name: string, ok: boolean, detail = '') {
@@ -177,6 +178,48 @@ async function main() {
     const secrets = opsSecrets(fakeConfig({}));
     check('القيمة نفسها تحت الاسمين تُحسب سرًّا واحدًا', secrets.length === 1, JSON.stringify(secrets));
   });
+
+  // ------------------------------------------- the public freshness probe
+  // The monitor outside the system reads one word. It must be right for a
+  // fresh backup, a stale one and an empty table, and it must leak nothing.
+  const freshnessWith = (row: any) => new BackupRunsService({ one: async () => row } as any, {} as any);
+
+  const freshState = await freshnessWith({ started_at: new Date(Date.now() - 2 * 3600_000) }).freshnessState(30);
+  check('نسخة عمرها ساعتان تُقرأ fresh', freshState === 'fresh', freshState);
+
+  const staleState = await freshnessWith({ started_at: new Date(Date.now() - 40 * 3600_000) }).freshnessState(30);
+  check('نسخة عمرها 40 ساعة تُقرأ stale', staleState === 'stale', staleState);
+
+  const missingState = await freshnessWith(null).freshnessState(30);
+  check('لا نسخة أصلًا تُقرأ missing', missingState === 'missing', missingState);
+
+  const edgeState = await freshnessWith({ started_at: new Date(Date.now() - 30 * 3600_000) }).freshnessState(30);
+  check('حد الـ30 ساعة نفسه يُعد fresh', edgeState === 'fresh', edgeState);
+
+  // The controller: 200 only for fresh, 503 for everything else, and a body of
+  // exactly one key. `cacheMs = 0` so each call reads its own service.
+  const callFreshness = async (row: any, opts: { throws?: boolean } = {}) => {
+    const statuses: number[] = [];
+    const res = { status(code: number) { statuses.push(code); return this; } } as any;
+    const db = { one: async () => { if (opts.throws) throw new Error('db down'); return row; } } as any;
+    const body = await new BackupFreshnessController(new BackupRunsService(db, {} as any), 0).freshness(res);
+    return { status: statuses[0], body: JSON.stringify(body) };
+  };
+
+  const freshCall = await callFreshness({ started_at: new Date(Date.now() - 2 * 3600_000) });
+  check('fresh → 200', freshCall.status === 200, String(freshCall.status));
+  check('fresh → جسم من كلمة واحدة', freshCall.body === '{"state":"fresh"}', freshCall.body);
+
+  const staleCall = await callFreshness({ started_at: new Date(Date.now() - 40 * 3600_000) });
+  check('stale → 503', staleCall.status === 503, String(staleCall.status));
+  check('stale → جسم من كلمة واحدة', staleCall.body === '{"state":"stale"}', staleCall.body);
+
+  const missingCall = await callFreshness(null);
+  check('لا نسخة → 503 missing', missingCall.status === 503 && missingCall.body === '{"state":"missing"}', `${missingCall.status} ${missingCall.body}`);
+
+  const brokenCall = await callFreshness(null, { throws: true });
+  check('قاعدة بيانات لا ترد → 503 unknown (يفشل مغلقًا)', brokenCall.status === 503 && brokenCall.body === '{"state":"unknown"}', `${brokenCall.status} ${brokenCall.body}`);
+  check('الجسم لا يحمل أي تفاصيل (لا مفاتيح ولا أحجام ولا تواريخ)', !/object|size|sha|started|error|bucket/i.test(staleCall.body + freshCall.body + missingCall.body + brokenCall.body));
 
   // ------------------------------------------------ no token: skip, don't lie
   await withEnv({}, async () => {
