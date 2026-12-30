@@ -7,6 +7,7 @@ import {
   Logger,
   Module,
   OnModuleDestroy,
+  Optional,
   OnModuleInit,
   Param,
   Post,
@@ -815,8 +816,14 @@ let freshnessCache: { at: number; state: 'fresh' | 'stale' | 'missing' | 'unknow
 
 @Controller('backup')
 export class BackupFreshnessController {
-  /** `cacheMs` is injectable so tests can read the service on every call. */
-  constructor(private readonly service: BackupRunsService, private readonly cacheMs: number = FRESHNESS_CACHE_MS) {}
+  /**
+   * `cacheMs` is a plain number with a default, so Nest must not try to inject
+   * it: `@Optional()` keeps the container out of it and the default applies.
+   */
+  constructor(
+    private readonly service: BackupRunsService,
+    @Optional() private readonly cacheMs: number = FRESHNESS_CACHE_MS,
+  ) {}
 
   @Public()
   @Get('freshness')
