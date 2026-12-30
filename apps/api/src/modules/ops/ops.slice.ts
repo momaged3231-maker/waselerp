@@ -7,15 +7,17 @@ import {
   Logger,
   Module,
   OnModuleDestroy,
+  Optional,
   OnModuleInit,
   Param,
   Post,
   Put,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { DatabaseService } from '../../common/database/database.service';
 import { AuthUser, CurrentUser, Public, RequirePermissions } from '../../common/security';
 import { TenantRecord, TenantRegistryService } from '../../common/tenant/tenant.registry';
@@ -581,6 +583,29 @@ export class BackupRunsService {
     return { recorded: true, runId: Number(row.run_id) };
   }
 
+  /**
+   * One word for an external monitor: is there a backup younger than
+   * `maxAgeHours`? Deliberately returns nothing else — no key, no size, no
+   * timestamp, no error text — because the route that serves it is public.
+   *
+   * `missing` and `stale` are both failures for the monitor; they are kept
+   * apart only so a human reading a JSON body knows which one it is. A
+   * `backup_runs` row of kind `backup`/status `success` is written by
+   * tools/backup/backup.js *after* the dump is uploaded to storage (see the
+   * order in that script), so the row is evidence of the artefact, not of an
+   * intention to make one.
+   */
+  async freshnessState(maxAgeHours = 30): Promise<'fresh' | 'stale' | 'missing'> {
+    const newest = await this.db.one<any>(
+      `SELECT started_at FROM platform.backup_runs
+        WHERE kind = 'backup' AND status = 'success'
+        ORDER BY started_at DESC LIMIT 1`,
+    );
+    if (!newest?.started_at) return 'missing';
+    const ageHours = (Date.now() - new Date(newest.started_at).getTime()) / 3600000;
+    return ageHours <= maxAgeHours ? 'fresh' : 'stale';
+  }
+
   async health(maxAgeHours = 30) {
     const newestBackup = await this.db.one<any>(
       `SELECT * FROM platform.backup_runs WHERE kind = 'backup' AND status = 'success'
@@ -767,9 +792,62 @@ export class BackupRunsController {
   }
 }
 
+/**
+ * The freshness probe an external monitor polls.
+ *
+ * WHY THIS EXISTS: the `backup-age` job inside the uptime workflow cannot
+ * report a missing nightly, because it runs on the same scheduler that is
+ * dropping runs — a watchdog inside the thing it watches. This route is read
+ * from outside, by a third party, every few minutes.
+ *
+ * It is PUBLIC and unauthenticated on purpose (a monitor cannot hold a
+ * secret), so it answers one word and nothing else: `fresh` with 200, or
+ * `stale` / `missing` / `unknown` with 503. No object key, no size, no
+ * timestamp, no database error text. `unknown` is what a broken read answers —
+ * a monitor only needs "not confirmed fresh".
+ *
+ * The answer is cached for a minute so a stranger hammering the route cannot
+ * turn it into a database load; the monitor polls every five minutes, so the
+ * cache never hides a change that matters.
+ */
+const FRESHNESS_MAX_AGE_HOURS = 30;
+const FRESHNESS_CACHE_MS = 60_000;
+let freshnessCache: { at: number; state: 'fresh' | 'stale' | 'missing' | 'unknown' } | null = null;
+
+@Controller('backup')
+export class BackupFreshnessController {
+  /**
+   * `cacheMs` is a plain number with a default, so Nest must not try to inject
+   * it: `@Optional()` keeps the container out of it and the default applies.
+   */
+  constructor(
+    private readonly service: BackupRunsService,
+    @Optional() private readonly cacheMs: number = FRESHNESS_CACHE_MS,
+  ) {}
+
+  @Public()
+  @Get('freshness')
+  async freshness(@Res({ passthrough: true }) res: Response) {
+    let state: 'fresh' | 'stale' | 'missing' | 'unknown';
+    if (freshnessCache && Date.now() - freshnessCache.at < this.cacheMs) {
+      state = freshnessCache.state;
+    } else {
+      try {
+        state = await this.service.freshnessState(FRESHNESS_MAX_AGE_HOURS);
+      } catch {
+        // A database that cannot answer is not "fresh": fail closed.
+        state = 'unknown';
+      }
+      freshnessCache = { at: Date.now(), state };
+    }
+    res.status(state === 'fresh' ? 200 : 503);
+    return { state };
+  }
+}
+
 @Module({
   imports: [FixedAssetsModule, BankExpensesModule],
-  controllers: [SchedulerController, CronController, BackupCronController, BackupRunsController],
+  controllers: [SchedulerController, CronController, BackupCronController, BackupRunsController, BackupFreshnessController],
   providers: [OpsTablesService, SchedulerService, BackupRunsService, BackupDispatchService],
 })
 export class OpsModule {}
