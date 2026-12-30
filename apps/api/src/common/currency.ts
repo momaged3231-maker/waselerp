@@ -89,41 +89,66 @@ export async function resolveRate(
 }
 
 /**
- * Resolves the currency of a document being written: an explicit rate on the
- * document wins (the shop agreed a rate), otherwise the rate of its date.
+ * The company currency, refusing any other code with the message a cashier
+ * sees. One wording, used by documents and by drawers alike, so the rule reads
+ * the same wherever it is met.
+ */
+export async function companyCurrency(client: PoolClient, requested?: string | null): Promise<string> {
+  const base = (await baseCurrencyOf(client)).toUpperCase();
+  const code = String(requested ?? '').trim().toUpperCase();
+  if (code && code !== base) {
+    throw new BadRequestException(
+      `عملة الشركة ${base} — لا يمكن استخدام ${code}. كل الأسعار والخزائن والمستندات بعملة الشركة، ` +
+      `وتُختار عملة الشركة من شاشة العملات قبل بدء العمل`,
+    );
+  }
+  return base;
+}
+
+/**
+ * The currency of a document being written.
+ *
+ * F9 — always the company currency. The per-document currency is gone: see the
+ * refusal below.
  */
 export async function resolveDocumentCurrency(
   client: PoolClient,
   input: { currencyCode?: string | null; exchangeRate?: number | string | null; date?: string | null },
 ): Promise<DocumentCurrency> {
-  const base = await baseCurrencyOf(client);
-  const code = String(input.currencyCode ?? base).trim().toUpperCase() || base.toUpperCase();
+  const baseCode = await companyCurrency(client, input.currencyCode);
   const date = String(input.date ?? '').slice(0, 10) || todayIso();
-  const explicit = input.exchangeRate === undefined || input.exchangeRate === null || input.exchangeRate === ''
-    ? NaN
-    : Number(input.exchangeRate);
-  if (code === base.toUpperCase()) {
-    return { baseCurrency: base, currencyCode: base.toUpperCase(), exchangeRate: 1, rateDate: date, isForeign: false, rateSource: 'base' };
-  }
-  const exists = await client.query<{ c: number }>(
-    `SELECT count(*)::int AS c FROM currencies WHERE UPPER(currency_code) = $1::text`,
-    [code],
-  );
-  if (!Number(exists.rows[0]?.c ?? 0)) {
-    throw new BadRequestException(`العملة ${code} غير معرّفة في شاشة العملات — أضفها أولًا`);
-  }
-  if (Number.isFinite(explicit) && explicit > 0) {
-    return { baseCurrency: base, currencyCode: code, exchangeRate: explicit, rateDate: date, isForeign: true, rateSource: 'manual' };
-  }
-  const resolved = await resolveRate(client, code, date);
+
+  // F9 — the currency belongs to the COMPANY, not to the document.
+  //
+  // It is chosen when the company is set up, and every price, drawer and
+  // document is in it. A per-document selector let a cashier turn a 380 EGP
+  // item into a 380 USD sale, so a document asking for another currency is
+  // refused instead of converted. A company that trades in another currency
+  // runs another company in that currency.
   return {
-    baseCurrency: base,
-    currencyCode: code,
-    exchangeRate: resolved.rate,
-    rateDate: resolved.rateDate,
-    isForeign: true,
-    rateSource: resolved.source,
+    baseCurrency: baseCode,
+    currencyCode: baseCode,
+    exchangeRate: 1,
+    rateDate: date,
+    isForeign: false,
+    rateSource: 'base',
   };
+}
+
+/**
+ * True when the company has any document whose amounts are frozen in the
+ * current currency. Changing the company currency after that would re-price
+ * every one of them, so the change is refused instead.
+ */
+export async function companyHasDocuments(client: PoolClient): Promise<boolean> {
+  const { rows } = await client.query<{ c: number }>(
+    `SELECT (
+       (SELECT count(*) FROM invoices) +
+       (SELECT count(*) FROM vouchers) +
+       (SELECT count(*) FROM cash_transactions)
+     )::int AS c`,
+  );
+  return Number(rows[0]?.c ?? 0) > 0;
 }
 
 /** Foreign amount → base amount at the document rate. */

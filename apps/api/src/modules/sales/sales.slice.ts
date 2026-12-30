@@ -9,7 +9,7 @@ import { applyMovement, getWarehouseCost, toBaseUnits, MoveType } from '../../co
 import { getBooleanSetting, assertClientRequestId } from '../../common/settings';
 import { asIsoDate, dateParam, todayIso } from '../../common/dates';
 import { resolveTaxCategory } from '../../common/tax';
-import { resolveDocumentCurrency, toBase, round4 } from '../../common/currency';
+import { companyCurrency, resolveDocumentCurrency, toBase, round4 } from '../../common/currency';
 import { postInvoiceJournal, resolveMapping, resolvePeriod, reverseJournal } from '../../common/posting';
 import { logActivity } from '../../common/audit';
 import { resolvePrices, asRunner } from '../../common/pricing';
@@ -652,6 +652,12 @@ export class SalesService {
       // A return or a credit note mirrors its parent: same currency AND the
       // parent's rate, so it takes back exactly what the original posted —
       // re-pricing a reversal at today's rate would create a fake FX result.
+      // F9 — a currency sent on a return is checked like any other document,
+      // so a client cannot quietly ask for one the company does not use: the
+      // request is refused instead of being ignored.
+      if ((isReturn || isCreditNote) && dto.currencyCode) {
+        await companyCurrency(client, dto.currencyCode);
+      }
       const docCurrency = isReturn || isCreditNote
         ? await resolveDocumentCurrency(client, {
           currencyCode: parent?.currency_code ?? undefined,
