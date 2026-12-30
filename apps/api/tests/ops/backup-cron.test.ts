@@ -12,7 +12,7 @@
  */
 import { ConfigService } from '@nestjs/config';
 import { BackupDispatchService } from '../../src/modules/ops/backup-cron';
-import { assertOpsSecret } from '../../src/modules/ops/ops-secret';
+import { assertOpsSecret, opsSecrets } from '../../src/modules/ops/ops-secret';
 
 const results: { name: string; ok: boolean; detail: string }[] = [];
 function check(name: string, ok: boolean, detail = '') {
@@ -96,6 +96,86 @@ async function main() {
       fakeConfig({ SCHEDULER_SECRET: 'from-config' }),
     );
     check('تقرأ السر من الإعدادات أيضًا', byConfig === true);
+  });
+
+  // TWO NAMES, TWO VALUES (the 2026-12-30 incident). Vercel cron sends
+  // `Authorization: Bearer $CRON_SECRET`; a person or a runbook sends
+  // `x-scheduler-secret: $SCHEDULER_SECRET`. The project had only the second,
+  // Vercel sent no header at all, and the nightly was answered 401. Either
+  // configured value must open the route, and neither may open it to a stranger.
+  await withEnv({ SCHEDULER_SECRET: 'manual-secret', CRON_SECRET: 'vercel-secret' }, async () => {
+    const config = fakeConfig({});
+
+    const bearerCron = assertOpsSecret({ headers: { authorization: 'Bearer vercel-secret' } } as any, config);
+    check('تقبل Bearer بقيمة CRON_SECRET (ما يرسله Vercel cron)', bearerCron === true);
+
+    const bearerScheduler = assertOpsSecret({ headers: { authorization: 'Bearer manual-secret' } } as any, config);
+    check('تقبل Bearer بقيمة SCHEDULER_SECRET أيضًا', bearerScheduler === true);
+
+    const headerManual = assertOpsSecret({ headers: { 'x-scheduler-secret': 'manual-secret' } } as any, config);
+    check('تقبل x-scheduler-secret بقيمة SCHEDULER_SECRET (المسار اليدوي كما هو)', headerManual === true);
+
+    const headerCron = assertOpsSecret({ headers: { 'x-scheduler-secret': 'vercel-secret' } } as any, config);
+    check('تقبل x-scheduler-secret بقيمة CRON_SECRET', headerCron === true);
+
+    let none = false;
+    try {
+      assertOpsSecret({ headers: {} } as any, config);
+    } catch (error: any) {
+      none = error?.status === 401;
+    }
+    check('بلا أي سر تظل ترفض (401)', none);
+
+    let wrong = false;
+    try {
+      assertOpsSecret({ headers: { authorization: 'Bearer something-else' } } as any, config);
+    } catch (error: any) {
+      wrong = error?.status === 401;
+    }
+    check('Bearer بقيمة غريبة يُرفض (401)', wrong);
+
+    let empty = false;
+    try {
+      assertOpsSecret({ headers: { authorization: 'Bearer ' } } as any, config);
+    } catch (error: any) {
+      empty = error?.status === 401;
+    }
+    check('Bearer فاضي لا يُقبل', empty);
+
+    let wrongHeader = false;
+    try {
+      assertOpsSecret({ headers: { 'x-scheduler-secret': 'nope', authorization: 'Bearer nope' } } as any, config);
+    } catch (error: any) {
+      wrongHeader = error?.status === 401;
+    }
+    check('سرّان خاطئان في نفس الطلب يُرفضان', wrongHeader);
+  });
+
+  // The exact shape that broke the nightly: only SCHEDULER_SECRET exists, so
+  // Vercel sends no Authorization header — the route must refuse, not run.
+  await withEnv({ SCHEDULER_SECRET: 'manual-only' }, async () => {
+    let refused = false;
+    try {
+      assertOpsSecret({ headers: { 'user-agent': 'vercel-cron/1.0' } } as any, fakeConfig({}));
+    } catch (error: any) {
+      refused = error?.status === 401;
+    }
+    check('طلب Vercel cron بلا Authorization (سبب توقف النسخة) يُرفض ولا يشغّل شيئًا', refused);
+  });
+
+  // Only CRON_SECRET set: the bearer alone has to be enough.
+  await withEnv({ CRON_SECRET: 'only-vercel-secret' }, async () => {
+    const config = fakeConfig({});
+    const byBearer = assertOpsSecret({ headers: { authorization: 'Bearer only-vercel-secret' } } as any, config);
+    check('CRON_SECRET وحده يكفي لتشغيل الـ cron', byBearer === true);
+    const secrets = opsSecrets(config);
+    check('يقرأ السرّين من البيئة بلا تكرار', secrets.length === 1 && secrets[0] === 'only-vercel-secret', JSON.stringify(secrets));
+  });
+
+  // The same value under both names is one secret, not two.
+  await withEnv({ SCHEDULER_SECRET: 'same-value', CRON_SECRET: 'same-value' }, async () => {
+    const secrets = opsSecrets(fakeConfig({}));
+    check('القيمة نفسها تحت الاسمين تُحسب سرًّا واحدًا', secrets.length === 1, JSON.stringify(secrets));
   });
 
   // ------------------------------------------------ no token: skip, don't lie

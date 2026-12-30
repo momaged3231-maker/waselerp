@@ -13,18 +13,37 @@ import { Request } from 'express';
  * is read from the environment only, never from a default, and never echoed
  * back in an error message.
  *
- * Two names are accepted because two schedulers send different ones: Vercel
- * cron sends `Authorization: Bearer $CRON_SECRET` automatically, while our own
- * callers send `x-scheduler-secret`.
+ * TWO NAMES, TWO VALUES — and either one is enough.
+ * Vercel cron attaches `Authorization: Bearer $CRON_SECRET` to every invocation
+ * it makes, but only when a `CRON_SECRET` environment variable exists on the
+ * deployment. Our own callers (the ops runbook, a hand-triggered nightly) send
+ * `x-scheduler-secret: $SCHEDULER_SECRET`. Both are legitimate credentials for
+ * the same door, so BOTH configured values are accepted.
+ *
+ * Why not just one: on 2026-12-30 the nightly backup did not run because the
+ * project had `SCHEDULER_SECRET` and no `CRON_SECRET`. Vercel therefore sent no
+ * `Authorization` header at all, and the guard answered 401 — the cron fired
+ * into a closed door and nothing looked broken from Vercel's side. Reading only
+ * the first configured name would have reproduced the same bug the moment the
+ * two values differed, which is why every configured value is checked rather
+ * than only the first one found.
  */
+export function opsSecrets(config: ConfigService | null, env: NodeJS.ProcessEnv = process.env): string[] {
+  const candidates = [
+    config?.get<string>('SCHEDULER_SECRET') ?? env.SCHEDULER_SECRET,
+    config?.get<string>('CRON_SECRET') ?? env.CRON_SECRET,
+  ];
+  const secrets: string[] = [];
+  for (const candidate of candidates) {
+    const secret = candidate ? String(candidate) : '';
+    if (secret && !secrets.includes(secret)) secrets.push(secret);
+  }
+  return secrets;
+}
+
+/** The primary secret, for callers that need one value (diagnostics, tests). */
 export function opsSecret(config: ConfigService | null, env: NodeJS.ProcessEnv = process.env): string | null {
-  const value =
-    config?.get<string>('SCHEDULER_SECRET') ??
-    env.SCHEDULER_SECRET ??
-    config?.get<string>('CRON_SECRET') ??
-    env.CRON_SECRET ??
-    null;
-  return value ? String(value) : null;
+  return opsSecrets(config, env)[0] ?? null;
 }
 
 /** Constant-time comparison — a secret must not leak its prefix through timing. */
@@ -36,7 +55,7 @@ function sameSecret(given: string, expected: string): boolean {
 }
 
 /**
- * Refuses the request unless it carries the shared secret.
+ * Refuses the request unless it carries one of the configured secrets.
  *
  * `missing` is the message used when no secret is configured at all: the route
  * is then closed, not open. That distinction matters in production — a
@@ -48,13 +67,14 @@ export function assertOpsSecret(
   config: ConfigService | null,
   missing = 'سر التشغيل غير مضبوط — لا يمكن تشغيل المهمة من الخارج',
 ): true {
-  const expected = opsSecret(config);
-  if (!expected) throw new UnauthorizedException(missing);
+  const expected = opsSecrets(config);
+  if (expected.length === 0) throw new UnauthorizedException(missing);
 
   const headers = (req?.headers ?? {}) as Record<string, unknown>;
   const header = String(headers['x-scheduler-secret'] ?? '');
   const bearer = String(headers.authorization ?? '').replace(/^Bearer\s+/i, '');
 
-  if ((header && sameSecret(header, expected)) || (bearer && sameSecret(bearer, expected))) return true;
+  const accepted = (given: string) => Boolean(given) && expected.some((secret) => sameSecret(given, secret));
+  if (accepted(header) || accepted(bearer)) return true;
   throw new UnauthorizedException('سر التشغيل غير صحيح');
 }
