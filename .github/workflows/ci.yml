@@ -189,3 +189,9 @@ jobs:
       - name: Syntax check print agent
         working-directory: apps/print-agent
         run: node --check server.js
+
+      # The 80mm/58mm paper path: the receipt layout is checked as lines, so a
+      # clipped name, an overflowing row or a missing tax line fails here
+      # instead of on a cashier's printer.
+      - name: Receipt layout test (80mm / 58mm)
+        run: node tools/print-agent-receipt-test.js
