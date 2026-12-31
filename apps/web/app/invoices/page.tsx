@@ -5,6 +5,7 @@ import AppShell from '@/components/AppShell';
 import AttachmentsPanel from '@/components/AttachmentsPanel';
 import NewPurchaseInvoiceModal from '@/components/purchases/NewPurchaseInvoiceModal';
 import { printReceipt, agentHealth } from '@/lib/print';
+import ThermalReceipt, { ThermalReceiptData } from '@/components/ThermalReceipt';
 import { CreditNoteModal, ExceptionModal } from '@/components/GapForms';
 import { apiFetch, formatMoney } from '@/lib/api';
 import { formatDocumentDateTime, useDisplayTimezone } from '@/lib/time';
@@ -52,6 +53,8 @@ export default function InvoicesPage() {
   // F10 — the images the printed invoice carries (company default or the
   // station's own). Both may be empty: then the page prints exactly as before.
   const [printCtx, setPrintCtx] = useState<any>(null);
+  // The 80mm/58mm receipt: the browser is the printer when the agent is offline.
+  const [thermalDoc, setThermalDoc] = useState<ThermalReceiptData | null>(null);
   const [printNote, setPrintNote] = useState('');
   const timeZone = useDisplayTimezone();
 
@@ -160,6 +163,7 @@ export default function InvoicesPage() {
           store: { name: ctx.companyName || 'واصل ERP', address: ctx.companyAddress ?? '', phone: ctx.companyPhone ?? '', taxNumber: ctx.taxNumber ?? '' },
           header: detail.header, lines: detail.lines,
           footer: ctx.invoiceFooter || 'شكراً لتعاملكم معنا',
+          logo: ctx.logoUrl || undefined,
           showTax: ctx.showTaxOnReceipt !== false, taxName: ctx.taxName || 'الضريبة',
           showBranch: ctx.receiptShowBranchName !== false, showParty: ctx.receiptShowPartyName !== false,
           showTotals: ctx.receiptShowTotals !== false,
@@ -168,6 +172,33 @@ export default function InvoicesPage() {
         setPrintNote('تم إرسال الفاتورة للطباعة');
         return;
       }
+      if (thermal) {
+        // 80mm/58mm paper: the browser prints a receipt, never an A4 page.
+        setPrintDoc(null);
+        setPrintCtx(null);
+        setThermalDoc({
+          store: {
+            name: ctx.companyName || 'واصل ERP',
+            address: ctx.companyAddress ?? '',
+            phone: ctx.companyPhone ?? '',
+            taxNumber: ctx.taxNumber ?? '',
+          },
+          logo: ctx.logoUrl || undefined,
+          header: detail.header,
+          lines: detail.lines,
+          footer: ctx.invoiceFooter || 'شكراً لتعاملكم معنا',
+          showTax: ctx.showTaxOnReceipt !== false,
+          taxName: ctx.taxName || 'الضريبة',
+          showBranch: ctx.receiptShowBranchName !== false,
+          showParty: ctx.receiptShowPartyName !== false,
+          showTotals: ctx.receiptShowTotals !== false,
+          dateText: formatDocumentDateTime(detail.header.invoiceDate, detail.header.createdAt, timeZone),
+          paperSize: paper,
+        });
+        setTimeout(() => window.print(), 80);
+        return;
+      }
+      setThermalDoc(null);
       setPrintCtx(ctx);
       setPrintDoc(detail);
       setTimeout(() => window.print(), 80);
@@ -307,6 +338,18 @@ export default function InvoicesPage() {
         )}
       </div>}
       <style jsx global>{`@media print { body * { visibility: hidden !important; } .inv-printable, .inv-printable * { visibility: visible !important; } .inv-printable { display: block !important; position: absolute; inset: 0; } @page { size: A4; margin: 12mm; } }`}</style>
+
+      {/* 80mm/58mm: the receipt itself, printed at the paper width. The A4 block
+          above stays untouched — it is not even rendered on thermal paper. */}
+      {thermalDoc && <div className="thermal-print hidden print:block">
+        <ThermalReceipt receipt={thermalDoc} />
+      </div>}
+      {thermalDoc && <style>{`@media print {
+        body * { visibility: hidden !important; }
+        .thermal-print, .thermal-print * { visibility: visible !important; }
+        .thermal-print { display: block !important; position: absolute; inset: 0; }
+        @page { size: ${thermalDoc.paperSize === 'thermal58' ? '58mm' : '80mm'} auto; margin: 0; }
+      }`}</style>}
 
       {creatingPurchase && <NewPurchaseInvoiceModal
         onClose={() => setCreatingPurchase(false)}

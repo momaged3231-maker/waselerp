@@ -20,6 +20,8 @@ const path = require('node:path');
 const net = require('node:net');
 const { execFile } = require('node:child_process');
 const iconv = require('iconv-lite');
+const { receiptLines, clampWidth } = require('./receipt');
+const { rasterFromLogo } = require('./logo');
 
 const PORT = Number(process.env.AGENT_PORT ?? 4100);
 const HOST = process.env.AGENT_HOST ?? '127.0.0.1';
@@ -75,6 +77,12 @@ const cmd = {
   cut: () => Buffer.from([GS, 0x56, 0x00]),
   drawer: () => Buffer.from([ESC, 0x70, 0x00, 0x19, 0xfa]),
   codePage: (n) => Buffer.from([ESC, 0x74, Number(n) & 0xff]),
+  /** GS v 0 — a 1-bit raster image, width in bytes, height in dots. */
+  raster: ({ widthBytes, heightDots, data }) => Buffer.concat([
+    Buffer.from([GS, 0x76, 0x30, 0x00, widthBytes & 0xff, (widthBytes >> 8) & 0xff,
+      heightDots & 0xff, (heightDots >> 8) & 0xff]),
+    data,
+  ]),
 };
 
 /** Arabic-capable thermal printers usually speak Windows-1256 / CP864. */
@@ -98,7 +106,10 @@ function line(text, { align = 'left', width = 42, bold = false, double = false }
   return Buffer.concat(parts);
 }
 
-function buildReceiptBytes(receipt, width = 42) {
+/** Turns the layout model into ESC/POS bytes: one command block per line. */
+function bytesFromLines(lines, paperWidth = 42) {
+  const width = clampWidth(paperWidth);
+  const wide = Math.max(10, Math.floor(width / 2));
   const chunks = [cmd.init()];
   const cfg0 = loadConfig();
   const cp = cfg0 && cfg0.codePage;
@@ -106,55 +117,44 @@ function buildReceiptBytes(receipt, width = 42) {
     chunks.push(cmd.codePage(cp));
   }
   chunks.push(cmd.spacing(24));
-  const store = receipt.store ?? {};
-  const showBranch = receipt.showBranch !== false;
-  const showParty = receipt.showParty !== false;
-  const showTotals = receipt.showTotals !== false;
-  const showTax = receipt.showTax !== false;
-  const taxName = String(receipt.taxName ?? 'الضريبة');
-
-  chunks.push(line(store.name ?? 'WaselERP', { align: 'center', width, bold: true, double: true }));
-  if (store.address) chunks.push(line(store.address, { align: 'center', width }));
-  if (store.phone) chunks.push(line(`هاتف: ${store.phone}`, { align: 'center', width }));
-  if (store.taxNumber) chunks.push(line(`الرقم الضريبي: ${store.taxNumber}`, { align: 'center', width }));
-  chunks.push(line('-'.repeat(width), { width }));
-
-  const header = receipt.header ?? {};
-  chunks.push(line(`فاتورة: ${header.invoiceNo ?? ''}`, { width }));
-  chunks.push(line(`التاريخ: ${receiptStamp(header)}`, { width }));
-  if (showParty && header.partyName) chunks.push(line(`العميل: ${header.partyName}`, { width }));
-  if (showBranch && header.branchName) chunks.push(line(`الفرع: ${header.branchName}`, { width }));
-  chunks.push(line('-'.repeat(width), { width }));
-  chunks.push(line('الصنف', { width, bold: true }));
-  chunks.push(line('كمية        سعر        إجمالي', { width, bold: true }));
-
-  for (const item of receipt.lines ?? []) {
-    const name = String(item.itemName ?? '').slice(0, width);
-    chunks.push(line(name, { width }));
-    chunks.push(
-      line(
-        `${Number(item.quantity).toFixed(2).padStart(6)}  ${Number(item.unitPrice).toFixed(2).padStart(9)}  ${Number(item.lineTotal).toFixed(2).padStart(10)}`,
-        { width },
-      ),
-    );
-  }
-
-  chunks.push(line('-'.repeat(width), { width }));
-  if (showTotals) {
-    chunks.push(line(`الإجمالي: ${Number(header.subTotal ?? 0).toFixed(2)}`, { align: 'right', width }));
-    if (Number(header.discountAmount ?? 0) !== 0) {
-      chunks.push(line(`الخصم: ${Number(header.discountAmount).toFixed(2)}`, { align: 'right', width }));
+  for (const row of lines) {
+    if (row.image) {
+      chunks.push(cmd.raster(row.image));
+      chunks.push(Buffer.from('\r\n'));
+      continue;
     }
+    const double = !!row.double;
+    // A double-width character eats two columns: the line can only hold half.
+    const limit = double ? wide : width;
+    const text = String(row.text ?? '').slice(0, limit);
+    if (row.bold) chunks.push(cmd.boldOn());
+    if (double) chunks.push(cmd.doubleOn());
+    chunks.push(row.align === 'center' ? cmd.center() : row.align === 'right' ? cmd.right() : cmd.left());
+    const pad = Math.max(0, limit - text.length);
+    const padded = row.align === 'left' ? text + ' '.repeat(pad) : ' '.repeat(pad) + text;
+    chunks.push(encodeText(padded));
+    if (double) chunks.push(cmd.doubleOff());
+    if (row.bold) chunks.push(cmd.boldOff());
+    chunks.push(Buffer.from('\r\n'));
   }
-  if (showTax && Number(header.taxAmount ?? 0) !== 0) {
-    chunks.push(line(`${taxName}: ${Number(header.taxAmount).toFixed(2)}`, { align: 'right', width }));
-  }
-  chunks.push(line(`المطلوب: ${Number(header.totalAmount ?? 0).toFixed(2)}`, { align: 'right', width, bold: true, double: true }));
-  chunks.push(line(`المدفوع: ${Number(header.paidAmount ?? 0).toFixed(2)}`, { align: 'right', width }));
-  if (receipt.footer) chunks.push(line(receipt.footer, { align: 'center', width }));
   chunks.push(cmd.feed(3), cmd.cut());
-
   return Buffer.concat(chunks);
+}
+
+/**
+ * The receipt on 80mm/58mm paper. The layout lives in receipt.js so the exact
+ * lines can be checked (and rendered) without a printer; this function only
+ * adds the ESC/POS envelope around them.
+ */
+function buildReceiptBytes(receipt, width = 42) {
+  const paperWidth = clampWidth(width);
+  const header = receipt.header ?? {};
+  // 80mm is 576 dots at 203dpi, 58mm is 384. A logo that cannot be read is
+  // dropped here, so a broken image can never stop a receipt.
+  const dots = paperWidth <= 32 ? 384 : 576;
+  const logo = receipt.logo ? rasterFromLogo(receipt.logo, dots) : null;
+  const lines = receiptLines({ ...receipt, logo, stamp: receiptStamp(header) }, paperWidth);
+  return bytesFromLines(lines, paperWidth);
 }
 
 /** Kitchen ticket (no prices) — sent when a table order goes to the kitchen. */

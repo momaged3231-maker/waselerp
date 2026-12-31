@@ -10,6 +10,7 @@ import { useLiveEvents } from '@/lib/live';
 import { isNetworkError, offlineQueue, useOfflineQueue } from '@/lib/offline';
 import { agentHealth, openDrawer, printReceipt } from '@/lib/print';
 import BarcodeScannerModal from '@/components/pos/BarcodeScannerModal';
+import ThermalReceipt from '@/components/ThermalReceipt';
 import { IconCash, IconCart, IconCheck, IconMinus, IconPlus, IconPrinter, IconSearch, IconTrash, IconX, IconGift, IconRefresh } from '@/components/POSIcons';
 
 type ItemUnit = {
@@ -684,6 +685,7 @@ export default function PosPage() {
             header: detail.header,
             lines: detail.lines,
             footer: ctx.invoiceFooter || 'شكراً لتعاملكم معنا',
+            logo: ctx.logoUrl || undefined,
             showTax: ctx.showTaxOnReceipt !== false,
             taxName: ctx.taxName || 'الضريبة',
             showBranch: ctx.receiptShowBranchName !== false,
@@ -719,6 +721,30 @@ export default function PosPage() {
     if (!receipt) { setMessage('لا توجد فاتورة مطبوعة حاليًا'); return; }
     return printReceiptOf(receipt);
   }
+
+  /** 80mm/58mm paper: the browser prints the receipt itself, not the A4 page. */
+  const thermalPaper = printContext && printContext.receiptPaperSize !== 'a4' && printContext.receiptPaperSize !== 'a5'
+    ? (printContext.receiptPaperSize || 'thermal80')
+    : null;
+  const posThermalReceipt = receipt && thermalPaper ? {
+    store: {
+      name: printContext?.companyName || 'واصل ERP',
+      address: printContext?.companyAddress ?? '',
+      phone: printContext?.companyPhone ?? '',
+      taxNumber: printContext?.taxNumber ?? '',
+    },
+    logo: printContext?.logoUrl || undefined,
+    header: receipt.header,
+    lines: receipt.lines,
+    footer: printContext?.invoiceFooter || 'شكراً لتعاملكم معنا',
+    showTax: printContext?.showTaxOnReceipt !== false,
+    taxName: printContext?.taxName || 'الضريبة',
+    showBranch: printContext?.receiptShowBranchName !== false,
+    showParty: printContext?.receiptShowPartyName !== false,
+    showTotals: printContext?.receiptShowTotals !== false,
+    dateText: formatDateTime(receipt.header.invoiceDate, timeZone, true),
+    paperSize: thermalPaper,
+  } : null;
 
   const selectedParty = party;
   const itemCount = cart.reduce((sum, l) => sum + l.quantity, 0);
@@ -1442,6 +1468,15 @@ export default function PosPage() {
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           {printContext?.receiptPaperSize === 'a5' && <style>{'@media print { @page { size: A5; } }'}</style>}
           {printContext?.receiptPaperSize === 'a4' && <style>{'@media print { @page { size: A4; } }'}</style>}
+          {/* Thermal paper: the receipt prints at the paper width, so nothing is clipped.
+              A4/A5 above are untouched. */}
+          {posThermalReceipt && <style>{`@media print {
+            body * { visibility: hidden !important; }
+            .thermal-print, .thermal-print * { visibility: visible !important; }
+            .thermal-print { display: block !important; position: absolute; inset: 0; }
+            @page { size: ${posThermalReceipt.paperSize === 'thermal58' ? '58mm' : '80mm'} auto; margin: 0; }
+          }`}</style>}
+          {posThermalReceipt && <div className="thermal-print hidden print:block"><ThermalReceipt receipt={posThermalReceipt} /></div>}
           <div className="card w-full max-w-sm p-5 max-h-[90vh] overflow-y-auto">
             <div className="text-center border-b border-dashed border-slate-300 pb-3 mb-3">
               {/* F10 — optional company/station image; nothing renders when unset. */}
